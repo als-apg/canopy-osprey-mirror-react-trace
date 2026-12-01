@@ -53,6 +53,8 @@ export interface AxisConfig {
   autoScale?: boolean;
   logScale?: boolean;
   visible?: boolean;
+  /** False hides the axis's ruler only; readers before it drop the key. */
+  showRuler?: boolean;
   units?: string;
   /** The Unit override; readers before it drop the key. */
   unitLabel?: string;
@@ -147,7 +149,7 @@ export const TRACE_DEFAULTS = {
 
 export function axisDefaults(
   index: number
-): Required<Omit<AxisConfig, 'min' | 'max' | 'units' | 'unitLabel'>> {
+): Required<Omit<AxisConfig, 'min' | 'max' | 'units' | 'unitLabel' | 'showRuler'>> {
   return {
     name: `Y-Axis ${index + 1}`,
     orientation: 'left',
@@ -301,6 +303,8 @@ function axisConfig(axis: Axis, index: number): AxisConfig {
   if (typeof axis.max === 'number' && Number.isFinite(axis.max)) out.max = axis.max;
   if (axis.units) out.units = axis.units;
   if (axis.unitLabel) out.unitLabel = axis.unitLabel;
+  // Stored only off its default (shown), like the other optional keys.
+  if (axis.showRuler === false) out.showRuler = false;
   return out;
 }
 
@@ -480,6 +484,7 @@ const AXIS_CHECKS: Record<string, Check> = {
   autoScale: bool,
   logScale: bool,
   visible: bool,
+  showRuler: bool,
   units: text,
   unitLabel: text,
 };

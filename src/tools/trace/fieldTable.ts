@@ -87,6 +87,7 @@ export const TRACE_FIELD_TABLE: Readonly<Record<string, FieldClass>> = {
   'axis-min': plot('axis', 'min'),
   'axis-max': plot('axis', 'max'),
   'axis-logscale': plot('axis', 'logScale'),
+  'axis-ruler': plot('axis', 'showRuler'),
   'axis-remove': session(NO_SETTING),
 
   // Item level: a PV curve (schema/curve.ts); the shared fields are the formula's too.

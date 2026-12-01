@@ -49,6 +49,7 @@ export const LABELS = Object.freeze({
   min: 'Min',
   max: 'Max',
   logScale: 'Log scale',
+  ruler: 'Ruler',
   legend: 'Legend',
   grid: 'Grid',
   crosshair: 'Crosshair',

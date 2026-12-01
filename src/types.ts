@@ -73,6 +73,10 @@ export interface Axis {
   autoScale: boolean;
   logScale: boolean;
   visible: boolean;
+  // False draws no ruler for the axis (line, ticks, labels, title) and gives
+  // it no room beside the plot; its curves stay, on its own scale. Undefined =
+  // shown. Unlike `visible`, which takes the axis and its curves off the plot.
+  showRuler?: boolean;
   // Engineering units (EGU) this axis represents, used to auto-assign new
   // curves to a matching axis. Undefined for axes created before units were
   // tracked or for manually named axes with no unit.
