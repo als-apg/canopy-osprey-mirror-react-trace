@@ -2,7 +2,10 @@
 //
 // One tool's whole surface: the actions bar on top, then the Sidebar (the
 // properties panel: the top block of signals and the plot-wide sections)
-// beside the canvas, which is this component's child slot. The layout provides the tool's selection to every part (the
+// beside the canvas, which is this component's child slot. A tool may lead the
+// actions row with a heading (`heading`): its name and a one-line status,
+// outside the toolbar. Under the host bar, which hides the actions bar, a
+// heading keeps the row to itself. The layout provides the tool's selection to every part (the
 // canvas reads it with `useWorkbenchSelection`) and its action registry to the
 // canvas (`useCanvasActions`) and the actions bar. Styles: `workbench.css`, the
 // one stylesheet entry, imported here.
@@ -21,6 +24,11 @@
 // selection always renders both. The Sidebar is memoized too, so the canvas
 // reaches its slot through a small store and a new canvas element renders the
 // canvas alone.
+//
+// Pane wrapper. A tool may wrap each half of the panel (`wrapPane`), e.g. in
+// an error boundary, so a crash in one half leaves the other, the pane's
+// header and the canvas working. The wrapper gets the selection's key for
+// its reset keys.
 //
 // Root Escape, after every inner consumer (a React bubbling handler on the
 // root): go to tool level (a reset, which reveals nothing) and move the focus
@@ -83,6 +91,7 @@ import {
 import type {
   Action,
   Capabilities,
+  OutlineRow,
   OutlineViewModel,
   Selection,
   Target,
@@ -126,6 +135,56 @@ function useQuickOpenShortcut(): void {
   }, []);
 }
 
+/**
+ * The heading that leads the actions row: the tool's name (`prefix` before
+ * `name`, as canopy-shell's AppHeader draws it), and a one-line `status` after
+ * it. Each part is optional: embedded, a host's tile bar already names the
+ * tool, so a tool may pass the status alone.
+ */
+export interface WorkbenchHeading {
+  prefix?: string;
+  name?: string;
+  status?: ReactNode;
+  /** The prefix and name in the shell's brand colour, as AppHeader's `brandColor`. */
+  brand?: boolean;
+}
+
+/** The actions row's heading; null when it has nothing to show. */
+function headingOf(heading: WorkbenchHeading | undefined): ReactNode {
+  if (!heading) return null;
+  const { prefix, name, status, brand } = heading;
+  const hasStatus = status !== undefined && status !== null && status !== '';
+  if (!name && !hasStatus) return null;
+  return (
+    <div className="wb-workbench__heading">
+      {name ? (
+        <span
+          className={brand ? 'wb-workbench__name wb-workbench__name--brand' : 'wb-workbench__name'}
+        >
+          {prefix ? <span className="wb-workbench__prefix">{prefix}</span> : null}
+          {name}
+        </span>
+      ) : null}
+      {hasStatus ? <span className="wb-workbench__status">{status}</span> : null}
+    </div>
+  );
+}
+
+/** The two halves of the properties panel: the top block (`Outline`) and the plot-wide sections. */
+export type WorkbenchPane = 'signals' | 'properties';
+
+/**
+ * Wraps one pane's content, e.g. in an error boundary. `selectionKey` names
+ * the current selection (`tool`, or `level:kind:id`). The layout memoizes the
+ * panel on this function, so its identity should change only when what it
+ * renders changes (a boundary's reset keys), never on every render.
+ */
+export type WorkbenchPaneWrapper = (
+  pane: WorkbenchPane,
+  content: ReactNode,
+  selectionKey: string
+) => ReactNode;
+
 export interface WorkbenchLayoutProps<S, M, U extends ToolUi = ToolUi> {
   definition: ToolDefinition<S, M, U>;
   state: S;
@@ -147,6 +206,13 @@ export interface WorkbenchLayoutProps<S, M, U extends ToolUi = ToolUi> {
   toolId?: string;
   /** Under the host bar: the tool's one-line state for the host's tile bar (e.g. `live`, `paused`). */
   hostState?: string;
+  /** Leads the actions row (also under the host bar, alone); none when absent. */
+  heading?: WorkbenchHeading;
+  /**
+   * Wraps each pane of the properties panel, inside the panel (its header and
+   * collapse stay outside). Absent, the panes render as they are.
+   */
+  wrapPane?: WorkbenchPaneWrapper;
   /** The canvas (the plot surface). */
   children?: ReactNode;
 }
@@ -273,8 +339,19 @@ class LayoutSource<S, M, U extends ToolUi> {
         add: (sectionId, pv) => latest().ops.add(sectionId, pv),
         remove: (itemId) => latest().ops.remove(itemId),
         move: (itemId, sectionId) => latest().ops.move(itemId, sectionId),
+        // Optional: present only while the tool's binding has it.
+        get drop() {
+          return latest().ops.drop
+            ? (itemId: string, targetId: string) => latest().ops.drop?.(itemId, targetId)
+            : undefined;
+        },
       },
       moveRefusal: (itemId, sectionId) => latest().moveRefusal(itemId, sectionId),
+      get dropRefusal() {
+        return latest().dropRefusal
+          ? (itemId: string, targetId: string) => latest().dropRefusal?.(itemId, targetId) ?? null
+          : undefined;
+      },
       get footer() {
         const footer = latest().footer;
         // Each click runs the newest action of that id.
@@ -306,6 +383,15 @@ class LayoutSource<S, M, U extends ToolUi> {
       capabilities: this.capabilities,
       ui,
     };
+  }
+
+  /** The Outline row `id` names, or null. */
+  menuRow(id: string): OutlineRow | null {
+    for (const section of this.outline.sections) {
+      const row = section.rows.find((r) => r.id === id);
+      if (row !== undefined) return row;
+    }
+    return null;
   }
 
   /** An Outline row's fields and a context over the latest props (the menu's schema writers). */
@@ -519,11 +605,19 @@ export function WorkbenchLayout<S, M, U extends ToolUi = ToolUi>(
 
   // The menus' Hide / Move to axis / Inspect / Create formula / Remove, read
   // from each item's own fields over the latest props.
-  const [menuWriters] = useState(() =>
-    schemaMenuWriters<S, M, U>({
-      item: (id) => source.menuItem(id),
-      remove: (id) => source.definition.binding.ops.remove(id),
-    })
+  // A drawing's Edit selects its row, which opens its card.
+  const menuWriters = useMemo(
+    () =>
+      schemaMenuWriters<S, M, U>({
+        item: (id) => source.menuItem(id),
+        remove: (id) => source.definition.binding.ops.remove(id),
+        open: (id) => {
+          const row = source.menuRow(id);
+          if (row !== null) selection.select({ level: 'item', kind: row.kind, id }, 'user');
+        },
+        label: (id) => source.menuRow(id)?.label ?? null,
+      }),
+    [source, selection]
   );
 
   const [canvas] = useState(() => new CanvasStore(children));
@@ -567,6 +661,10 @@ export function WorkbenchLayout<S, M, U extends ToolUi = ToolUi>(
     [shared, state, plotModel, ui, update, capabilities, toolId]
   );
   const [memory] = useState(() => new OpenMemory());
+  const { wrapPane } = props;
+  // Only a wrapper reads the selection key, so without one a selection
+  // renders the panel no more often than before.
+  const selectionKey = wrapPane ? targetKey(current.selection ?? TOOL_TARGET) : '';
   const panel = useMemo(
     () => (
       <div
@@ -576,13 +674,14 @@ export function WorkbenchLayout<S, M, U extends ToolUi = ToolUi>(
         aria-label="Plot properties"
       >
         <OpenMemoryProvider memory={memory}>
-          {outlinePane}
-          {plotPane}
+          {wrapPane ? wrapPane('signals', outlinePane, selectionKey) : outlinePane}
+          {wrapPane ? wrapPane('properties', plotPane, selectionKey) : plotPane}
         </OpenMemoryProvider>
       </div>
     ),
-    [memory, outlinePane, plotPane]
+    [memory, outlinePane, plotPane, wrapPane, selectionKey]
   );
+  const heading = headingOf(props.heading);
   const canvasSlot = useMemo(
     () => (
       <div ref={canvasRef} className="wb-workbench__canvas" data-wb-surface="canvas">
@@ -597,8 +696,11 @@ export function WorkbenchLayout<S, M, U extends ToolUi = ToolUi>(
       <CanvasActionsProvider registry={registry}>
         <ContextMenuProvider schemaWriters={menuWriters}>
           <div className="wb-workbench" ref={rootRef} onKeyDown={onKeyDown}>
-            {hostBar ? null : (
+            {hostBar ? (
+              heading && <div className="wb-workbench__actions">{heading}</div>
+            ) : (
               <div className="wb-workbench__actions">
+                {heading}
                 <ActionsBar registry={registry} />
               </div>
             )}

@@ -14,6 +14,7 @@ import type { TimeWindowNs } from '../api/time';
 import { msToNs, nsToMs, relativeSpanFor } from '../api/time';
 import type { ArchiveSeriesResult } from '../hooks/useArchiveSeries';
 import { stretchFactorX } from '../plot/geometry';
+import { chartStub } from '../test/chartStub';
 
 // 800x400 canvas, grid insets top 40 / bottom 60 / left 70 / right 20: the
 // time band is the tick-label strip y 340..366 over x 70..780.
@@ -32,18 +33,10 @@ const { fakeInstance } = vi.hoisted(() => {
   return { fakeInstance };
 });
 
-vi.mock('echarts-for-react', async () => {
-  const React = await import('react');
-  class MockECharts extends React.Component {
-    getEchartsInstance() {
-      return fakeInstance;
-    }
-    render() {
-      return React.createElement('div');
-    }
-  }
-  return { default: MockECharts };
-});
+vi.mock('@slaclab/canopy-charts', async (importOriginal) =>
+  (await import('../test/chartStub')).mockCanopyCharts(importOriginal)
+);
+chartStub.instance = fakeInstance;
 
 const BAND_Y = 350;
 const NOW_MS = 1_800_000_000_000;
@@ -253,13 +246,15 @@ describe('time-band drag on a live window', () => {
     unmount();
   });
 
-  it('a window blur ends a follow drag with exactly one xAxis', () => {
+  it('a window blur ends a follow drag with one xAxis write of its unchanged range', () => {
     const { wrap, onApplyXAxis, unmount } = mountPlot(LIVE);
     down(wrap, 400);
     move(440);
     flushFrames();
     window.dispatchEvent(new Event('blur'));
     expect(onApplyXAxis).toHaveBeenCalledTimes(1);
+    // A blur cancels the drag: the plot's own range, not the stretched span.
+    expect(onApplyXAxis).toHaveBeenCalledWith({ timeRange: '10m' });
     up(440);
     expect(onApplyXAxis).toHaveBeenCalledTimes(1);
     unmount();
@@ -304,7 +299,7 @@ describe('time-band clicks', () => {
     unmount();
   });
 
-  it('dblclick on a frozen, panned-back window applies the all-loaded span once', () => {
+  it('dblclick on a frozen, panned-back window re-applies the picked range once (C4)', () => {
     const earliest = NOW_MS - 7_200_000; // 2 h of loaded data
     const archive = new Map<string, ArchiveSeriesResult>([
       [
@@ -330,17 +325,15 @@ describe('time-band clicks', () => {
     mouse(wrap, 'dblclick', { clientX: 400, clientY: BAND_Y, button: 0 });
     flushFrames();
     expect(onApplyXAxis).toHaveBeenCalledTimes(1);
-    expect(onApplyXAxis).toHaveBeenCalledWith({
-      timeRange: relativeSpanFor({ from: earliest, to: NOW_MS }, 'up'),
-    });
+    expect(onApplyXAxis).toHaveBeenCalledWith({ timeRange: '10m' });
     expect(onViewWindowChange).not.toHaveBeenCalled();
     unmount();
   });
 
-  it('dblclick with nothing loaded is a no-op', () => {
+  it('dblclick with nothing loaded re-applies the picked range too (C4)', () => {
     const { wrap, onViewWindowChange, onApplyXAxis, unmount } = mountPlot(FROZEN);
     mouse(wrap, 'dblclick', { clientX: 400, clientY: BAND_Y, button: 0 });
-    expect(onApplyXAxis).not.toHaveBeenCalled();
+    expect(onApplyXAxis).toHaveBeenCalledWith({ timeRange: '10m' });
     expect(onViewWindowChange).not.toHaveBeenCalled();
     unmount();
   });
@@ -355,6 +348,80 @@ describe('time-band clicks', () => {
     up(500);
     flushFrames();
     expect(onViewWindowChange).not.toHaveBeenCalled();
+    unmount();
+  });
+});
+
+describe('time-band drag cancelled by Escape or blur', () => {
+  // Escape or a blur cancels a drag (src/plot/gestures.ts): the time band
+  // goes back to the window at the press, with no final time-range write.
+  const escape = () =>
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    );
+  const blur = () => window.dispatchEvent(new Event('blur'));
+
+  it.each([
+    ['Escape', escape],
+    ['blur', blur],
+  ])('%s on a frozen window writes the press window back and applies no xAxis', (_name, cancel) => {
+    const { wrap, onViewWindowChange, onApplyXAxis, unmount } = mountPlot(FROZEN);
+    down(wrap, 400);
+    move(450);
+    flushFrames();
+    expect(onViewWindowChange).toHaveBeenCalledTimes(1);
+    expect(windowMs(onViewWindowChange.mock.calls[0])).not.toEqual(FROZEN);
+    cancel();
+    expect(onViewWindowChange).toHaveBeenCalledTimes(2);
+    const back = windowMs(onViewWindowChange.mock.calls[1]);
+    expect(back.from).toBeCloseTo(FROZEN.from, -1);
+    expect(back.to).toBeCloseTo(FROZEN.to, -1);
+    // A later release or move writes nothing more.
+    move(500);
+    up(500);
+    flushFrames();
+    expect(onViewWindowChange).toHaveBeenCalledTimes(2);
+    expect(onApplyXAxis).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it.each([
+    ['Escape', escape],
+    ['blur', blur],
+  ])('%s on a live window re-applies its own range, not the stretched span', (_name, cancel) => {
+    const { wrap, onViewWindowChange, onApplyXAxis, unmount } = mountPlot(LIVE);
+    down(wrap, 400);
+    move(500);
+    flushFrames();
+    expect(onViewWindowChange).toHaveBeenCalledTimes(1);
+    cancel();
+    expect(onApplyXAxis).toHaveBeenCalledTimes(1);
+    expect(onApplyXAxis).toHaveBeenCalledWith({ timeRange: '10m' });
+    up(500);
+    flushFrames();
+    expect(onApplyXAxis).toHaveBeenCalledTimes(1);
+    expect(onViewWindowChange).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('Escape is consumed by the cancel, so it does nothing else', () => {
+    const { wrap, unmount } = mountPlot(FROZEN);
+    down(wrap, 400);
+    move(450);
+    flushFrames();
+    const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    window.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    unmount();
+  });
+
+  it('a press that has not moved cancels nothing and writes nothing', () => {
+    const { wrap, onViewWindowChange, onApplyXAxis, unmount } = mountPlot(LIVE);
+    down(wrap, 400);
+    escape();
+    up(400);
+    expect(onViewWindowChange).not.toHaveBeenCalled();
+    expect(onApplyXAxis).not.toHaveBeenCalled();
     unmount();
   });
 });

@@ -259,19 +259,23 @@ describe('Correlation schema — plot sections', () => {
   });
 
   it('Display lists what to draw, then the shared toggles, in order', () => {
+    const shared = ['view', 'fit-line', 'fade', 'legend', 'grid', 'crosshair', 'drawing-tools'];
     mount(makeState());
+    expect(fieldIds(plotSection('display'))).toEqual(shared);
+    expect(
+      within(plotSection('display')).getByRole('radiogroup', { name: 'Plot as' })
+    ).toBeTruthy();
+    cleanup();
+
+    // The rail's Data tooltip, Mouse drag and Drawings follow it once it is off.
+    mount(makeState({ drawingTools: false }));
     expect(fieldIds(plotSection('display'))).toEqual([
-      'view',
-      'fit-line',
-      'fade',
-      'legend',
-      'grid',
-      'crosshair',
+      ...shared,
       'tooltip',
       'drag',
+      'drawings-shown',
     ]);
     const display = plotSection('display');
-    expect(within(display).getByRole('radiogroup', { name: 'Plot as' })).toBeTruthy();
     expect(within(display).getByRole('radiogroup', { name: 'Mouse drag' })).toBeTruthy();
     expect(display.querySelector('[data-field="tooltip"] .wb-field__label')?.textContent).toBe(
       'Data tooltip'
@@ -321,8 +325,10 @@ describe('Correlation schema — plot sections', () => {
   it('writes Max points within [1, 10000] and ignores an out-of-range value', () => {
     const store = mount(makeState());
     fireEvent.change(byId('max-points')!, { target: { value: '250' } });
+    fireEvent.blur(byId('max-points')!);
     expect(store.getState().n).toBe(250);
     fireEvent.change(byId('max-points')!, { target: { value: '20000' } });
+    fireEvent.blur(byId('max-points')!);
     expect(store.getState().n).toBe(250);
   });
 
@@ -350,7 +356,8 @@ describe('Correlation schema — plot sections', () => {
   });
 
   it('writes every Display toggle and Mouse drag without a dot; Show statistics is not there', () => {
-    const store = mount(makeState());
+    // The rail off, so Data tooltip and Mouse drag are listed.
+    const store = mount(makeState({ drawingTools: false }));
     const display = plotSection('display');
     expect(display.querySelector('#stats-show')).toBeNull();
     for (const id of ['legend', 'grid', 'crosshair', 'fade', 'tooltip']) {
@@ -564,6 +571,7 @@ describe('Correlation schema — Axes', () => {
     expect(store.getState().xScale).toEqual({ auto: false });
     expect(byId('axis-min')).toBeNull();
     fireEvent.change(byId('x-axis-min')!, { target: { value: '-2' } });
+    fireEvent.blur(byId('x-axis-min')!);
     expect(store.getState().xScale?.min).toBe(-2);
     expect(dot('Min')).not.toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Reset Min' }));
@@ -572,6 +580,7 @@ describe('Correlation schema — Axes', () => {
 
     // Back on keeps Max, so turning it off again restores it.
     fireEvent.change(byId('x-axis-max')!, { target: { value: '7' } });
+    fireEvent.blur(byId('x-axis-max')!);
     fireEvent.click(byId('x-axis-autoscale')!);
     expect(store.getState().xScale).toEqual({ max: 7 });
     expect(byId('x-axis-max')).toBeNull();
@@ -587,6 +596,7 @@ describe('Correlation schema — Axes', () => {
     expect(store.getState().yScale).toBeUndefined();
     fireEvent.click(byId('axis-autoscale')!);
     fireEvent.change(byId('axis-max')!, { target: { value: '10' } });
+    fireEvent.blur(byId('axis-max')!);
     expect(store.getState().yScale).toEqual({ auto: false, max: 10 });
     expect(byId('x-axis-max')).toBeNull();
   });
@@ -614,6 +624,7 @@ describe('Correlation schema — Trigger group', () => {
     expect(source().value).toBe('timer');
     expect((byId('trigger-period') as HTMLInputElement).value).toBe('2');
     fireEvent.change(byId('trigger-period')!, { target: { value: '0.5' } });
+    fireEvent.blur(byId('trigger-period')!);
     expect(store.getState().trigger).toEqual({ mode: 'timer', dtS: 0.5 });
   });
 
@@ -737,14 +748,14 @@ describe('Correlation schema — Y card', () => {
     const store = mount(makeState(), item('y', 'Y:B'));
     const input = cardBody().querySelector('input[type="color"]') as HTMLInputElement;
     expect(input.value).toBe(autoYColor(1));
-    expect(dot('Colour')).toBeNull();
+    expect(dot('Color')).toBeNull();
     fireEvent.change(input, { target: { value: '#123456' } });
     expect(store.getState().colors).toEqual({ 'Y:B': '#123456' });
     // Back to the positional colour: still pinned (unlike Trace's palette rule).
     fireEvent.change(input, { target: { value: autoYColor(1) } });
     expect(store.getState().colors).toEqual({ 'Y:B': autoYColor(1) });
-    expect(dot('Colour')).not.toBeNull();
-    fireEvent.click(within(cardBody()).getByRole('button', { name: 'Reset Colour' }));
+    expect(dot('Color')).not.toBeNull();
+    fireEvent.click(within(cardBody()).getByRole('button', { name: 'Reset Color' }));
     expect(store.getState().colors).toEqual({});
   });
 
@@ -759,6 +770,7 @@ describe('Correlation schema — Y card', () => {
     const store = mount(makeState(), item('y', 'Y:A'));
     expect((byId('marker-size') as HTMLInputElement).value).toBe('5');
     fireEvent.change(byId('marker-size')!, { target: { value: '9' } });
+    fireEvent.blur(byId('marker-size')!);
     fireEvent.change(byId('marker-shape')!, { target: { value: 'diamond' } });
     expect(store.getState().markers).toEqual({ 'Y:A': { size: 9, shape: 'diamond' } });
     expect(dot('Marker size')).not.toBeNull();

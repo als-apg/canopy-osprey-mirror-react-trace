@@ -6,19 +6,35 @@
 // - INVALID samples (invalidGaps.ts) break the line the same way: the first
 //   INVALID sample of a run becomes `[t, null]` and the rest of the run is left
 //   out, so the next good sample starts a new segment.
-// - Archive (the recorder writes on a fixed grid): `[t_prev + 1 ms, null]` is
-//   inserted wherever the spacing to the next sample exceeds
+// - Archive, by default: no spacing rule, as on main. An archived PV is often
+//   recorded on change, so a long silence is a held value, not an outage; the
+//   line breaks only at INVALID samples. (The Appliance's disconnect marker,
+//   `cnxlostepsecs`, would be another, but Mole's samples do not carry it.)
+// - Archive, opted in (`breakOnGaps`, never on a Step curve): for a recorder
+//   that writes on a fixed grid, `[t_prev + 1 ms, null]` is inserted wherever
+//   the spacing to the next sample exceeds
 //   `max(30 s, 3 × median of the ≤ 11 spacings centred on it)` (upper middle
 //   for an even count; the global median under 5 points, the 30 s floor alone
 //   under 3). The min/max band goes through the same rules, so its nulls sit
 //   at the same t as the mean's.
 // - Live (Hare monitors): silence means "unchanged", so there is no spacing
 //   rule. A null appears only at a recorded disconnect (`LiveEntry.breaks`).
-// - Seam: when the archive's covered window ends more than the tail threshold
-//   after its last sample, live data that follows is separated by
-//   `[t_last_archive + 1 ms, null]`.
+// - Live resumes (`LiveEntry.resumes`): where the PV reported connected again
+//   after a break. Never samples, so `traceLineData` (which statistics,
+//   read-outs and snapping also read) leaves them out. Only the chart's line
+//   and its extension add them (`withLiveResumes`), as a point the line
+//   resumes from, until the first real sample after the break.
+// - Archive behind live: a raw archive answer of one point (the value held at
+//   the window start for a PV that didn't change in it) is left out when live
+//   has a sample at or before it. Live has the value there, and the archive's
+//   would otherwise step in at the left edge on every refetch.
+// - Seam (opted in only): when the archive's covered window ends more than
+//   the tail threshold after its last sample, live data that follows is
+//   separated by `[t_last_archive + 1 ms, null]`.
 // - The dashed now-extension anchors on the last non-null point. A live trace
-//   draws it only while connected with no open break; an archive-only trace
+//   with live samples draws it only while connected with no open break (a
+//   resume closes one); one live has sent nothing for draws it from its
+//   archive's last sample. An archive-only trace opted in to gap breaks
 //   drops it when its covered window ends more than the tail threshold after
 //   its last sample.
 // - `traceSamples` is the same merge as plain samples, INVALID ones included
@@ -31,7 +47,7 @@ import type {
   ArchiveSeriesResult,
 } from '../hooks/useArchiveSeries';
 import type { FormulaSeriesResult } from '../hooks/useFormulaSeries';
-import type { LiveSeriesResult } from '../hooks/useLiveSeries';
+import type { LiveResume, LiveSeriesResult } from '../hooks/useLiveSeries';
 import type { PVTrace } from '../types';
 import { isInvalid, type PlotSample } from './invalidGaps';
 import type { WireAlarmSeverity } from '@slaclab/canopy-client';
@@ -114,6 +130,15 @@ function withArchiveGaps<P extends Sampled>(points: readonly P[], y: (p: P) => n
   return toLineData(points, y, gapIndices(points.map((p) => p.time)));
 }
 
+/**
+ * Whether `trace`'s archive line breaks on sample spacing: only when opted in
+ * (`breakOnGaps`) and never on a Step curve, whose samples hold their value
+ * until the next one.
+ */
+export function breaksOnGaps(trace: PVTrace): boolean {
+  return trace.breakOnGaps === true && trace.lineType !== 'step';
+}
+
 /** Archive points with `[t_prev + 1 ms, null]` at every outage. */
 export function insertArchiveGaps(points: readonly [number, number][]): LinePoint[] {
   return withArchiveGaps(
@@ -123,18 +148,20 @@ export function insertArchiveGaps(points: readonly [number, number][]): LinePoin
 }
 
 // Archive arrays are replaced (not mutated) on every fetch, so caching by
-// array identity keeps the gap scan off the per-frame render path.
+// array identity keeps the INVALID and gap scans off the per-frame render
+// path. One cache per rule: with and without spacing gaps.
 const meanCache = new WeakMap<readonly ArchivePlotPoint[], LinePoint[]>();
-const bandCache = new WeakMap<
-  readonly ArchiveBandPoint[],
-  { min: LinePoint[]; max: LinePoint[] }
->();
+const heldMeanCache = new WeakMap<readonly ArchivePlotPoint[], LinePoint[]>();
+type BandLines = { min: LinePoint[]; max: LinePoint[] };
+const bandCache = new WeakMap<readonly ArchiveBandPoint[], BandLines>();
+const heldBandCache = new WeakMap<readonly ArchiveBandPoint[], BandLines>();
 
-function archiveLine(mean: readonly ArchivePlotPoint[]): LinePoint[] {
-  let cached = meanCache.get(mean);
+function archiveLine(mean: readonly ArchivePlotPoint[], gaps: boolean): LinePoint[] {
+  const cache = gaps ? meanCache : heldMeanCache;
+  let cached = cache.get(mean);
   if (!cached) {
-    cached = withArchiveGaps(mean, (p) => p.value);
-    meanCache.set(mean, cached);
+    cached = gaps ? withArchiveGaps(mean, (p) => p.value) : toLineData(mean, (p) => p.value);
+    cache.set(mean, cached);
   }
   return cached;
 }
@@ -142,18 +169,19 @@ function archiveLine(mean: readonly ArchivePlotPoint[]): LinePoint[] {
 /**
  * Stacked band series data: `min` as is and `max` as `max − min`, with nulls
  * at the same t in both (and in the mean, which shares the band's times).
+ * `gaps`: whether spacing gaps break it (`breaksOnGaps` of its curve); INVALID
+ * samples always do.
  */
-export function bandLineData(band: readonly ArchiveBandPoint[]): {
-  min: LinePoint[];
-  max: LinePoint[];
-} {
-  let cached = bandCache.get(band);
+export function bandLineData(band: readonly ArchiveBandPoint[], gaps = true): BandLines {
+  const cache = gaps ? bandCache : heldBandCache;
+  let cached = cache.get(band);
   if (!cached) {
+    const line = gaps ? withArchiveGaps : toLineData;
     cached = {
-      min: withArchiveGaps(band, (p) => p.min),
-      max: withArchiveGaps(band, (p) => p.max - p.min),
+      min: line(band, (p) => p.min),
+      max: line(band, (p) => p.max - p.min),
     };
-    bandCache.set(band, cached);
+    cache.set(band, cached);
   }
   return cached;
 }
@@ -190,6 +218,71 @@ function liveLine(live: LiveSeriesResult): LinePoint[] {
   return out;
 }
 
+// Resume points `withLiveResumes` made, so the series builder can draw them as
+// non-sample points (no symbol) wherever a cut puts them.
+const resumePoints = new WeakSet<LinePoint>();
+
+/** Whether `p` is a resume point (`withLiveResumes`), not a sample. */
+export function isResumePoint(p: LinePoint): boolean {
+  return resumePoints.has(p);
+}
+
+// The drawn line per line array, with the resumes it was built from.
+const resumedCache = new WeakMap<
+  readonly LinePoint[],
+  { resumes: readonly LiveResume[]; line: readonly LinePoint[] }
+>();
+
+/**
+ * `data` (the trace's `traceLineData`) as the chart draws it: after each live
+ * break the PV has resumed after, a resume point at the time it reported
+ * connected again, with the value it reported, so the line and the extension
+ * go on from there. None when the next entry after the break is at or before
+ * that time: a real sample (or another marker) has taken over. Drawing only,
+ * never a sample. Sorted, like `data`; the same array when nothing is added.
+ */
+export function withLiveResumes(
+  trace: PVTrace,
+  data: readonly LinePoint[],
+  live: LiveSeriesResult | undefined
+): readonly LinePoint[] {
+  const resumes = trace.kind !== 'formula' && trace.useLive ? live?.resumes : undefined;
+  if (!resumes || resumes.length === 0) return data;
+  const cached = resumedCache.get(data);
+  if (cached && cached.resumes === resumes) return cached.line;
+  const byBreak = new Map(resumes.map((r) => [r.after, r]));
+  let out: LinePoint[] | null = null;
+  for (let i = 0; i < data.length; i++) {
+    const p = data[i];
+    out?.push(p);
+    if (p[1] !== null) continue;
+    const r = byBreak.get(p[0]);
+    if (!r || r.time <= p[0]) continue;
+    const next = data[i + 1];
+    if (next && next[0] <= r.time) continue;
+    if (!out) out = data.slice(0, i + 1);
+    const point: LinePoint = [r.time, r.value];
+    resumePoints.add(point);
+    out.push(point);
+  }
+  const line = out ?? data;
+  resumedCache.set(data, { resumes, line });
+  return line;
+}
+
+// Whether live already has everything a raw archive answer holds: the answer
+// is one point and live has a sample at or before it. That point is usually
+// the value held at the window start for a PV that didn't change in the
+// window (archiveStore's holdLastBefore). Each refetch puts it at the new
+// window start, where it would stand in front of live's own value until the
+// axis scrolls past it: a step at the left edge, and an autoscale jump, on
+// every refresh whenever the two disagree.
+function liveCoversArchive(archive: ArchiveSeriesResult, liveFirstMs: number): boolean {
+  return (
+    archive.mode !== 'binned' && archive.mean.length === 1 && liveFirstMs <= archive.mean[0].time
+  );
+}
+
 export function traceLineData(
   trace: PVTrace,
   archive: ArchiveSeriesResult | undefined,
@@ -203,16 +296,18 @@ export function traceLineData(
   }
   // Archive feeds the past, live the present; with both on, archive runs up to
   // its last sample and live takes over afterwards (de-duped at the seam).
+  const gaps = breaksOnGaps(trace);
   const archivePts =
-    trace.useArchive && archive && archive.mean.length > 0 ? archiveLine(archive.mean) : null;
+    trace.useArchive && archive && archive.mean.length > 0 ? archiveLine(archive.mean, gaps) : null;
   const livePts = trace.useLive && live && live.points.length > 0 ? liveLine(live) : null;
 
   if (archivePts && livePts) {
+    if (liveCoversArchive(archive!, live!.points[0].time)) return livePts;
     const seamMs = archive!.mean[archive!.mean.length - 1].time;
     let head = 0;
     while (head < livePts.length && livePts[head][0] <= seamMs) head++;
     const rest = livePts.slice(head);
-    if (rest.length > 0 && rest[0][1] !== null && archiveTailStale(archive)) {
+    if (gaps && rest.length > 0 && rest[0][1] !== null && archiveTailStale(archive)) {
       return [...archivePts, [seamMs + 1, null], ...rest];
     }
     return archivePts.concat(rest);
@@ -242,6 +337,7 @@ export function traceSamples(
   const archivePts = trace.useArchive && archive && archive.mean.length > 0 ? archive.mean : null;
   const livePts = trace.useLive && live && live.points.length > 0 ? live.points : null;
   if (archivePts && livePts) {
+    if (liveCoversArchive(archive!, livePts[0].time)) return livePts;
     const seamMs = archivePts[archivePts.length - 1].time;
     let head = 0;
     while (head < livePts.length && livePts[head].time <= seamMs) head++;
@@ -256,7 +352,10 @@ export function traceSamples(
 /**
  * The point the dashed now-extension starts from, or undefined when none is
  * drawn: the last non-null point, provided no gap or INVALID run follows it, a
- * live trace is connected, and an archive-only trace's tail is not stale.
+ * live trace with live samples is connected, and the tail of an archive-only
+ * trace opted in to gap breaks is not stale. A Live-on trace without a live sample anchors as-is. The
+ * chart passes the drawn line (`withLiveResumes`), so a live trace that
+ * resumed after its last break anchors on the resume point.
  */
 export function extensionAnchor(
   trace: PVTrace,
@@ -267,9 +366,14 @@ export function extensionAnchor(
   const last = data.at(-1);
   if (!last || last[1] === null) return undefined; // open break or empty
   if (trace.kind !== 'formula') {
-    if (trace.useLive) {
+    if (trace.useLive && (live?.points.length ?? 0) > 0) {
+      // Live has drawn: its connection decides. A Live-on curve live has
+      // sent nothing for (connecting, archive-only PV, service down at load)
+      // extends its archive line from the last sample, as main does.
       if (!live?.connected) return undefined;
-    } else if (trace.useArchive && archiveTailStale(archive)) {
+    } else if (trace.useArchive && breaksOnGaps(trace) && archiveTailStale(archive)) {
+      // Drawn from the archive alone (Live off, or nothing from live yet): an
+      // opted-in curve drops it after a stale tail.
       return undefined;
     }
   }

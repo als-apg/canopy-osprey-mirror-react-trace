@@ -17,14 +17,17 @@ import type { Axis, Plot } from '../types';
 import { msToNs, type TimeWindowNs } from '../api/time';
 import { BUILTIN_CATALOG } from './catalog';
 import { TIME_X_AXIS } from './catalog/xAxis';
+import { chartStub } from '../test/chartStub';
 
 const TRACE_LAYER = { catalog: BUILTIN_CATALOG, xAxis: TIME_X_AXIS };
 
 // ---------------------------------------------------------------------------
 // SinglePlot fixture: 800x400 canvas, left manual + right auto axis -> grid
-// x 70..730 (660 px), y 40..340 (300 px). x maps WINDOW linearly; every y axis
-// maps [0, 100] over px 340..40.
-const { fakeInstance, WIN } = vi.hoisted(() => {
+// x 83..730 (647 px; the plot's layout for those axes and no rail), y 40..340
+// (300 px). x maps WINDOW linearly; every y axis maps [0, 100] over px 340..40.
+const { fakeInstance, WIN, LEFT } = vi.hoisted(() => {
+  const LEFT = 83;
+  const WIDTH = 647;
   const WIN = { from: 1_800_000_000_000 - 4_200_000, to: 1_800_000_000_000 - 3_600_000 };
   const span = WIN.to - WIN.from;
   const isX = (f: unknown) => typeof f === 'object' && f !== null && 'xAxisIndex' in f;
@@ -38,26 +41,18 @@ const { fakeInstance, WIN } = vi.hoisted(() => {
       getComponent: () => ({ axis: { scale: { getExtent: (): [number, number] => [0, 100] } } }),
     }),
     convertToPixel: (f: unknown, v: number) =>
-      isX(f) ? 70 + ((v - WIN.from) / span) * 660 : 340 - (v / 100) * 300,
+      isX(f) ? LEFT + ((v - WIN.from) / span) * WIDTH : 340 - (v / 100) * 300,
     convertFromPixel: (f: unknown, px: number) =>
-      isX(f) ? WIN.from + ((px - 70) / 660) * span : ((340 - px) / 300) * 100,
+      isX(f) ? WIN.from + ((px - LEFT) / WIDTH) * span : ((340 - px) / 300) * 100,
     dispatchAction: vi.fn(),
   };
-  return { fakeInstance, WIN };
+  return { fakeInstance, WIN, LEFT };
 });
 
-vi.mock('echarts-for-react', async () => {
-  const React = await import('react');
-  class MockECharts extends React.Component {
-    getEchartsInstance() {
-      return fakeInstance;
-    }
-    render() {
-      return React.createElement('div');
-    }
-  }
-  return { default: MockECharts };
-});
+vi.mock('@slaclab/canopy-charts', async (importOriginal) =>
+  (await import('../test/chartStub')).mockCanopyCharts(importOriginal)
+);
+chartStub.instance = fakeInstance;
 
 let frames: Map<number, FrameRequestCallback>;
 let nextFrame: number;
@@ -362,7 +357,7 @@ describe('AnnotationLayer input: note text in place', () => {
     expect(editor(h)).toBeNull();
   });
 
-  it('Escape closes the editor without a commit', () => {
+  it('Escape closes the editor without committing the typed text; the empty new note goes', () => {
     const h = mountLayer({ prefs: { tool: 'note' } });
     h.fire(h.root(), 'pointerdown', 200, 100);
     h.fire(h.root(), 'pointerup', 200, 100);
@@ -370,8 +365,42 @@ describe('AnnotationLayer input: note text in place', () => {
     fireEvent.change(input, { target: { value: 'draft' } });
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(editor(h)).toBeNull();
-    expect(h.onCommit).toHaveBeenCalledTimes(1);
-    expect(h.state.annotations[0].text).toBe('');
+    // The add, then its one undoable delete; never a text commit.
+    expect(h.onCommit).toHaveBeenCalledTimes(2);
+    expect(h.onCommit.mock.calls[1][1]).toBe('Delete Note');
+    expect(h.state.annotations).toEqual([]);
+  });
+
+  it('Escape on a reopened note keeps it as it was, empty or not', () => {
+    const empty = ann({ id: 'n0', kind: 'note', points: [{ t: 1000, v: 100 }], text: '' });
+    const note = ann({ id: 'n1', kind: 'note', points: [{ t: 2000, v: 100 }], text: 'old' });
+    const h = mountLayer({ annotations: [empty, note] });
+    for (const id of ['n0', 'n1']) {
+      fireEvent.doubleClick(hitOf(h.q, id));
+      const input = editor(h)!;
+      fireEvent.change(input, { target: { value: 'draft' } });
+      fireEvent.keyDown(input, { key: 'Escape' });
+      expect(editor(h)).toBeNull();
+    }
+    expect(h.onCommit).not.toHaveBeenCalled();
+    expect(h.state.annotations.map((a) => [a.id, a.text])).toEqual([
+      ['n0', ''],
+      ['n1', 'old'],
+    ]);
+  });
+
+  it('a new note that was given text keeps it when reopened and closed with Escape', () => {
+    const h = mountLayer({ prefs: { tool: 'note' } });
+    h.fire(h.root(), 'pointerdown', 200, 100);
+    h.fire(h.root(), 'pointerup', 200, 100);
+    fireEvent.change(editor(h)!, { target: { value: 'kept' } });
+    fireEvent.keyDown(editor(h)!, { key: 'Enter' });
+    const id = h.state.annotations[0].id;
+    fireEvent.doubleClick(hitOf(h.q, id));
+    fireEvent.change(editor(h)!, { target: { value: 'draft' } });
+    fireEvent.keyDown(editor(h)!, { key: 'Escape' });
+    expect(h.onCommit).toHaveBeenCalledTimes(2);
+    expect(h.state.annotations.map((a) => a.text)).toEqual(['kept']);
   });
 
   it('leaving the field saves; typed keys never reach the drawing shortcuts', () => {
@@ -612,7 +641,7 @@ describe('SinglePlot drawing input', () => {
     const p = mountPlot();
     const svg = p.root();
     expect(svg).not.toBeNull();
-    expect(svg.style.left).toBe('70px');
+    expect(svg.style.left).toBe(`${LEFT}px`);
     expect(svg.style.top).toBe('40px');
     expect(svg.style.pointerEvents).toBe('none');
   });
@@ -810,5 +839,73 @@ describe('AnnotationLayer input: abnormal gesture ends', () => {
       firePointer(root(), 'pointerup', { x: 200, y: 90 });
     });
     expect(onCommit).not.toHaveBeenCalled();
+  });
+});
+
+describe('AnnotationLayer input: moving on a log axis', () => {
+  it('a move drag keeps every point positive and the shape intact', () => {
+    // Grid (60, 20), 400 x 300; y on 'a' is log: 1 at y 320, 1000 at y 20.
+    const LOG = { left: 60, top: 20, width: 400, height: 300 };
+    const store = createProjectionStore(() =>
+      projectionOf({
+        tToX: (t) => LOG.left + t / 10,
+        xToT: (x) => (x - LOG.left) * 10,
+        vToY: (v, axisId) => (axisId === 'a' ? 320 - 100 * Math.log10(v) : NaN),
+        yToV: (y, axisId) => (axisId === 'a' ? 10 ** ((320 - y) / 100) : NaN),
+        gridRect: LOG,
+        axisIds: ['a'],
+      })
+    );
+    const onCommit = vi.fn();
+    const list: { current: Annotation[] } = {
+      current: [
+        ann({
+          id: 'tr',
+          kind: 'trend',
+          points: [
+            { t: 0, v: 1 },
+            { t: 2000, v: 1000 },
+          ],
+        }),
+      ],
+    };
+    function Harness() {
+      const [annotations, setList] = useState(list.current);
+      list.current = annotations;
+      return (
+        <div style={{ position: 'relative' }}>
+          <AnnotationLayer
+            config={TRACE_LAYER}
+            projectionStore={store}
+            annotations={annotations}
+            axes={[{ id: 'a' }]}
+            theme={drawingThemeFor('dark')}
+            selectedId={null}
+            prefs={DEFAULT_TOOL_PREFS}
+            onCommit={(fn, label) => {
+              onCommit(label);
+              setList((l) => fn(l));
+            }}
+          />
+        </div>
+      );
+    }
+    const utils = render(<Harness />);
+    act(() => store.bump());
+    const root = utils.container.querySelector('svg[data-annotation-layer]') as SVGSVGElement;
+    const body = utils.container.querySelector(
+      '[data-annotation-id="tr"] [data-annotation-hit]'
+    ) as Element;
+    // Grab the line near its 1000 end (x 260, y 20) and drag down to where 100 is.
+    act(() => {
+      firePointer(body, 'pointerdown', { x: 260, y: 20 });
+      firePointer(root, 'pointermove', { x: 260, y: 70 });
+      firePointer(root, 'pointermove', { x: 260, y: 120 });
+      firePointer(root, 'pointerup', { x: 260, y: 120 });
+    });
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    const [p0, p1] = list.current[0].points;
+    expect(p0.v).toBeCloseTo(0.1, 6);
+    expect(p1.v).toBeCloseTo(100, 6);
   });
 });

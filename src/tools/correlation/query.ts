@@ -30,6 +30,8 @@
 //                        the tool-level toggles, written only off their default
 //                        (`tip` is the hover read-out, on by default)
 //   drag=pan             a left-drag in the plot pans (default: draws a zoom box)
+//   rail=0               the drawing tools off: no drawing rail, no arm keys
+//                        (default: on; `rail=1` reads as on and is never written)
 //   m=<token>            one statistics metric (repeated, in column order):
 //                        a preset id or a custom "label=expr[=unit]", with a
 //                        leading "-" when it is not a table column and "~"
@@ -61,7 +63,10 @@
 // metrics reopen at the default), then the drawings (note texts trimmed, then
 // drawings dropped from the end, leaving room for the page keys the state-out
 // step adds), and only then trailing Ys. A query carrying `ann` that is over
-// 4 KB on arrival is read without its drawings when that fits.
+// 4 KB on arrival is read without its drawings when that fits. The page keys
+// (`theme`, `embedded`, `hostbar`, `bench`) configure the page, not the plot:
+// the parser drops them before it measures, so the 4 KB is the query's own on
+// the way in as on the way out.
 //
 // This module is the only parser of the grammar. Both functions are pure apart
 // from the warnings.
@@ -90,6 +95,8 @@ import {
 import { encodeJsonParam } from '../../annotations/config';
 import type { ShedSnapshot } from '../../annotations/host/shedStore';
 import { validateAnnotationIn, type Annotation } from '../../annotations/model';
+import { PAGE_KEYS } from '../../embed/pageKeys';
+import { BENCH_KEY } from '../shared/renderMark';
 import { CORRELATION_METRICS } from './metrics';
 import {
   decodeMetricToken,
@@ -109,8 +116,9 @@ export const DEFAULT_DT_S = 1;
 export const MIN_DT_S = 0.1;
 export const DEFAULT_LOOKBACK = '1h';
 
-const MIN_LOOKBACK_MS = 60 * 1000;
-const MAX_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+/** The lookback range, [1m, 24h]: a longer or shorter span is clamped to it. */
+export const MIN_LOOKBACK_MS = 60 * 1000;
+export const MAX_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 const MIN_LOOKBACK = '1m';
 const MAX_LOOKBACK = '24h';
 
@@ -225,6 +233,11 @@ export interface CorrelationState {
   tooltip: boolean;
   /** What a left-drag in the plot does; a zoom box by default. */
   drag: DragMode;
+  /**
+   * The drawing tools (the drawing rail and its arm keys); present only as
+   * `false` (off), absent means on. Written as `rail=0`.
+   */
+  drawingTools?: false;
   /** Trigger edge, PV mode only; absent = Every update. */
   fire?: CorrelationFire;
   /** The X axis scale; absent = automatic. */
@@ -435,6 +448,7 @@ export function normalizeCorrelationState(
   if (state.trigger.mode === 'pv' && CORRELATION_FIRE.includes(state.fire as CorrelationFire)) {
     next.fire = state.fire;
   }
+  if (state.drawingTools === false) next.drawingTools = false;
   const xScale = normalizeScale(state.xScale);
   if (xScale !== undefined) next.xScale = xScale;
   const yScale = normalizeScale(state.yScale);
@@ -482,6 +496,20 @@ export function densityY(state: CorrelationState): string {
 
 function byteLength(s: string): number {
   return new TextEncoder().encode(s).length;
+}
+
+/** The query keys that configure the page; never part of the plot's query. */
+const PAGE_ONLY_KEYS: ReadonlySet<string> = new Set([...PAGE_KEYS, BENCH_KEY]);
+
+// The query without its page keys, token by token so the rest keeps its bytes.
+function withoutPageKeys(raw: string): string {
+  return raw
+    .split('&')
+    .filter((token) => {
+      const key = new URLSearchParams(token).keys().next().value;
+      return key === undefined || !PAGE_ONLY_KEYS.has(key);
+    })
+    .join('&');
 }
 
 function pvName(raw: string): string | null {
@@ -649,6 +677,14 @@ function parseSettings(params: URLSearchParams, state: CorrelationState, invalid
     else invalid.push('drag');
   }
 
+  // The drawing tools: only off is kept; `rail=1` is the default.
+  const rail = params.get('rail');
+  if (rail !== null) {
+    const flag = parseFlag(rail);
+    if (flag === null) invalid.push('rail');
+    else if (!flag) state.drawingTools = false;
+  }
+
   const fire = params.get('fire');
   if (fire !== null) {
     if (state.trigger.mode === 'pv' && CORRELATION_FIRE.includes(fire as CorrelationFire)) {
@@ -702,15 +738,15 @@ export interface CorrelationQueryOptions {
 // identity default).
 const CODEC: ContextCodecOptions = { xAxis: VALUE_X_AXIS, warnPrefix: 'Correlation query' };
 
-// Parse a query string (with or without a leading "?"). Over 4 KB the
-// drawings (`ann`) are dropped first; if it is still over, the whole query is
-// rejected and the defaults open.
+// Parse a query string (with or without a leading "?"), page keys left out.
+// Over 4 KB the drawings (`ann`) are dropped first; if it is still over, the
+// whole query is rejected and the defaults open.
 export function parseCorrelationQuery(
   s: string,
   opts: CorrelationQueryOptions = {}
 ): CorrelationState {
   const catalog = opts.catalog ?? CORRELATION_CATALOG;
-  let raw = s.startsWith('?') ? s.slice(1) : s;
+  let raw = withoutPageKeys(s.startsWith('?') ? s.slice(1) : s);
   const state = defaultCorrelationState();
   if (byteLength(raw) > MAX_QUERY_BYTES) {
     const stripped = withoutContextDrawings(raw);
@@ -960,6 +996,7 @@ export function serializeCorrelationQueryWithShed(
     }
   }
   if (isDragMode(state.drag) && state.drag !== defaults.drag) settings.push(`drag=${state.drag}`);
+  if (state.drawingTools === false) settings.push('rail=0');
   // The metric tokens, all or none: the list is written only off the default.
   const metrics = normalizeMetrics(CORRELATION_METRICS, state.metrics);
   const metricParts = metricsAreDefault(CORRELATION_METRICS, metrics)

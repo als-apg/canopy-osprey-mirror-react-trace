@@ -5,12 +5,18 @@ import {
   CANVAS_NONE_DRAWABLE,
   CANVAS_WAITING,
   ELEMENT_LABEL,
+  META_MISSING,
+  META_WAITING,
   NOT_IN_SNAPSHOT,
   ROLLING_COLLECTING,
+  STRING_WAVEFORM,
   axisUnitOf,
   clockTime,
   deltaWaitingMessage,
   deriveWaveformModel,
+  historyLimitChip,
+  historyLimitNotice,
+  stringWaveformMessage,
   unitMessage,
   type WaveformMetaMap,
   type WaveformPvMeta,
@@ -521,5 +527,130 @@ describe('purity', () => {
     const m2 = deriveWaveformModel(i);
     expect(m2).toEqual(m1);
     expect(JSON.parse(JSON.stringify(m1))).toEqual(m1);
+  });
+});
+
+describe('metadata gate per PV', () => {
+  const GOOD = 'TEST:WAVEFORM';
+  const MISSING = 'DEMO:MISSING';
+
+  it('names the PV still in its window; a PV whose window passed no longer holds the axis', () => {
+    const s = state({ pvs: [MISSING, GOOD] });
+    const waiting = deriveWaveformModel(
+      input({ state: s, meta: { [GOOD]: mm }, rings: { [GOOD]: ring(4) } })
+    );
+    expect(waiting.live[0]).toMatchObject({ status: 'pending', chip: META_WAITING });
+    expect(waiting.live[1]).toMatchObject({ status: 'pending', drawable: false });
+
+    const expired = deriveWaveformModel(
+      input({
+        state: s,
+        meta: { [GOOD]: mm },
+        metaExpired: { [MISSING]: true },
+        rings: { [GOOD]: ring(4) },
+      })
+    );
+    expect(expired.unitDecided).toBe(true);
+    expect(expired.unit).toBe('mm');
+    expect(expired.live[0]).toMatchObject({
+      status: 'error',
+      chip: META_MISSING,
+      drawable: false,
+    });
+    expect(expired.live[0].message).toContain(MISSING);
+    expect(expired.live[1]).toMatchObject({ status: 'ok', drawable: true });
+    expect(expired.canvas).toEqual({ kind: 'ready' });
+  });
+
+  it('gives a PV reference the same statuses', () => {
+    const s = state({ pvs: [GOOD], reference: { kind: 'pv', pv: MISSING } });
+    const waiting = deriveWaveformModel(
+      input({ state: s, meta: { [GOOD]: mm }, rings: { [GOOD]: ring(4) } })
+    );
+    expect(waiting.reference).toMatchObject({ status: 'pending', chip: META_WAITING });
+    const expired = deriveWaveformModel(
+      input({
+        state: s,
+        meta: { [GOOD]: mm },
+        metaExpired: { [MISSING]: true },
+        rings: { [GOOD]: ring(4) },
+      })
+    );
+    expect(expired.reference).toMatchObject({ status: 'error', chip: META_MISSING });
+    expect(expired.live[0].drawable).toBe(true);
+  });
+});
+
+describe('string waveforms', () => {
+  const STR = 'TEST:STR_WAVEFORM';
+  const GOOD = 'TEST:WAVEFORM';
+
+  it('marks a live string waveform as an error that is not drawn', () => {
+    const m = deriveWaveformModel(
+      input({
+        state: state({ pvs: [GOOD, STR] }),
+        meta: { [GOOD]: mm, [STR]: none },
+        rings: { [GOOD]: ring(4), [STR]: ring(8, { numeric: false }) },
+      })
+    );
+    expect(m.live[0]).toMatchObject({ status: 'ok', drawable: true });
+    expect(m.live[1]).toMatchObject({ status: 'error', chip: STRING_WAVEFORM, drawable: false });
+    expect(m.live[1].message).toBe(stringWaveformMessage(STR));
+  });
+
+  it('says why the canvas is empty when the only curve is a string waveform', () => {
+    const m = deriveWaveformModel(
+      input({
+        state: state({ pvs: [STR] }),
+        meta: { [STR]: none },
+        rings: { [STR]: ring(8, { numeric: false }) },
+      })
+    );
+    expect(m.canvas.kind).toBe('none-drawable');
+  });
+
+  it('marks a string waveform PV reference the same way', () => {
+    const m = deriveWaveformModel(
+      input({
+        state: state({ pvs: [GOOD], reference: { kind: 'pv', pv: STR }, delta: true }),
+        meta: { [GOOD]: mm, [STR]: none },
+        rings: { [GOOD]: ring(8), [STR]: ring(8, { numeric: false }) },
+      })
+    );
+    expect(m.reference).toMatchObject({ status: 'error', chip: STRING_WAVEFORM, drawable: false });
+    // Δ against it waits: the reference holds no numeric frame.
+    expect(m.delta.waiting).not.toBeNull();
+    expect(m.live[0].drawable).toBe(false);
+  });
+});
+
+describe('history limit', () => {
+  const WF = 'TEST:WAVEFORM';
+
+  it('marks a curve whose ring was trimmed by the memory budget, and names it for the health line', () => {
+    const s = state({ pvs: [WF], persist: 16, avg: 64 });
+    const m = deriveWaveformModel(
+      input({
+        state: s,
+        meta: { [WF]: none },
+        rings: { [WF]: ring(1_000_000, { historyLimit: 8 }) },
+      })
+    );
+    expect(m.live[0]).toMatchObject({
+      status: 'ok',
+      drawable: true,
+      chip: historyLimitChip(8),
+      historyLimit: 8,
+    });
+    expect(m.live[0].message).toContain('8 of 64');
+    expect(historyLimitNotice(m)).toBe(`history limited to 8 frames for ${WF}`);
+  });
+
+  it('has no notice when no curve is trimmed', () => {
+    const m = deriveWaveformModel(
+      input({ state: state({ pvs: [WF] }), meta: { [WF]: none }, rings: { [WF]: ring(32) } })
+    );
+    expect(m.live[0].chip).toBeNull();
+    expect(historyLimitNotice(m)).toBeNull();
   });
 });

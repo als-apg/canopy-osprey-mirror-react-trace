@@ -33,6 +33,7 @@ import {
   type StubState,
   type StubTool,
   type StubUi,
+  type StubCtx,
 } from '../__fixtures__/stubTool';
 import type { FieldDef, Target } from '../types';
 import { Field } from './Field';
@@ -211,6 +212,7 @@ describe('number', () => {
     const input = container.querySelector<HTMLInputElement>('#stub-offset')!;
     expect(input.value).toBe('0');
     fireEvent.change(input, { target: { value: '1.5' } });
+    fireEvent.blur(input);
     expect(stub.getState().offsets['STUB:A']).toBe(1.5);
     expect(dot(container)).not.toBeNull();
     fireEvent.click(resetButton('Offset')!);
@@ -233,6 +235,7 @@ describe('number', () => {
     const input = container.querySelector<HTMLInputElement>('#stub-gain')!;
     expect(input.value).toBe('2');
     fireEvent.change(input, { target: { value: '' } });
+    fireEvent.blur(input);
     expect(itemA(stub).gain).toBeNull();
   });
 
@@ -245,10 +248,12 @@ describe('number', () => {
     const { container } = mount(windowField, { stub });
     const input = container.querySelector<HTMLInputElement>('#stub-window')!;
     fireEvent.change(input, { target: { value: '0' } });
+    fireEvent.blur(input);
     expect(itemA(stub).window).toBe(5);
     expect(input.getAttribute('aria-invalid')).toBe('true');
     expect(screen.getByText('samples')).toBeTruthy();
     fireEvent.change(input, { target: { value: '7' } });
+    fireEvent.blur(input);
     expect(itemA(stub).window).toBe(7);
   });
 
@@ -430,5 +435,295 @@ describe('action', () => {
     expect(screen.getByText('No data yet')).toBeTruthy();
     fireEvent.click(button);
     expect(stub.calls.action).toEqual([]);
+  });
+});
+
+describe('the note is tied to the control', () => {
+  /** The ids `el` names in `aria-describedby`. */
+  const describedBy = (el: Element) => (el.getAttribute('aria-describedby') ?? '').split(/\s+/);
+  const noteOf = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>('.wb-field__note')!;
+
+  it.each([
+    ['text', labelField, '#stub-label'],
+    ['number', offsetField, '#stub-offset'],
+    ['select', lineWidthField, '#stub-line-width'],
+    ['segmented', modeField, '#stub-mode'],
+    ['toggle', visibleField, '#stub-visible'],
+    ['colour', colourField, '[data-testid="trace-color-swatch"]'],
+  ] as Array<[string, StubField, string]>)(
+    '%s: the disabled reason describes the control',
+    (_kind, field, selector) => {
+      const { container } = mount({ ...field, disabled: () => 'Not while paused' } as StubField);
+      const note = noteOf(container);
+      expect(note.textContent).toBe('Not while paused');
+      expect(note.id).not.toBe('');
+      expect(describedBy(container.querySelector(selector)!)).toContain(note.id);
+    }
+  );
+
+  it('action: the disabled reason describes the button', () => {
+    const stub = createStubTool({ capabilities: { inspect: true } });
+    const field: StubField = { ...inspectField, disabled: () => 'No data yet' };
+    const { container } = mount(field, { stub });
+    expect(describedBy(container.querySelector('#stub-inspect')!)).toContain(noteOf(container).id);
+  });
+
+  it('the help line describes the control', () => {
+    const { container } = mount({ ...labelField, help: 'Shown in the legend' });
+    expect(describedBy(container.querySelector('#stub-label')!)).toContain(noteOf(container).id);
+  });
+
+  it('a custom renderer receives the note id', () => {
+    const field = {
+      ...tagsField,
+      help: 'Comma separated',
+      render: ({ describedBy: note }: { describedBy?: string }) => (
+        <span data-testid="custom-note">{note}</span>
+      ),
+    } as StubField;
+    const { container } = mount(field);
+    expect(screen.getByTestId('custom-note').textContent).toBe(noteOf(container).id);
+  });
+
+  it('no note, no aria-describedby', () => {
+    const { container } = mount(labelField);
+    expect(container.querySelector('#stub-label')!.hasAttribute('aria-describedby')).toBe(false);
+  });
+});
+
+describe('segmented keyboard', () => {
+  /** Four options on the item's tags, the third disabled. */
+  const stepsField = {
+    id: 'stub-steps',
+    label: 'Steps',
+    kind: 'segmented',
+    tab: 'general',
+    level: 'L1',
+    options: () => [
+      { value: 'one', label: 'One' },
+      { value: 'two', label: 'Two' },
+      { value: 'three', label: 'Three', disabled: 'Not here' },
+      { value: 'four', label: 'Four' },
+    ],
+    get: (ctx) => ctx.state.items.find((i) => i.id === ctx.target.id)!.tags || 'one',
+    set: (ctx, value) =>
+      ctx.update((s) => ({
+        ...s,
+        items: s.items.map((i) => (i.id === ctx.target.id ? { ...i, tags: value } : i)),
+      })),
+  } as StubField;
+  const radio = (name: string) => screen.getByRole('radio', { name }) as HTMLButtonElement;
+
+  it('is one tab stop: the checked option', () => {
+    mount(stepsField);
+    expect(radio('One').tabIndex).toBe(0);
+    expect(radio('Two').tabIndex).toBe(-1);
+    expect(radio('Four').tabIndex).toBe(-1);
+  });
+
+  it('arrows move, select and skip a disabled option, wrapping at the ends', () => {
+    const { stub } = mount(stepsField);
+    radio('One').focus();
+    fireEvent.keyDown(radio('One'), { key: 'ArrowRight' });
+    expect(itemA(stub).tags).toBe('two');
+    expect(document.activeElement).toBe(radio('Two'));
+    expect(radio('Two').tabIndex).toBe(0);
+    expect(radio('One').tabIndex).toBe(-1);
+
+    fireEvent.keyDown(radio('Two'), { key: 'ArrowDown' });
+    expect(itemA(stub).tags).toBe('four');
+    expect(document.activeElement).toBe(radio('Four'));
+
+    fireEvent.keyDown(radio('Four'), { key: 'ArrowRight' });
+    expect(itemA(stub).tags).toBe('one');
+    expect(document.activeElement).toBe(radio('One'));
+
+    fireEvent.keyDown(radio('One'), { key: 'ArrowLeft' });
+    expect(itemA(stub).tags).toBe('four');
+    fireEvent.keyDown(radio('Four'), { key: 'ArrowUp' });
+    expect(itemA(stub).tags).toBe('two');
+  });
+
+  it('with no option checked, the first enabled one is the tab stop', () => {
+    const field = {
+      ...stepsField,
+      get: () => 'none',
+    } as StubField;
+    mount(field);
+    expect(radio('One').tabIndex).toBe(0);
+    expect(radio('Two').tabIndex).toBe(-1);
+  });
+});
+
+describe('focus after reset', () => {
+  it('moves focus from the reset button to the control', () => {
+    const { container } = mount(labelField);
+    const input = container.querySelector<HTMLInputElement>('#stub-label')!;
+    fireEvent.change(input, { target: { value: 'Beam' } });
+    const reset = resetButton('Display name')!;
+    reset.focus();
+    fireEvent.click(reset);
+    expect(resetButton('Display name')).toBeNull();
+    expect(document.activeElement).toBe(input);
+  });
+});
+
+describe('number: a NaN value', () => {
+  it('renders as an empty input without a render loop', () => {
+    const field = { ...gainField, get: () => Number.NaN } as StubField;
+    const { container } = mount(field);
+    expect(container.querySelector<HTMLInputElement>('#stub-gain')!.value).toBe('');
+  });
+});
+
+describe('number: an empty field the tool will not clear', () => {
+  /** The tools' rule for a required number: a null write is ignored. */
+  const requiredField = {
+    ...windowField,
+    when: undefined,
+    set: (ctx: StubCtx, value: number | null) => {
+      if (value === null) return;
+      ctx.update((s) => ({
+        ...s,
+        items: s.items.map((i) => (i.id === ctx.target.id ? { ...i, window: value } : i)),
+      }));
+    },
+  } as StubField;
+
+  it('is shown as an error, not as a blank that silently keeps the old value', () => {
+    const stub = createStubTool();
+    stub.update((s) => ({ ...s, items: s.items.map((i) => ({ ...i, window: 5 })) }));
+    const { container } = mount(requiredField, { stub });
+    const input = container.querySelector<HTMLInputElement>('#stub-window')!;
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.blur(input);
+    expect(itemA(stub).window).toBe(5);
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByText('Required')).toBeTruthy();
+    fireEvent.change(input, { target: { value: '7' } });
+    fireEvent.blur(input);
+    expect(itemA(stub).window).toBe(7);
+    expect(input.hasAttribute('aria-invalid')).toBe(false);
+  });
+
+  it('an empty field the tool clears is not an error', () => {
+    const stub = createStubTool();
+    stub.update((s) => ({ ...s, items: s.items.map((i) => ({ ...i, gain: 2 })) }));
+    const { container } = mount(gainField, { stub });
+    const input = container.querySelector<HTMLInputElement>('#stub-gain')!;
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.blur(input);
+    expect(itemA(stub).gain).toBeNull();
+    expect(input.hasAttribute('aria-invalid')).toBe(false);
+  });
+});
+
+describe('number: step', () => {
+  it("the arrow keys step by the schema's step", () => {
+    const { stub, container } = mount(offsetField);
+    const input = container.querySelector<HTMLInputElement>('#stub-offset')!;
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(stub.getState().offsets['STUB:A']).toBe(0.1);
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(stub.getState().offsets['STUB:A']).toBe(0.2);
+    expect(input.value).toBe('0.2');
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(stub.getState().offsets['STUB:A']).toBe(0.1);
+  });
+
+  it('stays inside the bounds', () => {
+    const stub = createStubTool();
+    stub.update((s) => ({ ...s, items: s.items.map((i) => ({ ...i, gain: 1 })) }));
+    const field = { ...gainField, min: 0, max: 1, step: 0.5 } as StubField;
+    const { container } = mount(field, { stub });
+    const input = container.querySelector<HTMLInputElement>('#stub-gain')!;
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(itemA(stub).gain).toBe(1);
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(itemA(stub).gain).toBe(0);
+  });
+
+  it('does nothing without a step', () => {
+    const stub = createStubTool();
+    stub.update((s) => ({ ...s, items: s.items.map((i) => ({ ...i, gain: 2 })) }));
+    const { container } = mount(gainField, { stub });
+    fireEvent.keyDown(container.querySelector('#stub-gain')!, { key: 'ArrowUp' });
+    expect(itemA(stub).gain).toBe(2);
+  });
+});
+
+describe('number: commit on blur or Enter', () => {
+  const offsetOf = (stub: StubTool) => stub.getState().offsets['STUB:A'];
+  const offsetInput = (container: HTMLElement) =>
+    container.querySelector<HTMLInputElement>('#stub-offset')!;
+
+  it('typing writes nothing until the field commits', () => {
+    const { stub, container } = mount(offsetField);
+    const input = offsetInput(container);
+    for (const text of ['1', '18', '180', '1800']) {
+      fireEvent.change(input, { target: { value: text } });
+      expect(offsetOf(stub)).toBeUndefined();
+    }
+    expect(input.value).toBe('1800');
+  });
+
+  it('blur commits', () => {
+    const { stub, container } = mount(offsetField);
+    const input = offsetInput(container);
+    fireEvent.change(input, { target: { value: '1800' } });
+    fireEvent.blur(input);
+    expect(offsetOf(stub)).toBe(1800);
+  });
+
+  it('Enter commits', () => {
+    const { stub, container } = mount(offsetField);
+    const input = offsetInput(container);
+    fireEvent.change(input, { target: { value: '1800' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(offsetOf(stub)).toBe(1800);
+  });
+
+  it('Escape reverts to the stored value, writes nothing and keeps the key', () => {
+    const stub = createStubTool();
+    stub.update((s) => ({ ...s, offsets: { 'STUB:A': 2 } }));
+    const outer = vi.fn();
+    const { container } = render(
+      <div onKeyDown={outer}>
+        <Harness stub={stub} target={item('a')} field={offsetField} />
+      </div>
+    );
+    const input = offsetInput(container);
+    fireEvent.change(input, { target: { value: '18' } });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input.value).toBe('2');
+    expect(offsetOf(stub)).toBe(2);
+    expect(outer).not.toHaveBeenCalled();
+    // Nothing left to commit.
+    fireEvent.blur(input);
+    expect(offsetOf(stub)).toBe(2);
+  });
+
+  it('Escape in an unchanged field passes the key on', () => {
+    const outer = vi.fn();
+    const stub = createStubTool();
+    const { container } = render(
+      <div onKeyDown={outer}>
+        <Harness stub={stub} target={item('a')} field={offsetField} />
+      </div>
+    );
+    fireEvent.keyDown(offsetInput(container), { key: 'Escape' });
+    expect(outer).toHaveBeenCalledTimes(1);
+  });
+
+  it('an arrow-key step commits on each press', () => {
+    const { stub, container } = mount(offsetField);
+    const input = offsetInput(container);
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(offsetOf(stub)).toBe(0.1);
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(offsetOf(stub)).toBe(0.2);
   });
 });

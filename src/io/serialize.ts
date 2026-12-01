@@ -3,7 +3,7 @@ import type { Plot, PVTrace, Axis } from '../types';
 import type { ColorMode } from '@slaclab/canopy-shell/color-mode';
 import { getPalette, colorForIndex, DEFAULT_PALETTE_ID } from '../palettes';
 import { parseSpanMs, toDatetimeLocal } from '../api/time';
-import { chartThemeFor } from '@slaclab/canopy-charts';
+import { CHART_THEMES, chartThemeFor } from '@slaclab/canopy-charts';
 import { effectiveBackground, isThemeDefaultBackground } from '../plotBackground';
 import { withFilePalette } from './paletteInference';
 import { BUILTIN_CATALOG } from '../annotations/catalog';
@@ -23,22 +23,45 @@ import { TRACE_DEFAULT_DRAG } from '../tools/trace/plotView';
 // without a marker:
 //   - Background: the writer writes the resolved background (a theme default
 //     when automatic); the reader takes a theme-default value as automatic.
-//     Old and new readers therefore draw the same thing.
-//   - Live retention: a pinned retention is written under
-//     `LIVE_RETENTION_PIN_KEY`, a key the pre-workbench format never used; the
-//     legacy `liveRetentionMs` key is never written and is always read as
-//     automatic (old writers stamped it on every curve). An old reader ignores
-//     the new key and keeps it on re-save, because its rehydrate spreads.
+//     Old and new readers therefore draw the same thing. A theme default no
+//     chart theme has as its own (`#ffffff`, the pre-g10 light default) is
+//     kept as read (`Plot.savedBackground`) and written back while the plot
+//     stays automatic, so a re-save is lossless, as on main.
+//   - Live retention: a pinned retention is written under `liveRetentionMs`,
+//     main's key, so main honours it too. Main stamped its default, 300 s, on
+//     every curve, so that value reads as automatic, as does one outside the
+//     field's 5–1800 s. A pin of exactly 300 s therefore goes under
+//     `LIVE_RETENTION_PIN_KEY` instead, a key main never used: main ignores
+//     it (and keeps it on re-save, its rehydrate spreads) and applies its own
+//     300 s default, the same value. Reading, an in-range `liveRetentionMs`
+//     other than 300 s wins, then the pin key; anything else is automatic.
 export const SCHEMA_VERSION = 1;
 
-/** The `.trc.json` curve key a pinned live retention (ms) is stored under. */
+/** The `.trc.json` curve key a pinned live retention of main's default (300 s) is stored under. */
 export const LIVE_RETENTION_PIN_KEY = 'liveRetentionPinMs';
 
-/** A curve as written to `.trc.json`: no `liveRetentionMs`, maybe the pin key. */
-export type WireTrace = Omit<PVTrace, 'liveRetentionMs'> & { [LIVE_RETENTION_PIN_KEY]?: number };
+/** A curve as written to `.trc.json`: `liveRetentionMs` and maybe the pin key. */
+export type WireTrace = PVTrace & { [LIVE_RETENTION_PIN_KEY]?: number };
+
+// Main's default retention, stamped on every curve it saved: automatic here.
+const STAMPED_RETENTION_MS = 300_000;
+// The Live retention field's range (5–1800 s); outside it, a saved value is automatic.
+const RETENTION_MIN_MS = 5_000;
+const RETENTION_MAX_MS = 1_800_000;
+
+/** Whether a saved `liveRetentionMs` is a per-curve pin (not main's stamp, in range). */
+function isPinnedLegacyRetention(ms: unknown): ms is number {
+  return (
+    typeof ms === 'number' &&
+    Number.isFinite(ms) &&
+    ms !== STAMPED_RETENTION_MS &&
+    ms >= RETENTION_MIN_MS &&
+    ms <= RETENTION_MAX_MS
+  );
+}
 
 /** A plot as written to `.trc.json`: background resolved, wire curves. */
-export type WirePlot = Omit<Plot, 'traces' | 'backgroundColor'> & {
+export type WirePlot = Omit<Plot, 'traces' | 'backgroundColor' | 'savedBackground'> & {
   backgroundColor: string;
   traces: WireTrace[];
 };
@@ -50,14 +73,19 @@ export interface TraceWorkspace {
   plots: WirePlot[];
 }
 
-export function serializeWorkspace(args: { theme: ColorMode; plots: Plot[] }): string {
-  const ws: TraceWorkspace = {
+// Build the workspace object the config store persists as its JSON `data`.
+export function serializeConfigData(args: { theme: ColorMode; plots: Plot[] }): TraceWorkspace {
+  return {
     schemaVersion: SCHEMA_VERSION,
     savedAt: new Date().toISOString(),
     theme: args.theme,
     plots: args.plots.map((p) => toWirePlot(p, args.theme)),
   };
-  return JSON.stringify(ws, null, 2);
+}
+
+// String form for a .trc.json file/export; the config store uses serializeConfigData.
+export function serializeWorkspace(args: { theme: ColorMode; plots: Plot[] }): string {
+  return JSON.stringify(serializeConfigData(args), null, 2);
 }
 
 // `data` is the per-trace mock array for live previews; it's regenerated at
@@ -66,9 +94,13 @@ export function serializeWorkspace(args: { theme: ColorMode; plots: Plot[] }): s
 // new one does. Drawings ride on the spread; `withAnnotations`
 // keeps an empty list off the wire, so add-then-delete saves byte-equal.
 function toWirePlot(plot: Plot, theme: ColorMode): WirePlot {
+  const { savedBackground, ...rest } = withAnnotations(plot, plot.annotations ?? []);
   return {
-    ...withAnnotations(plot, plot.annotations ?? []),
-    backgroundColor: effectiveBackground(plot.backgroundColor, chartThemeFor(theme)),
+    ...rest,
+    backgroundColor:
+      plot.backgroundColor === undefined && savedBackground !== undefined
+        ? savedBackground
+        : effectiveBackground(plot.backgroundColor, chartThemeFor(theme)),
     traces: plot.traces.map(toWireTrace),
   };
 }
@@ -76,7 +108,9 @@ function toWirePlot(plot: Plot, theme: ColorMode): WirePlot {
 function toWireTrace(trace: PVTrace): WireTrace {
   const { liveRetentionMs, ...rest } = trace;
   const out: WireTrace = { ...rest, data: [] };
-  if (liveRetentionMs !== undefined) out[LIVE_RETENTION_PIN_KEY] = liveRetentionMs;
+  if (liveRetentionMs === undefined) return out;
+  if (isPinnedLegacyRetention(liveRetentionMs)) out.liveRetentionMs = liveRetentionMs;
+  else out[LIVE_RETENTION_PIN_KEY] = liveRetentionMs;
   return out;
 }
 
@@ -93,13 +127,26 @@ export interface DeserializeOptions {
   catalog?: Catalog;
 }
 
+// Parse the string form (a .trc.json file or export). The config store, which
+// holds an already-parsed JSON object, uses deserializeConfigData instead.
 export function deserializeWorkspace(
   text: string,
   options: DeserializeOptions = {}
 ): DeserializeResult {
+  return deserializeConfigData(JSON.parse(text), options);
+}
+
+// Build a workspace from a parsed JSON value — the native (object) entry used by
+// the magpie config store, where `data` is JSON, not a string. deserializeWorkspace
+// is the thin string wrapper over this. Validates untrusted input (?config= links,
+// hand-edited files) before the cast so malformed shapes hit the caller's error
+// path rather than crashing the render body.
+export function deserializeConfigData(
+  data: unknown,
+  options: DeserializeOptions = {}
+): DeserializeResult {
   const catalog = options.catalog ?? BUILTIN_CATALOG;
-  const data: unknown = JSON.parse(text);
-  if (!data || typeof data !== 'object') throw new Error('Invalid file: not an object');
+  if (!data || typeof data !== 'object') throw new Error('Invalid workspace: not an object');
   const obj = data as Record<string, unknown>;
 
   // Native format identification by schemaVersion.
@@ -109,9 +156,16 @@ export function deserializeWorkspace(
         `File schema version ${obj.schemaVersion} is newer than the app understands (${SCHEMA_VERSION}). Update the app.`
       );
     }
-    let plots = Array.isArray(obj.plots)
-      ? (obj.plots as Plot[]).map((p) => rehydratePlot(p, catalog))
-      : [];
+    const rawPlots = Array.isArray(obj.plots) ? obj.plots : [];
+    const plotIds = new Set<string>();
+    rawPlots.forEach((rawPlot, i) => {
+      assertPlotShape(rawPlot, i);
+      if (plotIds.has(rawPlot.id)) {
+        throw new Error(`Invalid workspace: duplicate plot id '${rawPlot.id}'`);
+      }
+      plotIds.add(rawPlot.id);
+    });
+    let plots = (rawPlots as Plot[]).map((p) => rehydratePlot(p, catalog));
     // Migrate the old workspace-level default archiver onto each plot that
     // doesn't already carry one (the default is now per-plot).
     if (typeof obj.globalArchiver === 'string') {
@@ -125,7 +179,9 @@ export function deserializeWorkspace(
     plots = plots.map(withFilePalette);
     return {
       source: 'native',
-      theme: typeof obj.theme === 'string' ? (obj.theme as ColorMode) : undefined,
+      // Narrow to the supported literals; an untrusted theme (e.g. "sepia" from a
+      // share link) is dropped rather than cast and handed to setColorMode.
+      theme: obj.theme === 'light' || obj.theme === 'dark' ? obj.theme : undefined,
       plots,
       warnings: [],
     };
@@ -141,6 +197,64 @@ export function deserializeWorkspace(
   throw new Error('Unrecognized file format');
 }
 
+// Structural check for the fields the render path dereferences without guards.
+// rehydratePlot defaults the optional display fields, so only id, xAxis.timeRange,
+// and array traces/axes are required.
+function assertPlotShape(p: unknown, i: number): asserts p is Plot {
+  const where = `plots[${i}]`;
+  if (!p || typeof p !== 'object') throw new Error(`Invalid workspace: ${where} is not an object`);
+  const plot = p as Record<string, unknown>;
+  if (typeof plot.id !== 'string' || plot.id === '')
+    throw new Error(`Invalid workspace: ${where} is missing an id`);
+  const xAxis = plot.xAxis as Record<string, unknown> | undefined;
+  if (!xAxis || typeof xAxis.timeRange !== 'string')
+    throw new Error(`Invalid workspace: ${where} is missing xAxis.timeRange`);
+  if (!Array.isArray(plot.traces))
+    throw new Error(`Invalid workspace: ${where}.traces is not an array`);
+  if (!Array.isArray(plot.axes))
+    throw new Error(`Invalid workspace: ${where}.axes is not an array`);
+  // Validate elements too: the render path maps trace.data and reads axis.visible,
+  // so a malformed entry from a ?config= link crashes past the array check.
+  plot.traces.forEach((t, j) => {
+    if (!t || typeof t !== 'object')
+      throw new Error(`Invalid workspace: ${where}.traces[${j}] is not an object`);
+    const trace = t as Record<string, unknown>;
+    if (typeof trace.id !== 'string' || trace.id === '')
+      throw new Error(`Invalid workspace: ${where}.traces[${j}] is missing an id`);
+    if (
+      trace.kind === 'formula' &&
+      trace.expression !== undefined &&
+      typeof trace.expression !== 'string'
+    ) {
+      throw new Error(`Invalid workspace: ${where}.traces[${j}].expression must be a string`);
+    }
+    if (trace.data !== undefined) {
+      if (!Array.isArray(trace.data))
+        throw new Error(`Invalid workspace: ${where}.traces[${j}].data is not an array`);
+      // The render path reads p.time / p.value off each point (PlotArea).
+      trace.data.forEach((p, k) => {
+        if (!p || typeof p !== 'object')
+          throw new Error(`Invalid workspace: ${where}.traces[${j}].data[${k}] is not an object`);
+        const point = p as Record<string, unknown>;
+        if (typeof point.time !== 'number' || !Number.isFinite(point.time))
+          throw new Error(
+            `Invalid workspace: ${where}.traces[${j}].data[${k}].time must be a finite number`
+          );
+        if (typeof point.value !== 'number' || !Number.isFinite(point.value))
+          throw new Error(
+            `Invalid workspace: ${where}.traces[${j}].data[${k}].value must be a finite number`
+          );
+      });
+    }
+  });
+  plot.axes.forEach((a, j) => {
+    if (!a || typeof a !== 'object')
+      throw new Error(`Invalid workspace: ${where}.axes[${j}] is not an object`);
+    if (typeof (a as Record<string, unknown>).id !== 'string')
+      throw new Error(`Invalid workspace: ${where}.axes[${j}] is missing an id`);
+  });
+}
+
 function rehydratePlot(p: Plot, catalog: Catalog): Plot {
   // Older saved workspaces used a single `showGridlines` flag and lacked grid
   // opacity / tick font size. Migrate the old flag to both X and Y toggles and
@@ -150,13 +264,15 @@ function rehydratePlot(p: Plot, catalog: Catalog): Plot {
     ...p,
     // Older saved workspaces predate showLegend; default to shown.
     showLegend: p.showLegend ?? true,
-    // Older saved workspaces predate the crosshair flag; default to Trace's (off).
-    showCrosshair: p.showCrosshair ?? false,
+    // Older saved workspaces predate the crosshair flag; default to on, as
+    // main reads them.
+    showCrosshair: p.showCrosshair ?? true,
     showXGridlines: p.showXGridlines ?? legacy.showGridlines ?? true,
     showYGridlines: p.showYGridlines ?? legacy.showGridlines ?? true,
     gridOpacity: p.gridOpacity ?? 1,
     tickFontSize: p.tickFontSize ?? 11,
     backgroundColor: automaticBackground(p.backgroundColor),
+    savedBackground: keptBackground(p.backgroundColor),
     showStats: p.showStats === true ? true : undefined,
     showDist: p.showDist === true ? true : undefined,
     // A saved list is kept only off the default (DESIGN S8).
@@ -165,6 +281,10 @@ function rehydratePlot(p: Plot, catalog: Catalog): Plot {
   };
   // The drag mode is stored only off Trace's default.
   if (plot.dragMode === TRACE_DEFAULT_DRAG) delete plot.dragMode;
+  // Drawing tools are stored only off (false); anything else is on.
+  if (plot.showDrawingTools !== false) delete plot.showDrawingTools;
+  // The docked readout is stored only on; anything else follows the cursor.
+  if (plot.dockReadout !== true) delete plot.dockReadout;
   return withAnnotations(plot, rehydrateAnnotations(p.annotations, plot.axes ?? [], catalog));
 }
 
@@ -187,16 +307,25 @@ function automaticBackground(bg: unknown): string | undefined {
   return bg;
 }
 
-// The legacy `liveRetentionMs` key is always automatic; only the pin key
-// pins, and only with a positive finite number.
+// A theme-default background no chart theme has as its own (`#ffffff`): read
+// as automatic, but kept to be written back as read. The chart themes' own
+// defaults are written resolved to the current theme anyway.
+function keptBackground(bg: unknown): string | undefined {
+  if (typeof bg !== 'string' || !isThemeDefaultBackground(bg)) return undefined;
+  return bg === CHART_THEMES.dark.bg || bg === CHART_THEMES.light.bg ? undefined : bg;
+}
+
+// Live retention: an in-range `liveRetentionMs` other than main's stamped
+// 300 s pins, as on main; else the pin key, with a positive finite number;
+// else automatic.
 function rehydrateTrace(t: PVTrace): PVTrace {
   const wire = t as PVTrace & { [LIVE_RETENTION_PIN_KEY]?: unknown };
-  const { [LIVE_RETENTION_PIN_KEY]: pin, ...rest } = wire;
+  const { [LIVE_RETENTION_PIN_KEY]: pin, liveRetentionMs: legacy, ...rest } = wire;
   // `data` is regenerated at runtime, never read from a file: a sample there
   // would reach the chart and its read-out unchecked.
   const out: PVTrace = { ...rest, data: [] };
-  delete out.liveRetentionMs;
-  if (typeof pin === 'number' && Number.isFinite(pin) && pin > 0) out.liveRetentionMs = pin;
+  if (isPinnedLegacyRetention(legacy)) out.liveRetentionMs = legacy;
+  else if (typeof pin === 'number' && Number.isFinite(pin) && pin > 0) out.liveRetentionMs = pin;
   return out;
 }
 
@@ -405,6 +534,7 @@ function convertLegacyTrc(obj: Record<string, unknown>): DeserializeResult {
     title: typeof legacyPlot.title === 'string' ? legacyPlot.title : 'Imported',
     // A theme-default or missing background is automatic.
     backgroundColor: automaticBackground(legacyPlot.backgroundColor),
+    savedBackground: keptBackground(legacyPlot.backgroundColor),
     showLegend: legacyPlot.legend !== false,
     showXGridlines: legacyPlot.xGrid === true,
     showYGridlines: legacyPlot.yGrid === true,

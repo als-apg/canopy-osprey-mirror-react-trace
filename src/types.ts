@@ -28,6 +28,10 @@ export interface PVTrace {
   showArchiveBand?: boolean;
   // Per-curve archiver override; undefined means "use the global selection".
   archiver?: string;
+  // Opt-in: break the archive line where samples are more than 3× their usual
+  // spacing apart (30 s at least), for recorders on a fixed grid. Never on a
+  // Step curve. Off when undefined; only "on" is stored.
+  breakOnGaps?: boolean;
   // ── Formula curves (kind === 'formula') ──────────────────────────────────
   // Formula Engine expression with {var} placeholders, e.g. "{x1} + {x2}".
   expression?: string;
@@ -96,6 +100,10 @@ export interface Plot {
   // background (`effectiveBackground`). A value pins it; openings and new
   // plots leave it undefined.
   backgroundColor?: string;
+  // File-only: a background a loaded file stated that reads as automatic but
+  // no chart theme has as its own (`#ffffff`), kept so a re-save writes it
+  // back as read (src/io/serialize.ts). Never drawn.
+  savedBackground?: string;
   showLegend: boolean;
   // ✚ Live value in the legend: append each live curve's latest value,
   // at its precision and with its units, to its legend entry. Off when
@@ -105,12 +113,21 @@ export interface Plot {
   // ✚ Pin data window: the hover readout sits fixed at the plot's top-right
   // instead of following the cursor. Off when undefined; only "on" is stored.
   pinDataWindow?: boolean;
+  // ✚ Dock data tooltip: the hover readout docks in a corner of the plot
+  // (src/plot/readoutDock.ts) instead of following the cursor. Off when
+  // undefined, as on main; only "on" is stored. A new plot takes the site's
+  // `tooltip` choice (src/site).
+  dockReadout?: boolean;
   // ✚ Status line under the plot. On when undefined; only "off" (false) is
   // stored.
   showStatusLine?: boolean;
   // The hover read-out (the chart tooltip). On when undefined; only "off"
   // (false) is stored.
   showTooltip?: boolean;
+  // ✚ Drawing tools: the drawing rail and its arm keys. On when undefined;
+  // only "off" (false) is stored. Off leaves the plot's drawings drawn and
+  // editable from their cards and menus.
+  showDrawingTools?: boolean;
   // What a left-drag in the plot area does. Pan when undefined; only "zoom"
   // is stored.
   dragMode?: DragMode;

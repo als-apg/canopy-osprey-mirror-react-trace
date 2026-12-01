@@ -37,5 +37,10 @@ lerna-debug.log*
 *.sln
 *.sw?
 
-# MkDocs
-site/
+# MkDocs / Zensical build output (the repo root's site/ only)
+/site/
+
+# Tauri
+src-tauri/target/
+# Runtime Canopy config staged before a desktop build (see config.json.example)
+src-tauri/config.json

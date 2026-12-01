@@ -25,6 +25,9 @@
 // Clear cut (`useCorrelationFrame`). Pause only flips the caller's `paused`
 // flag (client-side; the subscription is untouched), Clear records the newest
 // tsNs on screen as the cut and resets the strips, and works while paused.
+// The cut holds for the role PVs and lookback it was made on (the frame's
+// `cutKey`): the first frame of a subscription with other PVs or another
+// lookback drops it, so that subscription's backfill is drawn.
 //
 // ECharts: `animation:false`; the scatter is `large:true` statically — at the
 // default N = 1000 it stays under ECharts' 2000-point large threshold, so
@@ -131,6 +134,7 @@ import { applyCut, exportFileName, newestTsNs } from './export';
 import { useElementWidth } from '../../hooks/useElementWidth';
 import { chartPngSource, downloadHref } from '../shared/chartImage';
 import { markRendered } from '../shared/renderMark';
+import { siteDefaults } from '../../site/store';
 
 export const RENDERED_MARK = 'corr:rendered';
 
@@ -285,6 +289,9 @@ export function CorrelationPlot({
   // Width only places split panels; other layouts ignore it, so a resize
   // does not rebuild their option.
   const layoutWidth = layoutWidthOf(view, axes, width);
+  // The data read-out docked in a corner, or following the cursor: the
+  // site's choice (src/site), fixed for the page load.
+  const dock = siteDefaults().correlation.plot.tooltip === 'docked' ? drawing?.dock : undefined;
   const option = useMemo(
     () => ({
       ...plotOption({
@@ -297,7 +304,7 @@ export function CorrelationPlot({
         theme: chartTheme,
         hidden,
         width: layoutWidth,
-        readoutDock: drawing?.dock,
+        readoutDock: dock,
       }),
       textStyle: { fontFamily },
     }),
@@ -312,11 +319,10 @@ export function CorrelationPlot({
       hidden,
       layoutWidth,
       fontFamily,
-      drawing?.dock,
+      dock,
     ]
   );
   // The read-out's grip, on the chart's own element.
-  const dock = drawing?.dock;
   useEffect(() => {
     const dom = drawing?.boxRef.current?.querySelector<HTMLElement>('.correlation-plot__chart');
     return dock && dom ? attachReadoutDrag(dom, dock) : undefined;
@@ -623,6 +629,7 @@ function useCorrelationDrawingHost({
     axes,
     theme: chartTheme,
     chart: liveChart,
+    toolsOff: state.drawingTools === false,
   });
   const point = useCallback(
     (p: PlotPoint) => correlationPointMenu(p, state, unitsOf),
@@ -655,12 +662,16 @@ export interface CorrelationFrame {
  */
 // eslint-disable-next-line react-refresh/only-export-components -- the frame on screen is shared with the actions App.tsx registers
 export function useCorrelationFrame(
-  frame: FrameLike | null,
+  frame: (FrameLike & { cutKey?: string }) | null,
   metrics: readonly Metric[],
   /** Show statistics: off, nothing is evaluated or recorded. */
   enabled = true
 ): CorrelationFrame {
-  const [cut, setCut] = useState<number | null>(null);
+  const [cutAt, setCutAt] = useState<{ ns: number; key: string | undefined } | null>(null);
+  // A frame of other role PVs or another lookback ends the cut.
+  const frameKey = frame?.cutKey;
+  if (cutAt !== null && frame !== null && frameKey !== cutAt.key) setCutAt(null);
+  const cut = cutAt !== null && (frame === null || frameKey === cutAt.key) ? cutAt.ns : null;
   const shown = useMemo(() => applyCut(frame, cut), [frame, cut]);
   const statFrame = useMemo(() => (enabled ? correlationStatFrame(shown) : null), [shown, enabled]);
   // The strips' clock is the data clock: the newest row on screen, in ms.
@@ -674,9 +685,9 @@ export function useCorrelationFrame(
   const clearStrips = stats.clear;
   const clear = useCallback(() => {
     const newest = newestTsNs(shown);
-    if (newest !== null) setCut(newest);
+    if (newest !== null) setCutAt({ ns: newest, key: frameKey });
     clearStrips();
-  }, [shown, clearStrips]);
+  }, [shown, frameKey, clearStrips]);
   return { shown, cut, statFrame, table: stats.table, strips: stats.strips, clear };
 }
 

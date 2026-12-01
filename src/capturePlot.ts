@@ -1,4 +1,3 @@
-import { getInstanceByDom } from 'echarts';
 import { captureChartPng, chartThemeFor } from '@slaclab/canopy-charts';
 import type { Plot } from './types';
 import { effectiveBackground } from './plotBackground';
@@ -12,6 +11,22 @@ export interface CapturableChart {
   getDataURL(opts: { type: 'png'; pixelRatio: number; backgroundColor: string }): string;
   getWidth(): number;
   getHeight(): number;
+}
+
+// Each mounted plot's chart, keyed by its data-plot-id wrapper. SinglePlot
+// registers a proxy over the instance CanopyChart reported ready, so capture
+// never goes looking for an ECharts instance in the DOM.
+const chartSources = new WeakMap<Element, CapturableChart>();
+
+/**
+ * Make `chart` the chart captured for the plot wrapper `wrapper` (the element
+ * carrying data-plot-id). Returns the unregister function.
+ */
+export function registerPlotChart(wrapper: Element, chart: CapturableChart): () => void {
+  chartSources.set(wrapper, chart);
+  return () => {
+    chartSources.delete(wrapper);
+  };
 }
 
 /**
@@ -52,30 +67,32 @@ export async function composePlotCapture(
  * override) is baked into the image so the result is legible on paper in
  * both dark and light mode. Resolves null when the plot's chart isn't mounted
  * in this document (e.g. detached to its own window), or when canopy-charts'
- * captureChartPng can't get an image (disposed chart, ECharts error).
+ * captureChartPng can't get an image (chart not ready yet, disposed, ECharts
+ * error).
  *
- * When `preferFullscreen` is set, the popped-out copy is captured instead of
- * the in-window one. Both are mounted with the same `data-plot-id`, and the
- * in-window copy comes first in the DOM, so a plain query would grab the chart
- * the user isn't looking at (and in grid view it's a distorted tile).
+ * When `fullscreen` is set, only the popped-out copy is captured. Both copies
+ * are mounted with the same `data-plot-id`, and the in-window copy comes first
+ * in the DOM, so a plain query would grab the chart the user isn't looking at
+ * (and in grid view it's a distorted tile). While the fullscreen copy isn't
+ * mounted (e.g. its chart crashed and an error boundary replaced it), the
+ * result is null rather than the in-window copy hidden behind the overlay.
  *
- * The ECharts host is found through `[data-chart-host] > div`, not the
- * wrapper's first child, so chrome mounted ahead of the chart (a rail) does not
- * break capture. With `annotationsHidden` (hide all) no overlay is composed.
+ * The chart is the one registered for the wrapper (`registerPlotChart`), not
+ * one found in the DOM, so chrome mounted around the chart (a rail, badges)
+ * cannot hide it, and a wrapper with nothing registered yields null. With
+ * `annotationsHidden` (hide all) no overlay is composed.
  */
 export async function capturePlotPng(
   plot: Plot,
   colorMode: 'dark' | 'light',
-  preferFullscreen = false,
+  fullscreen = false,
   annotationsHidden = false
 ): Promise<string | null> {
-  const root =
-    (preferFullscreen && document.querySelector(`[data-plot-id="${plot.id}"][data-fullscreen]`)) ||
-    document.querySelector(`[data-plot-id="${plot.id}"]`);
+  const root = document.querySelector(
+    fullscreen ? `[data-plot-id="${plot.id}"][data-fullscreen]` : `[data-plot-id="${plot.id}"]`
+  );
   if (!root) return null;
-  const host = root.querySelector('[data-chart-host] > div');
-  if (!(host instanceof HTMLElement)) return null;
-  const chart = getInstanceByDom(host);
+  const chart = chartSources.get(root);
   if (!chart) return null;
   const background = effectiveBackground(plot.backgroundColor, chartThemeFor(colorMode));
   const dataUrl = await composePlotCapture(

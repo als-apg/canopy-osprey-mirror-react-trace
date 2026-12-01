@@ -6,8 +6,8 @@
 // t, the dashed now-extension follows the rules in src/components/traceGaps.ts, and the
 // tooltip never reports a null marker as a sample.
 //
-// echarts-for-react is mocked to capture each rendered option. The archive
-// store is replaced by a fixed snapshot so useArchiveSeries' coverToNs
+// canopy-charts' CanopyChart is stubbed to capture each rendered option. The
+// archive store is replaced by a fixed snapshot so useArchiveSeries' coverToNs
 // passthrough is exercised; the live path runs the real liveStore over a mock
 // WebSocket.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,6 +15,7 @@ import { act, cleanup, render } from '@testing-library/react';
 import type { Axis, Plot, PVTrace } from '../types';
 import type { ArchiveEntry } from '../state/archiveStore';
 import type { PVValueDTO } from '@slaclab/canopy-client';
+import { chartStub } from '../test/chartStub';
 
 type Series = { id?: string; data: [number, number | null][] };
 type ChartOption = {
@@ -38,33 +39,28 @@ const { rendered, archive } = vi.hoisted(() => {
   return { rendered: [] as ChartOption[], archive };
 });
 
-vi.mock('echarts-for-react', async () => {
-  const React = await import('react');
-  const fakeInstance = {
-    getWidth: () => 800,
-    getHeight: () => 400,
-    isDisposed: () => false,
-    getZr: () => ({ setCursorStyle: () => {}, on: () => {}, off: () => {} }),
-    getModel: () => null,
-    convertToPixel: () => 0,
-    convertFromPixel: () => 0,
-    getDataURL: () => '',
-    resize: () => {},
-    dispatchAction: () => {},
-    on: () => {},
-    off: () => {},
-  };
-  class MockECharts extends React.Component<{ option: ChartOption }> {
-    getEchartsInstance() {
-      return fakeInstance;
-    }
-    render() {
-      rendered.push(this.props.option);
-      return React.createElement('div');
-    }
-  }
-  return { default: MockECharts };
-});
+const fakeInstance = {
+  getWidth: () => 800,
+  getHeight: () => 400,
+  isDisposed: () => false,
+  getZr: () => ({ setCursorStyle: () => {}, on: () => {}, off: () => {} }),
+  getModel: () => null,
+  convertToPixel: () => 0,
+  convertFromPixel: () => 0,
+  getDataURL: () => '',
+  resize: () => {},
+  dispatchAction: () => {},
+  on: () => {},
+  off: () => {},
+};
+
+vi.mock('@slaclab/canopy-charts', async (importOriginal) =>
+  (await import('../test/chartStub')).mockCanopyCharts(importOriginal)
+);
+chartStub.instance = fakeInstance;
+chartStub.onRender = (props) => {
+  rendered.push(props.option as unknown as ChartOption);
+};
 
 vi.mock('../state/archiveStore', () => ({
   DEFAULT_OPTIMIZED_BINS: 1000,
@@ -193,6 +189,7 @@ function archiveEntry(
       mode === 'binned'
         ? times.map((t) => ({ time: t, min: 1, max: 3, severity: 'NO_ALARM' as const }))
         : [],
+    blanks: [],
     coverFromNs: times[0] * MS_NS,
     coverToNs: coverToMs * MS_NS,
     mode,
@@ -253,15 +250,26 @@ function grid(start: number, step: number, count: number): number[] {
 }
 
 describe('SinglePlot gap markers', () => {
-  it('breaks the mean and both band series at the same t over an archive hole', () => {
+  it('breaks the mean and both band series at the same t over an archive hole (only when opted in)', () => {
+    // R1: the hole is a silence with no INVALID sample and no disconnect, so
+    // by default the line and band hold across it, as on main. A Line curve
+    // opted in to gap breaks breaks all three at the same t.
     const now = Date.now();
     const before = grid(now - 50 * 60 * S, 10 * S, 60);
     const holeStart = before.at(-1)!;
     const times = [...before, ...grid(holeStart + 300 * S, 10 * S, 60)];
     const trace = makeTrace({ useArchive: true });
     archive.snapshot = new Map([['t1', archiveEntry(times, times.at(-1)! + 5 * S, 'binned')]]);
-    render(<ArchivePlot plot={makePlot([trace])} />);
-    const option = lastOption();
+    const { unmount } = render(<ArchivePlot plot={makePlot([trace])} />);
+    let option = lastOption();
+    expect(nullTimes(seriesById(option, 't1'))).toEqual([]);
+    expect(nullTimes(seriesById(option, 't1-band-min'))).toEqual([]);
+    expect(nullTimes(seriesById(option, 't1-band-max'))).toEqual([]);
+    unmount();
+
+    const optIn = makeTrace({ useArchive: true, lineType: 'direct', breakOnGaps: true });
+    render(<ArchivePlot plot={makePlot([optIn])} />);
+    option = lastOption();
     expect(nullTimes(seriesById(option, 't1'))).toEqual([holeStart + 1]);
     expect(nullTimes(seriesById(option, 't1-band-min'))).toEqual([holeStart + 1]);
     expect(nullTimes(seriesById(option, 't1-band-max'))).toEqual([holeStart + 1]);
@@ -281,21 +289,45 @@ describe('SinglePlot gap markers', () => {
     expect(seriesPoints(ext!.data)[0]).toEqual([last, 2]);
   });
 
-  it('archive-only stale tail draws no extension', () => {
+  it('archive-only stale tail draws no extension (only when opted in)', () => {
+    // R1: by default the extension runs from the last sample, as on main.
     const now = Date.now();
     const times = grid(now - 20 * 60 * S, 10 * S, 60);
     const trace = makeTrace({ useArchive: true });
     archive.snapshot = new Map([['t1', archiveEntry(times, now)]]);
-    render(<ArchivePlot plot={makePlot([trace])} />);
+    const { unmount } = render(<ArchivePlot plot={makePlot([trace])} />);
+    const ext = seriesById(lastOption(), 't1-extension');
+    expect(ext).toBeDefined();
+    expect(seriesPoints(ext!.data)[0]).toEqual([times.at(-1)!, 2]);
+    unmount();
+
+    const optIn = makeTrace({ useArchive: true, lineType: 'direct', breakOnGaps: true });
+    render(<ArchivePlot plot={makePlot([optIn])} />);
     expect(seriesById(lastOption(), 't1-extension')).toBeUndefined();
   });
 
+  it('an on-change PV with two samples minutes apart draws one held line to now', () => {
+    // R1 (TEST:SPARSE in a -20m window): no spacing break, and the held value
+    // extends to now.
+    const now = Date.now();
+    const times = [now - 16 * 60 * S, now - 12 * 60 * S];
+    const trace = makeTrace({ useArchive: true });
+    archive.snapshot = new Map([['t1', archiveEntry(times, now)]]);
+    render(<ArchivePlot plot={makePlot([trace])} />);
+    const option = lastOption();
+    expect(nullTimes(seriesById(option, 't1'))).toEqual([]);
+    const ext = seriesById(option, 't1-extension');
+    expect(ext).toBeDefined();
+    expect(seriesPoints(ext!.data)[0]).toEqual([times[1], 2]);
+  });
+
   it('a recorded Hare break flows liveStore → useLiveSeries → one null, then resumes', async () => {
-    // Only Date is faked: the re-stamped sample lands at "now", so the clock
-    // has to move before the extension has any length to draw. The clock is
-    // pinned to an instant whose sample timestamp, written in nanoseconds, is
-    // not an exact double: the store then records the point 1 ms earlier than
-    // the millisecond it was built from (true of one wall-clock ms in eight).
+    // Only Date is faked: the break lands at "now", and the clock has to move
+    // before a later sample and its extension have any length to draw. The
+    // clock is pinned to an instant whose sample timestamp, written in
+    // nanoseconds, is not an exact double: the store then records the point
+    // 1 ms earlier than the millisecond it was built from (true of one
+    // wall-clock ms in eight).
     vi.useFakeTimers({ toFake: ['Date'], now: SENT_MS + 120 * S });
     const trace = makeTrace({ id: 'live1', pvName: 'GAP:LIVE', useLive: true });
     const { rerender } = render(<LivePlot plot={makePlot([trace])} />);
@@ -306,12 +338,12 @@ describe('SinglePlot gap markers', () => {
     const tsNs = (Date.now() - 120 * S) * MS_NS;
     const t0 = nsToMs(tsNs);
     expect(t0).toBe(SENT_MS - 1);
-    const value = (connected: boolean): PVValueDTO => ({
+    const value = (connected: boolean, v = 4, ns = tsNs): PVValueDTO => ({
       pv: 'GAP:LIVE',
-      value: 4,
+      value: v,
       valueKind: 'scalar',
       severity: 'NO_ALARM',
-      tsNs,
+      tsNs: ns,
       connected,
       error: null,
     });
@@ -330,26 +362,46 @@ describe('SinglePlot gap markers', () => {
     expect(nullTimes(seriesById(lastOption(), 'live1'))).toEqual([]);
     expect(seriesById(lastOption(), 'live1-extension')).toBeDefined();
 
-    // Two disconnected frames: one break, an open one, so no extension.
+    // Two disconnected frames: one break, at the disconnect, an open one, so
+    // no extension. The step line holds the value up to it.
+    const tDown = Date.now();
     await flush(() => {
       ws.emit({ type: 'diff', data: { 'GAP:LIVE': value(false) }, count: 1 });
       ws.emit({ type: 'diff', data: { 'GAP:LIVE': value(false) }, count: 1 });
     });
-    expect(nullTimes(seriesById(lastOption(), 'live1'))).toEqual([t0 + 1]);
+    expect(nullTimes(seriesById(lastOption(), 'live1'))).toEqual([tDown]);
+    expect(seriesById(lastOption(), 'live1')!.data).toContainEqual({
+      value: [tDown, 4],
+      symbol: 'none',
+    });
     expect(seriesById(lastOption(), 'live1-extension')).toBeUndefined();
 
-    // Reconnect with the unchanged value and its old timestamp: the sample is
-    // re-stamped past the break, the line resumes and the extension returns.
+    // Back with the unchanged value and its old timestamp: an exact repeat, not
+    // re-stamped, so no sample. The line resumes at the time it came back, as
+    // a hold point, not a sample, and the extension continues from there.
+    vi.setSystemTime(Date.now() + 5 * S);
+    const tUp = Date.now();
     await flush(() => {
       ws.emit({ type: 'diff', data: { 'GAP:LIVE': value(true) }, count: 1 });
     });
-    const data = seriesById(lastOption(), 'live1')!.data;
-    expect(nullTimes({ data })).toEqual([t0 + 1]);
-    expect(data.at(-1)![1]).toBe(4);
-    expect(data.at(-1)![0]).toBeGreaterThan(t0 + 1);
+    let data = seriesById(lastOption(), 'live1')!.data;
+    expect(nullTimes({ data })).toEqual([tDown]);
+    expect(data.at(-1)).toEqual({ value: [tUp, 4], symbol: 'none' });
     vi.setSystemTime(Date.now() + 5 * S);
     rerender(<LivePlot plot={makePlot([trace])} />);
-    expect(seriesById(lastOption(), 'live1-extension')).toBeDefined();
+    const extension = seriesById(lastOption(), 'live1-extension');
+    expect(extension).toBeDefined();
+    expect((extension!.data as unknown as Float64Array)[0]).toBe(tUp);
+
+    // The next change takes over past the resume.
+    vi.setSystemTime(Date.now() + 5 * S);
+    const tsNs1 = Date.now() * MS_NS;
+    await flush(() => {
+      ws.emit({ type: 'diff', data: { 'GAP:LIVE': value(true, 5, tsNs1) }, count: 1 });
+    });
+    data = seriesById(lastOption(), 'live1')!.data;
+    expect(nullTimes({ data })).toEqual([tDown]);
+    expect(data.at(-1)).toEqual([nsToMs(tsNs1), 5]);
     vi.useRealTimers();
   });
 

@@ -3,34 +3,45 @@
 // behave alike and differ only in what they plot.
 //
 //   Left-drag    on a Y band stretches that axis about its centre (down
-//                widens); on the X band stretches the X axis (a surface may
-//                own that drag: Trace's time band anchors at its right edge
-//                and keeps following now). In the plot area it pans or draws
-//                a zoom box, as the strip's drag mode says.
+//                widens) or pans it, as the surface's `yAxisDrag` says;
+//                Shift or Alt does the other. On the X band it stretches the
+//                X axis (a surface may own that drag: Trace's time band
+//                anchors at its right edge and keeps following now). In the
+//                plot area it pans or draws a zoom box, as the strip's drag
+//                mode says.
 //   Pan          moves the X axis and every manual Y axis of the grid so the
 //                content follows the pointer; an auto-scaled Y axis stays
 //                auto-scaled.
 //   Zoom box     zooms both axes to the box on release. A box thinner than
 //                THIN_BOX_PX in one direction zooms the other axis only; a
 //                box thin both ways is a click and writes nothing.
-//   Wheel        over the plot area zooms the X axis and every Y axis of the
-//                grid about the cursor; over an axis band zooms that axis
-//                only. Shift or a sideways scroll pans the X axis; Alt zooms
-//                the grid's primary Y alone; a pinch (ctrl/meta) always zooms.
+//   Wheel        over the plot area zooms about the cursor what the
+//                surface's `wheel` says: the X axis and every Y axis of the
+//                grid (`xy`; Alt: the grid's primary Y alone), or the X axis
+//                alone (`x`; Alt: X and every Y). Over an axis band it zooms
+//                that axis only. Shift or a sideways scroll pans the X axis;
+//                a pinch (ctrl/meta) always zooms.
 //   Double-click on a band returns that axis to auto-scale; in the plot area
-//                every axis of the grid.
+//                every axis of the grid, unless the surface's `doubleClick`
+//                is `none`.
 //
 // A press on plot chrome, or one the drawing layer claims, is never a
 // gesture. Drags track on the plot's own window (a detached plot's too) and
-// end on release, on a lost release (`buttons === 0`) and on blur. Every drag
+// end on release and on a lost release (`buttons === 0`). Escape and blur
+// cancel a drag instead: a zoom box is dropped unapplied, a pan or stretch
+// puts its axes back as they were at the press (an axis it froze returns to
+// auto-scale), an X-band drag the surface runs is undone by its own
+// `cancel`, and an Escape that cancels a drag is consumed there, so it
+// never also disarms a tool or leaves fullscreen. Every drag
 // coalesces its writes to one per animation frame and runs off the extents
 // captured at press, never the live ones a write re-renders. The first write
 // to an auto-scaled axis freezes it, and the layer marks the axis manual at
 // once so a burst of events never freezes it twice.
 //
 // The tool supplies a `PlotGestureSurface`: its geometry, its axes, how a
-// value maps to a pixel, and its writers. The surface is read at event time
-// through a ref, so the listeners are installed once per mount.
+// value maps to a pixel, its writers, and the site's gesture choices
+// (`prefs`, gesturePrefs.ts). The surface is read at event time through a
+// ref, so the listeners are installed once per mount.
 //
 // No colour literals here (src/plot is literal-guarded).
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
@@ -49,6 +60,7 @@ import {
   type Extent,
   type GridRect,
 } from './geometry';
+import { DEFAULT_GESTURE_PREFS, type GesturePrefs } from './gesturePrefs';
 import type { DragMode } from './plotToggles';
 
 /** One axis a gesture can move. The layer flips `auto` to false when it freezes it. */
@@ -96,6 +108,8 @@ export interface XBandDrag {
   move(dx: number): void;
   /** `commit`: deliver what is pending; false on cleanup. */
   end(commit: boolean): void;
+  /** Escape or blur: undo the drag, back to the press. Absent, it ends uncommitted. */
+  cancel?(): void;
 }
 
 /** What a plot tool hands the gesture layer. */
@@ -118,6 +132,13 @@ export interface PlotGestureSurface {
   claimsPointer(e: MouseEvent): boolean;
   /** The X band's drag when the surface owns it; null for none (the press is ignored). */
   xBandDrag?(grid: GestureGrid, x: number): XBandDrag | null;
+  /** The gesture choices; each one absent is the layer's own (DEFAULT_GESTURE_PREFS). */
+  prefs?(): Partial<GesturePrefs>;
+}
+
+/** `surface`'s gesture choices, the layer's own where it names none. */
+function prefsOf(surface: PlotGestureSurface): GesturePrefs {
+  return { ...DEFAULT_GESTURE_PREFS, ...surface.prefs?.() };
 }
 
 /** A zoom box thinner than this (px) in one direction zooms the other axis only. */
@@ -303,23 +324,42 @@ export function installPlotGestures(
     };
   };
 
-  // Axis-band stretch: the extent captured at press, scaled about its centre
-  // by the total drag; an auto-scaled axis freezes on the first frame.
+  // Axis-band drag: the extent captured at press, scaled about its centre
+  // by the total drag (stretch) or moved with the pointer (pan, a Y band
+  // only); an auto-scaled axis freezes on the first frame.
   let stretch: {
     axis: GestureAxis;
+    grid: GestureGrid;
+    mode: 'stretch' | 'pan';
     captured: Extent;
     start: number;
     freeze: boolean;
+    /** The axis was auto-scaled at the press. */
+    wasAuto: boolean;
+    /** A frame wrote the axis. */
+    wrote: boolean;
     active: boolean;
   } | null = null;
   const stretchFrames = coalesce<number>((d) => {
     const s = stretch;
     if (!s) return;
-    const factor = s.axis.dim === 'y' ? stretchFactorY(d) : stretchFactorX(d);
-    // A factor-1 frame would only re-commit the capture (and freeze for nothing).
-    if (factor === 1) return;
-    const next = stretchExtent(s.captured, factor, s.axis.log);
-    if (write(s.axis, next, s.freeze) && s.freeze) s.freeze = false;
+    let next: Extent;
+    if (s.mode === 'pan') {
+      // Screen y grows downward, S upward: a drag down shifts the extent up
+      // so the value under the pointer stays under it.
+      const height = s.grid.rect.height;
+      if (d === 0 || height <= 0) return;
+      const span = toS(s.captured.max, s.axis.log) - toS(s.captured.min, s.axis.log);
+      next = panExtentBy(s.captured, (d / height) * span, s.axis.log);
+    } else {
+      const factor = s.axis.dim === 'y' ? stretchFactorY(d) : stretchFactorX(d);
+      // A factor-1 frame would only re-commit the capture (and freeze for nothing).
+      if (factor === 1) return;
+      next = stretchExtent(s.captured, factor, s.axis.log);
+    }
+    if (!write(s.axis, next, s.freeze)) return;
+    s.wrote = true;
+    s.freeze = false;
   });
   const endStretch = (commit: boolean) => {
     if (commit) stretchFrames.flush();
@@ -334,14 +374,28 @@ export function installPlotGestures(
     xDrag = null;
     d?.drag.end(commit);
   };
+  const cancelXDrag = () => {
+    const d = xDrag;
+    xDrag = null;
+    if (d?.drag.cancel) d.drag.cancel();
+    else d?.drag.end(false);
+  };
 
   // Pan: the X axis and the grid's manual Y axes follow the pointer.
   let pan: {
     grid: GestureGrid;
     startX: number;
     startY: number;
-    x: { axis: GestureAxis; captured: Extent; freeze: boolean } | null;
+    x: {
+      axis: GestureAxis;
+      captured: Extent;
+      freeze: boolean;
+      wasAuto: boolean;
+      wrote: boolean;
+    } | null;
     ys: { axis: GestureAxis; captured: Extent }[];
+    /** A frame wrote the Y axes. */
+    wroteYs: boolean;
     active: boolean;
   } | null = null;
   const panFrames = coalesce<{ dx: number; dy: number }>(({ dx, dy }) => {
@@ -352,14 +406,19 @@ export function installPlotGestures(
       const { axis, captured } = p.x;
       const span = toS(captured.max, axis.log) - toS(captured.min, axis.log);
       const next = panExtentBy(captured, -(dx / width) * span, axis.log);
-      if (write(axis, next, p.x.freeze) && p.x.freeze) p.x.freeze = false;
+      if (write(axis, next, p.x.freeze)) {
+        p.x.wrote = true;
+        p.x.freeze = false;
+      }
     }
     if (dy === 0) return;
     for (const { axis, captured } of p.ys) {
       // Screen y grows downward, S upward: a drag down shifts the extent up
       // so the value under the pointer stays under it.
       const span = toS(captured.max, axis.log) - toS(captured.min, axis.log);
-      write(axis, panExtentBy(captured, (dy / height) * span, axis.log), false);
+      if (write(axis, panExtentBy(captured, (dy / height) * span, axis.log), false)) {
+        p.wroteYs = true;
+      }
     }
   });
   const endPan = (commit: boolean) => {
@@ -436,6 +495,39 @@ export function installPlotGestures(
     endBox(commit);
   };
 
+  // ── Cancel (Escape, blur) ─────────────────────────────────────────────────
+
+  // An axis a cancelled drag wrote goes back as it was at the press: an
+  // auto-scaled one to auto-scale, a manual one to its captured extent.
+  const restore = (axis: GestureAxis, captured: Extent, wasAuto: boolean) => {
+    if (wasAuto) {
+      getSurface().reset(axis);
+      axis.auto = true;
+    } else {
+      write(axis, captured, false);
+    }
+  };
+  /**
+   * Ends every drag without applying it, undoing what its frames wrote.
+   * Returns true when a drag past the threshold was cancelled. A surface's
+   * X-band drag is undone by its own `cancel`, or ends uncommitted
+   * (`end(false)`) when it has none.
+   */
+  const cancelAll = (): boolean => {
+    const cancelled = !!(pan?.active || stretch?.active || xDrag?.active || box?.active);
+    const p = pan;
+    const st = stretch;
+    endPan(false);
+    endStretch(false);
+    cancelXDrag();
+    endBox(false);
+    if (p?.x?.wrote) restore(p.x.axis, p.x.captured, p.x.wasAuto);
+    if (p?.wroteYs) for (const { axis, captured } of p.ys) write(axis, captured, false);
+    if (st?.wrote) restore(st.axis, st.captured, st.wasAuto);
+    if (cancelled) setCursor('default');
+    return cancelled;
+  };
+
   // ── Press ─────────────────────────────────────────────────────────────────
 
   const startInterior = (
@@ -455,7 +547,7 @@ export function installPlotGestures(
     const xExt = xAxis ? s.extent(xAxis, grid) : null;
     const xPart =
       xAxis && isUsable(xExt, xAxis.log)
-        ? { axis: xAxis, captured: xExt, freeze: xAxis.auto }
+        ? { axis: xAxis, captured: xExt, freeze: xAxis.auto, wasAuto: xAxis.auto, wrote: false }
         : null;
     const ys: { axis: GestureAxis; captured: Extent }[] = [];
     for (const axis of grid.ys) {
@@ -465,7 +557,7 @@ export function installPlotGestures(
     }
     if (!xPart && ys.length === 0) return false;
     endPan(false);
-    pan = { grid, startX: x, startY: y, x: xPart, ys, active: false };
+    pan = { grid, startX: x, startY: y, x: xPart, ys, wroteYs: false, active: false };
     return true;
   };
 
@@ -497,11 +589,18 @@ export function installPlotGestures(
     const ext = s.extent(hit.axis, hit.grid);
     if (!ext) return;
     stretchFrames.cancel();
+    // A Y band pans or stretches as the surface says; Shift or Alt the other.
+    const panY =
+      hit.axis.dim === 'y' && (prefsOf(s).yAxisDrag === 'pan') !== (e.shiftKey || e.altKey);
     stretch = {
       axis: hit.axis,
+      grid: hit.grid,
+      mode: panY ? 'pan' : 'stretch',
       captured: ext,
       start: hit.axis.dim === 'y' ? y : x,
       freeze: hit.axis.auto,
+      wasAuto: hit.axis.auto,
+      wrote: false,
       active: false,
     };
   };
@@ -548,13 +647,25 @@ export function installPlotGestures(
       if (!stretch.active && Math.abs(d) <= DRAG_THRESHOLD_PX) return;
       stretch.active = true;
       stretchFrames.queue(d);
-      setCursor(stretch.axis.dim === 'y' ? 'ns-resize' : 'ew-resize');
+      setCursor(
+        stretch.mode === 'pan' ? 'grabbing' : stretch.axis.dim === 'y' ? 'ns-resize' : 'ew-resize'
+      );
     }
   };
 
   const onWindowMouseUp = () => endAll(true);
-  // Focus leaving the plot's window drops the release with it.
-  const onWindowBlur = () => endAll(true);
+  // Focus leaving the plot's window drops the release with it: cancel, so a
+  // half-drawn box or drag is never applied where the pointer happened to be.
+  const onWindowBlur = () => void cancelAll();
+  // Escape cancels a drag in progress and is consumed there, before any
+  // other keymap sees it. With no drag past the threshold it is left alone.
+  const onWindowKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape') return;
+    if (!pan?.active && !stretch?.active && !xDrag?.active && !box?.active) return;
+    cancelAll();
+    e.preventDefault();
+    e.stopPropagation();
+  };
 
   // ── Hover cursor ──────────────────────────────────────────────────────────
 
@@ -641,7 +752,7 @@ export function installPlotGestures(
     return true;
   };
 
-  // The plot area: zoom every axis of the grid about the cursor.
+  // The plot area: zoom the axes the surface's `wheel` names about the cursor.
   const wheelGrid = (
     s: PlotGestureSurface,
     grid: GestureGrid,
@@ -650,7 +761,9 @@ export function installPlotGestures(
     y: number
   ): boolean => {
     const pinch = e.ctrlKey || e.metaKey;
-    if (e.altKey && !pinch) {
+    const wheel = prefsOf(s).wheel;
+    const alt = e.altKey && !pinch;
+    if (alt && wheel === 'xy') {
       // Alt: the primary Y alone.
       const primary = grid.ys[0];
       if (!primary || primary.fixed || e.deltaY === 0) return false;
@@ -665,10 +778,13 @@ export function installPlotGestures(
       zoomAxis(s, grid.x, grid, x, factor, true, false);
       handled = true;
     }
-    for (const axis of grid.ys) {
-      if (axis.fixed) continue;
-      zoomAxis(s, axis, grid, y, factor, true, false);
-      handled = true;
+    // `x`: the Y axes only with Alt.
+    if (wheel === 'xy' || alt) {
+      for (const axis of grid.ys) {
+        if (axis.fixed) continue;
+        zoomAxis(s, axis, grid, y, factor, true, false);
+        handled = true;
+      }
     }
     return handled || pinch;
   };
@@ -718,6 +834,7 @@ export function installPlotGestures(
     }
     const grid = gridAt(s, x, y);
     if (!grid || onDrawing(e.target) || s.claimsPointer(e)) return;
+    if (prefsOf(s).doubleClick === 'none') return;
     let any = resetAxis(s, grid.x);
     for (const axis of grid.ys) any = resetAxis(s, axis) || any;
     if (any) e.preventDefault();
@@ -730,6 +847,7 @@ export function installPlotGestures(
   win.addEventListener('mousemove', onWindowMouseMove);
   win.addEventListener('mouseup', onWindowMouseUp);
   win.addEventListener('blur', onWindowBlur);
+  win.addEventListener('keydown', onWindowKeyDown, { capture: true });
 
   return () => {
     wrap.removeEventListener('mousedown', onMouseDown);
@@ -739,6 +857,7 @@ export function installPlotGestures(
     win.removeEventListener('mousemove', onWindowMouseMove);
     win.removeEventListener('mouseup', onWindowMouseUp);
     win.removeEventListener('blur', onWindowBlur);
+    win.removeEventListener('keydown', onWindowKeyDown, { capture: true });
     endAll(false);
   };
 }

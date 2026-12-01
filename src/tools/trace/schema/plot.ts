@@ -4,15 +4,17 @@
 // to the plot whose id `ctx.target` names, else the active plot. Its tabs are
 // the plot-wide sections of the properties panel, each with a summary:
 //
-//   Acquisition Refresh interval (optional dot; relative ranges only) ·
+//   Acquisition Refresh interval (site dot; relative ranges only) ·
 //               Effective refresh (read-only, while a short span caps it) ·
-//               Default archiver (custom, optional dot)
+//               Default archiver (custom, site dot)
 //   Axes        X axis: Time range (custom, `#time-range`, `range=`) ·
 //               Autoscroll (session state; relative ranges only); the
 //               Y axes follow as the axis sections' sub-blocks
 //   Display     Title (stamped dot) · Legend · Live value in legend · X/Y
-//               gridlines · Crosshair · Data tooltip (L1); Mouse drag ·
-//               Status line · Pin data window (L2); More: Grid style ·
+//               gridlines · Crosshair (L1); Status line · Pin data window ·
+//               Dock data tooltip · Drawing tools, then, with the rail off,
+//               Data tooltip · Mouse drag · Drawings
+//               (session: the plot's hide-all) (L2); More: Grid style ·
 //               Grid opacity · Tick font size · Background colour · Palette
 //               (custom, `plot.palette`)
 //   Statistics  Show statistics · Metrics · Reset metrics — the shared fields
@@ -21,7 +23,10 @@
 //
 // Dots come only from `../dots`. Required fields with no automatic rule
 // carry none; Autoscroll carries none either: it is session state that a new
-// plot stamps `true`, so an optional-path dot would light on every plot.
+// plot stamps `true`, so an optional-path dot would light on every plot. A
+// field a site can set (src/site: Refresh interval, Default archiver, Mouse
+// drag, Dock data tooltip, Drawing tools, Palette) carries a site dot: lit while the plot's
+// value differs from the site's, and its reset writes the site's value.
 //
 // Built by a factory generic over the tool's state and model, so the tool's
 // full state type (`tool.ts`) can instantiate it; `plotSchema` is the instance
@@ -32,6 +37,7 @@ import {
   activePlot,
   plotOptional,
   plotPaletteDot,
+  plotSiteDot,
   plotTitleDot,
   type TraceDotModel,
   type TraceDotState,
@@ -40,7 +46,8 @@ import { ArchiverControl } from '../fields/archiver';
 import { PaletteControl } from '../fields/palette';
 import { TimeRangeControl, type TimeRangeValue } from '../fields/timeRange';
 import { TRACE_DEFAULT_DRAG } from '../plotView';
-import { DEFAULT_PALETTE_ID, withPalette } from '../../../palettes';
+import { DEFAULT_PALETTE_ID, colorForIndex, paletteOf, withPalette } from '../../../palettes';
+import { rememberPaletteId } from '../../../state/paletteStore';
 import { effectiveBackground } from '../../../plotBackground';
 import { createElement } from 'react';
 import { statisticsFields } from '../../../statistics/fields';
@@ -54,7 +61,9 @@ import {
   refreshIntervalMs,
 } from '../../../hooks/useAutoScrollTimers';
 import type { Plot } from '../../../types';
-import { DRAG_MODE_LABEL, DRAG_MODES, isDragMode } from '../../../plot/plotToggles';
+import { DRAG_MODE_LABEL, DRAG_MODES, isDragMode, type DragMode } from '../../../plot/plotToggles';
+import { siteDefaults } from '../../../site/store';
+import type { TooltipMode } from '../../../site/types';
 import { AXES, LABELS, PLOT_SECTIONS, onFlags, summary } from '../../vocabulary';
 import type {
   FieldDef,
@@ -64,6 +73,30 @@ import type {
   ToolContext,
   ToolUi,
 } from '../../../workbench/types';
+
+/**
+ * `plot` with every curve back at its own palette's colour by position (the
+ * k-th curve at slot k), user-set colours included, as main's "Apply to all
+ * traces" did: what a re-pick of the current palette does. Unchanged (same
+ * object) when every curve already is.
+ */
+export function withPaletteColours(plot: Plot): Plot {
+  const palette = paletteOf(plot);
+  let changed = false;
+  const traces = plot.traces.map((t, i) => {
+    const color = colorForIndex(palette, i);
+    if (t.color === color) return t;
+    changed = true;
+    return { ...t, color };
+  });
+  return changed ? { ...plot, traces } : plot;
+}
+
+/** The slice of Trace's `ui` record the Drawings toggle reads (structurally `TraceUi`). */
+interface HiddenUi {
+  annotationsHidden?: ReadonlySet<string>;
+  setAnnotationsHidden?(plotId: string, on: boolean): void;
+}
 
 /** What the plot schema reads from Trace's model: the palette and the chart source's input. */
 export interface TracePlotModel extends TraceDotModel {
@@ -155,6 +188,8 @@ export function createPlotSchema<
     ctx.update((state) => updateBoundPlot(state, target, (p) => ({ ...p, ...change })));
   };
   const isRelative = (ctx: Ctx) => read(ctx, (p) => p.xAxis.timeRange !== 'custom', true);
+  // Drawing tools off: the plot has no rail.
+  const railOff = (ctx: Ctx) => read(ctx, (p) => p.showDrawingTools === false, false);
   const flag = (
     id: string,
     label: string,
@@ -189,7 +224,12 @@ export function createPlotSchema<
         if (value === null) return;
         patch(ctx, { refreshIntervalS: clampInterval(value) });
       },
-      ...plotOptional<S, M, U>('refreshIntervalS'),
+      // The site's interval (built in: 5 s, stored as automatic) is unmarked.
+      ...plotSiteDot<S, M, U, number>({
+        value: (p) => p.refreshIntervalS ?? DEFAULT_REFRESH_INTERVAL_S,
+        site: () => siteDefaults().trace.plot.refreshIntervalS,
+        store: (v) => ({ refreshIntervalS: v === DEFAULT_REFRESH_INTERVAL_S ? undefined : v }),
+      }),
     },
     {
       // Shown only while a short span caps the interval above, which still
@@ -218,7 +258,11 @@ export function createPlotSchema<
       set: (ctx, archiver: string | undefined) => patch(ctx, { archiver }),
       render: ({ value, onChange, id }) =>
         createElement(ArchiverControl, { id, value: value as string | undefined, onChange }),
-      ...plotOptional<S, M, U>('archiver'),
+      ...plotSiteDot<S, M, U, string | undefined>({
+        value: (p) => p.archiver,
+        site: () => siteDefaults().trace.plot.archiver,
+        store: (archiver) => ({ archiver }),
+      }),
     },
   ];
 
@@ -279,33 +323,6 @@ export function createPlotSchema<
     flag('show-y-gridlines', 'Y gridlines', 'showYGridlines'),
     flag('show-crosshair', LABELS.crosshair, 'showCrosshair'),
     {
-      id: 'show-tooltip',
-      label: LABELS.tooltip,
-      kind: 'toggle',
-      tab: PLOT_TABS.display,
-      level: 'L1',
-      // On by default (the strip's tooltip toggle), so only "off" is stored.
-      get: (ctx) => read(ctx, (p) => p.showTooltip !== false, true),
-      set: (ctx, on) => patch(ctx, { showTooltip: on ? undefined : false }),
-      ...plotOptional<S, M, U>('showTooltip'),
-    },
-    {
-      id: 'drag-mode',
-      label: LABELS.drag,
-      kind: 'segmented',
-      tab: PLOT_TABS.display,
-      level: 'L2',
-      // The strip's zoom/pan toggle; only the mode off Trace's default is stored.
-      options: () => DRAG_MODES.map((m) => ({ value: m, label: DRAG_MODE_LABEL[m] })),
-      get: (ctx) => read(ctx, (p) => p.dragMode ?? TRACE_DEFAULT_DRAG, TRACE_DEFAULT_DRAG),
-      set: (ctx, value) => {
-        if (isDragMode(value)) {
-          patch(ctx, { dragMode: value === TRACE_DEFAULT_DRAG ? undefined : value });
-        }
-      },
-      ...plotOptional<S, M, U>('dragMode'),
-    },
-    {
       id: 'show-status-line',
       label: 'Status line',
       kind: 'toggle',
@@ -328,6 +345,96 @@ export function createPlotSchema<
       get: (ctx) => read(ctx, (p) => p.pinDataWindow === true, false),
       set: (ctx, on) => patch(ctx, { pinDataWindow: on ? true : undefined }),
       ...plotOptional<S, M, U>('pinDataWindow'),
+    },
+    {
+      // ✚ The hover readout docked in a corner of the plot, which it dodges
+      // and whose grip moves it (src/plot/readoutDock.ts). Off by default, as
+      // on main: the readout follows the cursor. Only "on" is stored; a new
+      // plot takes the site's choice (src/site `tooltip`).
+      id: 'dock-readout',
+      label: 'Dock data tooltip',
+      kind: 'toggle',
+      tab: PLOT_TABS.display,
+      level: 'L2',
+      help: 'Keep the data tooltip in a corner of the plot instead of next to the cursor.',
+      get: (ctx) => read(ctx, (p) => p.dockReadout === true, false),
+      set: (ctx, on) => patch(ctx, { dockReadout: on ? true : undefined }),
+      ...plotSiteDot<S, M, U, TooltipMode>({
+        value: (p) => (p.dockReadout === true ? 'docked' : 'cursor'),
+        site: () => siteDefaults().trace.plot.tooltip,
+        store: (mode) => ({ dockReadout: mode === 'docked' ? true : undefined }),
+      }),
+    },
+    {
+      // ✚ The drawing rail and its arm keys. On by default, so only "off"
+      // (false) is stored; turning it back on clears the key. Saved in
+      // `.trc.json`, the config store and the link's `plot=`.
+      id: 'show-drawing-tools',
+      label: LABELS.drawingTools,
+      kind: 'toggle',
+      tab: PLOT_TABS.display,
+      level: 'L2',
+      get: (ctx) => read(ctx, (p) => p.showDrawingTools !== false, true),
+      set: (ctx, on) => patch(ctx, { showDrawingTools: on ? undefined : false }),
+      ...plotSiteDot<S, M, U, boolean>({
+        value: (p) => p.showDrawingTools !== false,
+        site: () => siteDefaults().trace.plot.showDrawingTools,
+        store: (on) => ({ showDrawingTools: on ? undefined : false }),
+      }),
+    },
+    // The rail's view toggles and hide-all, here only while the rail is off:
+    // with it shown, its own buttons set them.
+    {
+      id: 'show-tooltip',
+      label: LABELS.tooltip,
+      kind: 'toggle',
+      tab: PLOT_TABS.display,
+      level: 'L2',
+      when: railOff,
+      // On by default (the strip's tooltip toggle), so only "off" is stored.
+      get: (ctx) => read(ctx, (p) => p.showTooltip !== false, true),
+      set: (ctx, on) => patch(ctx, { showTooltip: on ? undefined : false }),
+      ...plotOptional<S, M, U>('showTooltip'),
+    },
+    {
+      id: 'drag-mode',
+      label: LABELS.drag,
+      kind: 'segmented',
+      tab: PLOT_TABS.display,
+      level: 'L2',
+      when: railOff,
+      // The strip's zoom/pan toggle; only the mode off Trace's default is stored.
+      options: () => DRAG_MODES.map((m) => ({ value: m, label: DRAG_MODE_LABEL[m] })),
+      get: (ctx) => read(ctx, (p) => p.dragMode ?? TRACE_DEFAULT_DRAG, TRACE_DEFAULT_DRAG),
+      set: (ctx, value) => {
+        if (isDragMode(value)) {
+          patch(ctx, { dragMode: value === TRACE_DEFAULT_DRAG ? undefined : value });
+        }
+      },
+      ...plotSiteDot<S, M, U, DragMode>({
+        value: (p) => p.dragMode ?? TRACE_DEFAULT_DRAG,
+        site: () => siteDefaults().trace.plot.dragMode,
+        store: (mode) => ({ dragMode: mode === TRACE_DEFAULT_DRAG ? undefined : mode }),
+      }),
+    },
+    {
+      // The plot's drawings shown: the rail's hide-all and the Drawings
+      // section's eye, on the tool's `ui` record (session only, never saved).
+      id: 'show-drawings',
+      label: LABELS.drawings,
+      kind: 'toggle',
+      tab: PLOT_TABS.display,
+      level: 'L2',
+      when: railOff,
+      get: (ctx) => {
+        const plotId = boundPlot(ctx.state, ctx.target)?.id;
+        if (plotId === undefined) return true;
+        return !((ctx.ui as HiddenUi).annotationsHidden?.has(plotId) ?? false);
+      },
+      set: (ctx, on) => {
+        const plotId = boundPlot(ctx.state, ctx.target)?.id;
+        if (plotId !== undefined) (ctx.ui as HiddenUi).setAnnotationsHidden?.(plotId, !on);
+      },
     },
     {
       id: 'grid-style',
@@ -378,7 +485,7 @@ export function createPlotSchema<
     },
     {
       id: 'plot-background',
-      label: 'Background colour',
+      label: 'Background color',
       kind: 'colour',
       tab: PLOT_TABS.display,
       level: 'L3',
@@ -402,11 +509,22 @@ export function createPlotSchema<
       tab: PLOT_TABS.display,
       level: 'L3',
       // The plot's own palette. A pick recolours, by slot, every curve
-      // still at a colour of the old palette; user-set colours stay.
+      // still at a colour of the old palette; user-set colours stay. A
+      // re-pick of the current palette (the control's swatch strip) puts
+      // every curve back at its palette colour, user-set ones included. A
+      // pick is also remembered as the user's palette, which added plots and
+      // a fresh tab open in (`rememberPaletteId`).
       get: (ctx): string => read(ctx, (p) => p.palette ?? DEFAULT_PALETTE_ID, DEFAULT_PALETTE_ID),
       set: (ctx, paletteId: string) => {
         const target = ctx.target;
-        ctx.update((state) => updateBoundPlot(state, target, (p) => withPalette(p, paletteId)));
+        ctx.update((state) =>
+          updateBoundPlot(state, target, (p) =>
+            (p.palette ?? DEFAULT_PALETTE_ID) === paletteId
+              ? withPaletteColours(p)
+              : withPalette(p, paletteId)
+          )
+        );
+        rememberPaletteId(paletteId);
       },
       ...plotPaletteDot<S, M, U>(),
       render: ({ value, onChange, id }) =>

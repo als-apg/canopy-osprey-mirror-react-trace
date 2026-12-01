@@ -10,14 +10,17 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render } from '@testing-library/react';
 import { SinglePlot } from './PlotArea';
+import { plotLayout } from './plotOption';
 import type { Axis, Plot } from '../types';
 import type { TimeWindowNs } from '../api/time';
 import { msToNs, nsToMs } from '../api/time';
 import { wheelFactor } from '../plot/geometry';
+import { chartStub } from '../test/chartStub';
 
-// 800x400 canvas, grid insets top 40 / bottom 60 / left 70 / right 20 (one
-// left axis): the interior spans x 70..780 (710 px) and y 40..340; the time
-// band is the tick-label strip y 340..366.
+// 800x400 canvas, grid insets top 40 / bottom 60, left and right as the plot
+// lays them out for one left axis and no rail (83 / 20): the interior spans
+// x GRID_LEFT..780 and y 40..340; the time band is the tick-label strip
+// y 340..366.
 const { fakeInstance } = vi.hoisted(() => {
   const HEIGHT = 400;
   const BOTTOM = 60;
@@ -36,21 +39,14 @@ const { fakeInstance } = vi.hoisted(() => {
   return { fakeInstance };
 });
 
-vi.mock('echarts-for-react', async () => {
-  const React = await import('react');
-  class MockECharts extends React.Component {
-    getEchartsInstance() {
-      return fakeInstance;
-    }
-    render() {
-      return React.createElement('div');
-    }
-  }
-  return { default: MockECharts };
-});
+vi.mock('@slaclab/canopy-charts', async (importOriginal) =>
+  (await import('../test/chartStub')).mockCanopyCharts(importOriginal)
+);
+chartStub.instance = fakeInstance;
 
-const GRID_LEFT = 70;
-const GRID_WIDTH = 710;
+const LAYOUT = plotLayout([axis('ax1', 'left')]);
+const GRID_LEFT = LAYOUT.gridLeft;
+const GRID_WIDTH = 800 - LAYOUT.gridLeft - LAYOUT.gridRight;
 // 1 px of grid = 1000 ms; small epoch values keep the ns conversion exact.
 const FROM_MS = 1_000_000;
 const TO_MS = FROM_MS + GRID_WIDTH * 1000;
@@ -151,7 +147,7 @@ const timeAt = (w: { from: number; to: number }, x: number) =>
 describe('grid-interior wheel', () => {
   it('flushes exactly one onViewWindowChange with a narrower window around the cursor', () => {
     const { wrap, onViewWindowChange, onUpdateAxis, unmount } = mountPlot();
-    const x = 141; // 71 px into the grid
+    const x = GRID_LEFT + 71; // 71 px into the grid
     const ev = wheel(wrap, { clientX: x, clientY: 200, deltaY: -100 });
     expect(ev.defaultPrevented).toBe(true);
     // Nothing until the frame flushes.
@@ -166,13 +162,8 @@ describe('grid-interior wheel', () => {
     expect(timeAt(w, x)).toBeCloseTo(tCursor, -1);
     expect(w.from).toBeLessThan(tCursor);
     expect(w.to).toBeGreaterThan(tCursor);
-    // Both axes zoom: the Y axis about the value under the cursor, at once.
-    const anchor = ((340 - 200) / 300) * 100;
-    expect(onUpdateAxis).toHaveBeenCalledWith('ax1', {
-      autoScale: false,
-      min: expect.closeTo(anchor - anchor * f, 6),
-      max: expect.closeTo(anchor + (100 - anchor) * f, 6),
-    });
+    // Time only (C2): the auto-scaled Y axis is left alone.
+    expect(onUpdateAxis).not.toHaveBeenCalled();
     unmount();
   });
 
@@ -253,23 +244,23 @@ describe('grid-interior wheel', () => {
     unmount();
   });
 
-  it('alt+wheel zooms the primary Y axis only and leaves the window alone', () => {
+  it('alt+wheel zooms the window and every Y axis about the cursor (C2)', () => {
     const { wrap, onUpdateAxis, onViewWindowChange, unmount } = mountPlot(
       makePlot([axis('ax1', 'left'), axis('ax2', 'right')])
     );
-    // y=190 -> value 50 on the fake axis; the auto-scaled axis freezes first.
+    // y=190 -> value 50 on the fake axes; each auto-scaled axis freezes with its zoom.
     const ev = wheel(wrap, { clientX: 400, clientY: 190, deltaY: -100, altKey: true });
     expect(ev.defaultPrevented).toBe(true);
     flushFrames();
-    expect(onViewWindowChange).not.toHaveBeenCalled();
-    expect(onUpdateAxis).toHaveBeenCalled();
-    for (const call of onUpdateAxis.mock.calls) expect(call[0]).toBe('ax1');
-    expect(onUpdateAxis).toHaveBeenNthCalledWith(1, 'ax1', { autoScale: false, min: 0, max: 100 });
+    expect(onViewWindowChange).toHaveBeenCalledTimes(1);
     const f = wheelFactor(-100);
-    expect(onUpdateAxis).toHaveBeenLastCalledWith('ax1', {
-      min: expect.closeTo(50 - 50 * f, 6),
-      max: expect.closeTo(50 + 50 * f, 6),
-    });
+    for (const id of ['ax1', 'ax2']) {
+      expect(onUpdateAxis).toHaveBeenCalledWith(id, {
+        autoScale: false,
+        min: expect.closeTo(50 - 50 * f, 6),
+        max: expect.closeTo(50 + 50 * f, 6),
+      });
+    }
     unmount();
   });
 });

@@ -27,13 +27,12 @@ http {
         root /usr/share/nginx/html;
         index index.html;
 
-        # E-log gets its own key (read+write@elog) so the key above can stay
-        # read-only: Canopy's write scope is per key, so a shared key with write
-        # would also allow PV writes through Hare. The location is scoped to
+        # E-log gets its own key (read+write@elog), so the main key in
+        # /api/canopy/ below needs no e-log scope. The location is scoped to
         # Trace's own app: Canopy doesn't bind keys to apps ({app} only picks the
         # server-side elog-plus token), so a wider prefix would let a browser post
         # as any configured app. Other /api/canopy/elog/ paths fall through to
-        # /api/canopy/ and get the read-only key, which has no e-log access.
+        # /api/canopy/ and get the main key, which has no e-log access.
         location /api/canopy/elog/v1/apps/trace/ {
             # Canopy caps attachments at 20 MiB by default. Leave room for
             # multipart overhead so Canopy, not nginx, rejects an oversized file
@@ -60,6 +59,15 @@ http {
             proxy_set_header Connection "upgrade";
             proxy_read_timeout 3600;
             proxy_send_timeout 3600;
+        }
+
+        # The site defaults (docs/site-defaults.md). A deployment mounts its
+        # own file over the image's neutral one. Revalidated on every load, so
+        # an edit takes effect on the next page load; a missing file is a 404,
+        # never the SPA page below.
+        location = /config.json {
+            add_header Cache-Control "no-cache" always;
+            try_files $uri =404;
         }
 
         location / {

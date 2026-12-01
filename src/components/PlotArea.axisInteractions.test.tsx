@@ -1,17 +1,17 @@
 // @vitest-environment jsdom
 //
-// Mounts SinglePlot with a mocked echarts-for-react and drives REAL DOM mouse
-// events through the wrapper div. This pins the wiring that broke the first
-// version of issue 45: listeners must live on the wrapper (not a zrender
+// Mounts SinglePlot with canopy-charts' CanopyChart stubbed out and drives REAL
+// DOM mouse events through the wrapper div. This pins the wiring that broke the
+// first version of issue 45: listeners must live on the wrapper (not a zrender
 // instance that echarts-for-react disposes right after mount) and resolve the
 // chart lazily. A Y-band drag stretches the axis about its centre, one write
 // per animation frame.
-import { wheelFactor } from '../plot/geometry';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render } from '@testing-library/react';
 import { fireEvent } from '@testing-library/dom';
 import { SinglePlot } from './PlotArea';
 import type { Axis, Plot } from '../types';
+import { chartStub } from '../test/chartStub';
 
 // Chart geometry the fake instance reports: 800x400 canvas, grid insets
 // top 40 / bottom 60 / left 70 / right 20 (one left axis), so the y-axis spans
@@ -34,18 +34,10 @@ const { fakeInstance } = vi.hoisted(() => {
   return { fakeInstance };
 });
 
-vi.mock('echarts-for-react', async () => {
-  const React = await import('react');
-  class MockECharts extends React.Component {
-    getEchartsInstance() {
-      return fakeInstance;
-    }
-    render() {
-      return React.createElement('div');
-    }
-  }
-  return { default: MockECharts };
-});
+vi.mock('@slaclab/canopy-charts', async (importOriginal) =>
+  (await import('../test/chartStub')).mockCanopyCharts(importOriginal)
+);
+chartStub.instance = fakeInstance;
 
 function makePlot(axis: Partial<Axis> = {}): Plot {
   return {
@@ -130,12 +122,13 @@ const DOWN_100 = { min: 50 - 50 * Math.SQRT2, max: 50 + 50 * Math.SQRT2 };
 
 // jsdom reports a 0,0 bounding rect for the wrapper, so clientX/clientY ARE
 // canvas-pixel coordinates here.
+// A plain drag pans the axis (C3); Shift+drag (or Alt) stretches it.
 describe('per-axis drag stretch', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it('a plain click (mousedown + mouseup, no movement) writes nothing', () => {
     const { wrap, onUpdateAxis, unmount } = mountPlot(makePlot());
-    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0 });
+    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0, shiftKey: true });
     fireEvent.mouseUp(window);
     flushFrames();
     expect(onUpdateAxis).not.toHaveBeenCalled();
@@ -145,7 +138,7 @@ describe('per-axis drag stretch', () => {
   it('a double-click on the axis band writes nothing', () => {
     const { wrap, onUpdateAxis, unmount } = mountPlot(makePlot());
     for (let i = 0; i < 2; i++) {
-      fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0 });
+      fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0, shiftKey: true });
       fireEvent.mouseUp(window);
     }
     flushFrames();
@@ -155,7 +148,7 @@ describe('per-axis drag stretch', () => {
 
   it('movement of 3 px or less does not start a stretch', () => {
     const { wrap, onUpdateAxis, unmount } = mountPlot(makePlot());
-    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0 });
+    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0, shiftKey: true });
     fireEvent.mouseMove(window, { clientX: 30, clientY: 203, buttons: 1 });
     fireEvent.mouseMove(window, { clientX: 30, clientY: 197, buttons: 1 });
     flushFrames();
@@ -167,7 +160,7 @@ describe('per-axis drag stretch', () => {
 
   it('dragging UP 100 px narrows the span by 2^0.5 about the centre, freezing in the same write', () => {
     const { wrap, onUpdateAxis, unmount } = mountPlot(makePlot());
-    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0 });
+    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0, shiftKey: true });
     // Window listeners: the drag must keep tracking outside the wrapper.
     // buttons:1 = button still held.
     fireEvent.mouseMove(window, { clientX: 30, clientY: 100, buttons: 1 });
@@ -190,7 +183,7 @@ describe('per-axis drag stretch', () => {
     const { wrap, onUpdateAxis, unmount } = mountPlot(
       makePlot({ autoScale: false, min: 0, max: 100 })
     );
-    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0 });
+    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0, shiftKey: true });
     fireEvent.mouseMove(window, { clientX: 30, clientY: 300, buttons: 1 });
     flushFrames();
     // A manually-ranged axis is never re-frozen: plain min/max only.
@@ -204,7 +197,7 @@ describe('per-axis drag stretch', () => {
 
   it('writes exactly once per flushed frame, from the captured extent (no compounding)', () => {
     const { wrap, onUpdateAxis, unmount } = mountPlot(makePlot());
-    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0 });
+    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0, shiftKey: true });
     fireEvent.mouseMove(window, { clientX: 30, clientY: 150, buttons: 1 });
     fireEvent.mouseMove(window, { clientX: 30, clientY: 120, buttons: 1 });
     fireEvent.mouseMove(window, { clientX: 30, clientY: 100, buttons: 1 });
@@ -232,7 +225,7 @@ describe('per-axis drag stretch', () => {
 
   it('mouseup flushes the pending frame and cancels it', () => {
     const { wrap, onUpdateAxis, unmount } = mountPlot(makePlot());
-    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0 });
+    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0, shiftKey: true });
     fireEvent.mouseMove(window, { clientX: 30, clientY: 100, buttons: 1 });
     expect(onUpdateAxis).not.toHaveBeenCalled();
     fireEvent.mouseUp(window);
@@ -250,7 +243,7 @@ describe('per-axis drag stretch', () => {
 
   it('never writes a factor-1 frame', () => {
     const { wrap, onUpdateAxis, unmount } = mountPlot(makePlot());
-    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0 });
+    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0, shiftKey: true });
     // Past the threshold, then back to the start before the frame runs.
     fireEvent.mouseMove(window, { clientX: 30, clientY: 150, buttons: 1 });
     fireEvent.mouseMove(window, { clientX: 30, clientY: 200, buttons: 1 });
@@ -263,7 +256,7 @@ describe('per-axis drag stretch', () => {
 
   it('stops committing after mouseup', () => {
     const { wrap, onUpdateAxis, unmount } = mountPlot(makePlot());
-    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0 });
+    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0, shiftKey: true });
     fireEvent.mouseMove(window, { clientX: 30, clientY: 230, buttons: 1 });
     flushFrames();
     const calls = onUpdateAxis.mock.calls.length;
@@ -277,7 +270,7 @@ describe('per-axis drag stretch', () => {
 
   it('ends the drag when the button is released off-window (no mouseup seen)', () => {
     const { wrap, onUpdateAxis, unmount } = mountPlot(makePlot());
-    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0 });
+    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0, shiftKey: true });
     fireEvent.mouseMove(window, { clientX: 30, clientY: 230, buttons: 1 });
     flushFrames();
     const calls = onUpdateAxis.mock.calls.length;
@@ -296,7 +289,7 @@ describe('per-axis drag stretch', () => {
     // Grid interior: the whole-plot X pan/zoom owns this.
     fireEvent.mouseDown(wrap, { clientX: 400, clientY: 200, button: 0 });
     // Left margin but above the grid band.
-    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 20, button: 0 });
+    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 20, button: 0, shiftKey: true });
     fireEvent.mouseMove(window, { clientX: 30, clientY: 100, buttons: 1 });
     flushFrames();
     expect(onUpdateAxis).not.toHaveBeenCalled();
@@ -305,7 +298,7 @@ describe('per-axis drag stretch', () => {
 
   it('cancels a pending stretch frame on unmount', () => {
     const { wrap, onUpdateAxis, unmount } = mountPlot(makePlot());
-    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0 });
+    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0, shiftKey: true });
     fireEvent.mouseMove(window, { clientX: 30, clientY: 100, buttons: 1 });
     unmount();
     flushFrames();
@@ -330,19 +323,13 @@ describe('per-axis wheel zoom', () => {
     unmount();
   });
 
-  it('a wheel over the plot area zooms the Y axis too, about the value under the cursor', () => {
+  it('a wheel over the plot area zooms time only and leaves the Y axis on auto-scale (C2)', () => {
     const { wrap, onUpdateAxis, unmount } = mountPlot(makePlot());
+    // This harness gives the time axis no writer, so the wheel has nothing to
+    // zoom and is left to the page.
     const notPrevented = fireEvent.wheel(wrap, { clientX: 400, clientY: 200, deltaY: -100 });
-    expect(notPrevented).toBe(false);
-    // y 200 is the value 140/300 of [0, 100]; the auto axis freezes with this one write.
-    const anchor = (140 / 300) * 100;
-    const f = wheelFactor(-100);
-    expect(onUpdateAxis).toHaveBeenCalledTimes(1);
-    expect(onUpdateAxis).toHaveBeenCalledWith('ax1', {
-      autoScale: false,
-      min: expect.closeTo(anchor - anchor * f, 6),
-      max: expect.closeTo(anchor + (100 - anchor) * f, 6),
-    });
+    expect(notPrevented).toBe(true);
+    expect(onUpdateAxis).not.toHaveBeenCalled();
     unmount();
   });
 

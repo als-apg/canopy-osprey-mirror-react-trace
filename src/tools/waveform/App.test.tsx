@@ -572,3 +572,130 @@ describe('WaveformApp drawings', () => {
     expect(m.tool.getState().drawings).toHaveLength(1);
   });
 });
+
+describe('WaveformApp Display › Drawing tools and Drawings', () => {
+  function ready(query = `pv=${A}`): Mounted {
+    const m = mount(query);
+    act(() => m.hare.initial([[A, 'mm', wf(1, 2, 3)]]));
+    m.flush();
+    return m;
+  }
+  const stage = () => document.querySelector('.waveform-plot__stage') as HTMLElement;
+  const rail = () => document.querySelector('[data-drawing-rail]');
+  const hideButton = () =>
+    document.querySelector<HTMLButtonElement>('[data-drawing-toggle="hide"]');
+  const armed = () =>
+    [...document.querySelectorAll('[data-drawing-tool]')].filter(
+      (b) => b.getAttribute('aria-pressed') === 'true'
+    );
+  const key = (init: KeyboardEventInit) => {
+    const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+    act(() => {
+      stage().dispatchEvent(ev);
+    });
+    return ev;
+  };
+  /** The Display field `id`, opening Display when it is closed. */
+  const toggle = (id: string) => {
+    if (document.getElementById(id) === null) {
+      const display = document.querySelector<HTMLElement>(
+        '.wb-plot-section[data-section="display"]'
+      )!;
+      fireEvent.click(display.querySelector('.wb-plot-section__head')!);
+    }
+    return document.getElementById(id) as HTMLButtonElement;
+  };
+
+  it('Drawing tools hides and shows the rail, written only while off', () => {
+    const m = ready();
+    expect(rail()).not.toBeNull();
+    expect(toggle('drawing-tools').getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(toggle('drawing-tools'));
+    expect(rail()).toBeNull();
+    expect(m.tool.getState().drawingTools).toBe(false);
+    fireEvent.click(toggle('drawing-tools'));
+    expect(rail()).not.toBeNull();
+    expect(m.tool.getState().drawingTools).toBeUndefined();
+  });
+
+  it('turning the tools off disarms an armed tool; its keys are inert while off', () => {
+    ready();
+    expect(key({ key: '˙', code: 'KeyH', altKey: true }).defaultPrevented).toBe(true);
+    expect(armed()).toHaveLength(1);
+    fireEvent.click(toggle('drawing-tools'));
+    expect(key({ key: '˙', code: 'KeyH', altKey: true }).defaultPrevented).toBe(false);
+    fireEvent.click(toggle('drawing-tools'));
+    expect(rail()).not.toBeNull();
+    expect(armed()).toHaveLength(0);
+  });
+
+  it('opens a link with rail=0 without the rail', () => {
+    const m = ready(`pv=${A}&rail=0`);
+    expect(rail()).toBeNull();
+    expect(m.tool.getState().drawingTools).toBe(false);
+  });
+
+  it('Drawings and the rail’s hide-all agree in both directions', () => {
+    ready();
+    const drawings = () => document.getElementById('drawings-shown');
+    // While the rail is shown, its button is the only one.
+    toggle('drawing-tools');
+    expect(drawings()).toBeNull();
+    expect(hideButton()?.getAttribute('aria-pressed')).toBe('false');
+
+    // The rail's button hides; with the rail off, the Display toggle reads off.
+    fireEvent.click(hideButton()!);
+    expect(hideButton()?.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(toggle('drawing-tools'));
+    expect(drawings()?.getAttribute('aria-checked')).toBe('false');
+
+    // The Display toggle shows; with the rail back, its button reads shown.
+    fireEvent.click(drawings()!);
+    expect(drawings()?.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(toggle('drawing-tools'));
+    expect(drawings()).toBeNull();
+    expect(hideButton()?.getAttribute('aria-pressed')).toBe('false');
+  });
+});
+
+describe('WaveformApp drawing menu', () => {
+  function readyWithHline(): { m: Mounted; id: string } {
+    const m = mount(`pv=${A}`);
+    act(() => m.hare.initial([[A, 'mm', wf(1, 2, 3)]]));
+    m.flush();
+    const stage = document.querySelector('.waveform-plot__stage')!;
+    fireEvent.contextMenu(stage, { clientX: 300, clientY: 200 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add horizontal line here' }));
+    return { m, id: m.tool.getState().drawings[0].id };
+  }
+  const items = () => screen.getAllByRole('menuitem').map((i) => i.textContent?.trim());
+
+  it('a right-click on the drawing opens Edit, Lock and Delete; Lock locks it', () => {
+    const { m, id } = readyWithHline();
+    fireEvent.contextMenu(document.querySelector(`[data-annotation-id="${id}"]`)!, {
+      clientX: 300,
+      clientY: 200,
+    });
+    expect(items()).toEqual(['Edit', 'Lock', 'Delete']);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Lock' }));
+    expect(m.tool.getState().drawings[0].locked).toBe(true);
+  });
+
+  it('a right-click on its card opens the same menu; Edit opens the card, Delete deletes', () => {
+    const { m, id } = readyWithHline();
+    const row = () => document.querySelector<HTMLElement>(`[data-row-id="${id}"]`)!;
+    const style = () => document.getElementById('annotation-style');
+    // The new drawing is selected; Escape goes back to the tool level.
+    act(() => {
+      fireEvent.keyDown(row(), { key: 'Escape' });
+    });
+    expect(style()).toBeNull();
+    expect(fireEvent.contextMenu(row())).toBe(false); // the native menu is suppressed
+    expect(items()).toEqual(['Edit', 'Lock', 'Delete']);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
+    expect(style()).not.toBeNull();
+    fireEvent.contextMenu(row());
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    expect(m.tool.getState().drawings).toEqual([]);
+  });
+});
