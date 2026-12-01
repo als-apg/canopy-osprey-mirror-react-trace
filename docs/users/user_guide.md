@@ -140,6 +140,7 @@ A plot can have several Y-axes, each with its own scale, on the left or right si
 - **Visible** — show or hide the axis. Hiding an axis also hides its traces.
 - **Auto-scale** (③) — fit the axis to the data. Turn it off to set **Min** and **Max** yourself.
 - **Log scale** (④) — switch between a linear and a logarithmic scale.
+- **Ruler** — turn it off to drop only the axis's ruler (its line, ticks, labels and title, and the room they take beside the plot). The traces stay on the plot, on that axis's own scale. This suits a plot where every trace has its own range and one ruler is enough.
 
 <div style="text-align:center; margin:1.5rem 0;">
   <a class="glightbox" href="../images/axes.png"><img src="../images/axes.png" alt="Axis settings" style="width:80%; border-radius:0.5rem;"></a>

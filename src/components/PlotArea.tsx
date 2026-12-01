@@ -366,6 +366,9 @@ export function SinglePlot({
   const { colorMode } = useColorMode();
   const theme = useDrawingTheme();
   const visibleAxes = plot.axes.filter((a) => a.visible);
+  // The visible axes that draw a ruler, where the auto-scale badges sit. One
+  // with `showRuler: false` only scales its curves.
+  const rulerAxes = visibleAxes.filter((a) => a.showRuler !== false);
   // One line-data map per result change, shared by the option builder and the
   // drawing overlay instead of recomputed on every render; the samples feed the
   // tooltip and the INVALID markers.
@@ -779,19 +782,24 @@ export function SinglePlot({
 
   // The gesture axes, kept across events so a freeze marks them manual at
   // once; rebuilt from the plot after each render.
+  // `sides` are the axes with a ruler, which takes the band gestures;
+  // `rulerless` have none, so only the plot-area gestures reach them.
   const gestureAxesRef = useRef<{
     x: GestureAxis;
     sides: SideAxis[];
+    rulerless: GestureAxis[];
     indexOf: Map<string, number>;
   }>({
     x: { id: TIME_AXIS_ID, dim: 'x', log: false, auto: false },
     sides: [],
+    rulerless: [],
     indexOf: new Map(),
   });
   const gestureSurface = useMemo<PlotGestureSurface>(() => {
     const gridOf = (ec: Ecm): GestureGrid => {
-      const { x, sides } = gestureAxesRef.current;
-      return { rect: gridRectOf(ec), x, ys: sides.map((s) => s.axis) };
+      // Rulers first: the primary Y (Alt+wheel) is one the user can see.
+      const { x, sides, rulerless } = gestureAxesRef.current;
+      return { rect: gridRectOf(ec), x, ys: [...sides.map((s) => s.axis), ...rulerless] };
     };
     return {
       chart() {
@@ -1015,15 +1023,18 @@ export function SinglePlot({
 
   // Publish per-axis metadata for the pointer listeners. The listener claims the
   // whole out-of-grid margin per side and slots it by sideIndex, so we only need
-  // each axis's side and its position within that side here.
-  const axisHitZones: AxisHitZone[] = visibleAxes.map((axis) => ({
-    axisId: axis.id,
-    yAxisIndex: axisIndexMap.get(axis.id) ?? 0,
-    logScale: axis.logScale,
-    autoScale: axis.autoScale,
-    side: axis.orientation,
-    sideIndex: sideIndexMap.get(axis.id) ?? 0,
-  }));
+  // each axis's side and its position within that side here. An axis without a
+  // ruler has no band to press.
+  const axisHitZones: AxisHitZone[] = visibleAxes
+    .filter((a) => a.showRuler !== false)
+    .map((axis) => ({
+      axisId: axis.id,
+      yAxisIndex: axisIndexMap.get(axis.id) ?? 0,
+      logScale: axis.logScale,
+      autoScale: axis.autoScale,
+      side: axis.orientation,
+      sideIndex: sideIndexMap.get(axis.id) ?? 0,
+    }));
 
   // Sync the render-computed geometry + callback into refs the mount-once
   // pointer listeners read. Done in an effect (not during render) so ref writes
@@ -1043,7 +1054,10 @@ export function SinglePlot({
         side: z.side,
         slot: z.sideIndex,
       })),
-      indexOf: new Map(axisHitZones.map((z) => [z.axisId, z.yAxisIndex])),
+      rulerless: visibleAxes
+        .filter((a) => a.showRuler === false)
+        .map((a) => ({ id: a.id, dim: 'y', log: a.logScale, auto: a.autoScale })),
+      indexOf: new Map(axisIndexMap),
     };
     dragModeRef.current = tracePlotView(plot).drag;
     gridBandRef.current = { top: GRID_TOP, bottom: GRID_BOTTOM, left: gridLeft, right: gridRight };
@@ -1186,7 +1200,7 @@ export function SinglePlot({
         <DrawingLayers host={host} />
         <AxisBadges
           projectionStore={projectionStore}
-          axes={visibleAxes}
+          axes={rulerAxes}
           layout={{ sideIndexMap, gridRight, axisOffset: AXIS_OFFSET }}
           theme={theme}
           onUpdateAxis={onUpdateAxis}

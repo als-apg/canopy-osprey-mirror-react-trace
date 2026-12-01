@@ -199,7 +199,7 @@ describe('Trace axis schema — placement', () => {
     expect(blocks[1].querySelector('.wb-axes-block__unit')).toBeNull();
   });
 
-  it('shows Label, Unit, Side, Visible, Auto-scale, Log scale and Remove axis', () => {
+  it('shows Label, Unit, Side, Visible, Auto-scale, Log scale, Ruler and Remove axis', () => {
     mount([makeAxis()]);
     const ids = [...block()!.querySelectorAll<HTMLElement>('[data-field]')].map(
       (el) => el.dataset.field
@@ -211,6 +211,7 @@ describe('Trace axis schema — placement', () => {
       'axis-visible',
       'axis-autoscale',
       'axis-logscale',
+      'axis-ruler',
       'axis-remove',
     ]);
     expect(button('Remove axis')).toBeTruthy();
@@ -292,6 +293,17 @@ describe('Trace axis schema — fields', () => {
     expect(dot('Log scale')).toBeNull();
     const visible = axisSchema.tabs[0].fields.find((f) => f.id === 'axis-visible');
     expect(visible?.kind === 'toggle' && visible.row).toBe('eye');
+  });
+});
+
+describe('Trace axis schema — Ruler', () => {
+  it('is on by default; off stores showRuler: false and on clears it', () => {
+    const store = mount([makeAxis()]);
+    expect(byId('axis-ruler')!.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(byId('axis-ruler')!);
+    expect(axisIn(store, 'ax1')).toMatchObject({ showRuler: false, visible: true });
+    fireEvent.click(byId('axis-ruler')!);
+    expect(axisIn(store, 'ax1')?.showRuler).toBeUndefined();
   });
 });
 

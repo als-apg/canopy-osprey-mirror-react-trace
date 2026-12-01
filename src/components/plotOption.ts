@@ -156,7 +156,10 @@ const PIN_INSET = 8;
 export interface PlotLayout {
   /** ECharts links series to axes by index: yAxis slot per visible axis id. */
   axisIndexMap: Map<string, number>;
-  /** Position of each visible axis among the axes on its side (left/right). */
+  /**
+   * Position of each visible axis that draws its ruler among the rulers on its
+   * side (left/right). An axis with `showRuler: false` has no entry.
+   */
   sideIndexMap: Map<string, number>;
   gridTop: number;
   gridBottom: number;
@@ -164,7 +167,16 @@ export interface PlotLayout {
   gridRight: number;
 }
 
-/** Axis slots and grid insets for a plot's visible axes, in panel order. */
+/** Whether `axis` draws its ruler (line, ticks, labels, title). */
+export function hasRuler(axis: Pick<Axis, 'showRuler'>): boolean {
+  return axis.showRuler !== false;
+}
+
+/**
+ * Axis slots and grid insets for a plot's visible axes, in panel order. Every
+ * visible axis takes a yAxis slot, so its curves keep its scale; only the ones
+ * that draw a ruler take a place on their side and room in the grid margins.
+ */
 export function plotLayout(visibleAxes: readonly Axis[]): PlotLayout {
   const axisIndexMap = new Map<string, number>();
   visibleAxes.forEach((axis, idx) => {
@@ -177,6 +189,7 @@ export function plotLayout(visibleAxes: readonly Axis[]): PlotLayout {
   let leftAxesCount = 0;
   let rightAxesCount = 0;
   for (const axis of visibleAxes) {
+    if (!hasRuler(axis)) continue;
     if (axis.orientation === 'right') sideIndexMap.set(axis.id, rightAxesCount++);
     else sideIndexMap.set(axis.id, leftAxesCount++);
   }
@@ -427,6 +440,8 @@ export function buildPlotOption({
   const visibleTraces = plot.traces.filter((t) => t.visible);
   const labels = new Map(plot.traces.map((t) => [t.id, traceLabel(t, plot.traces)]));
   const { axisIndexMap, sideIndexMap, gridLeft, gridRight } = plotLayout(visibleAxes);
+  // The axis whose ticks the horizontal gridlines follow: the first ruler.
+  const gridlineAxisId = visibleAxes.find(hasRuler)?.id;
 
   // Pin the x-axis extent to the view window (it owns the visible range) so
   // the axis spans it even when archive data is sparse and clusters in a
@@ -529,7 +544,11 @@ export function buildPlotOption({
         },
       },
     },
-    yAxis: visibleAxes.map((axis, axisIdx) => ({
+    yAxis: visibleAxes.map((axis) => ({
+      // An axis without a ruler stays in the option so its curves keep its
+      // scale; it only stops drawing and, having no slot on its side, takes
+      // no room in the grid margins.
+      show: hasRuler(axis),
       // Intentionally no `id`: with replaceMerge, ECharts matches by id and
       // would pin a surviving axis back to its old slot index, leaving a
       // hole at the deleted slot. Series then point to that hole and ECharts
@@ -556,8 +575,8 @@ export function buildPlotOption({
         // Horizontal gridlines are a property of the grid, not each axis: with
         // multiple Y axes on differing scales their ticks fall at different
         // heights, so drawing more than one set overlaps into a broken-looking
-        // grid. Draw only the primary (first visible) axis's lines.
-        show: plot.showYGridlines && axisIdx === 0,
+        // grid. Draw only the lines of the first axis that shows its ruler.
+        show: plot.showYGridlines && axis.id === gridlineAxisId,
         lineStyle: {
           ...axisStyle.splitLine.lineStyle,
           type: plot.gridStyle,

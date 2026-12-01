@@ -150,3 +150,34 @@ describe('Trace drag mode', () => {
     p.unmount();
   });
 });
+
+// An axis without a ruler still scales its curves, so the plot-area gestures
+// reach it; the margin belongs to the axes that draw a ruler.
+describe('Trace gestures with a ruler-less axis', () => {
+  const rulerless: Axis = { ...axis, id: 'ax0', name: 'ax0', showRuler: false };
+
+  it('the box zooms a ruler-less axis with the others', () => {
+    const p = mount(makePlot({ axes: [rulerless, axis] }));
+    drag(p.wrap, [170, 100], [370, 250]);
+    const range = { autoScale: false, min: expect.closeTo(30, 6), max: expect.closeTo(80, 6) };
+    expect(p.onUpdateAxis).toHaveBeenCalledWith('ax1', range);
+    expect(p.onUpdateAxis).toHaveBeenCalledWith('ax0', range);
+    p.unmount();
+  });
+
+  it('a drag on the ruler stretches its own axis, never the ruler-less one', () => {
+    const p = mount(makePlot({ axes: [rulerless, axis] }));
+    // The left margin is one ruler wide (x < 70), and it is ax1's.
+    drag(p.wrap, [30, 200], [30, 100]);
+    expect(p.onUpdateAxis).toHaveBeenCalled();
+    for (const [id] of p.onUpdateAxis.mock.calls) expect(id).toBe('ax1');
+    p.unmount();
+  });
+
+  it('no ruler gesture starts when no axis shows a ruler', () => {
+    const p = mount(makePlot({ axes: [rulerless] }));
+    drag(p.wrap, [30, 200], [30, 100]);
+    expect(p.onUpdateAxis).not.toHaveBeenCalled();
+    p.unmount();
+  });
+});

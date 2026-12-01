@@ -11,6 +11,7 @@ import { setColorMode } from '@slaclab/canopy-shell/color-mode';
 import { memoryStorage } from '../test/dom';
 import { setupColorMode } from '../state/colorMode';
 import { SinglePlot } from './PlotArea';
+import { plotLayout } from './plotOption';
 import type { Plot, PVTrace } from '../types';
 
 // Loose view of the option object; the tests only read a few fields.
@@ -196,4 +197,149 @@ describe('SinglePlot number formatting', () => {
     renderPlot(makePlot());
     return lastOption();
   }
+});
+
+// `showRuler: false` takes an axis's ruler off the plot, not its curves.
+describe('SinglePlot axes without a ruler', () => {
+  type PlotAxis = Plot['axes'][number];
+  const axis = (id: string, overrides: Partial<PlotAxis> = {}): PlotAxis => ({
+    id,
+    name: id,
+    orientation: 'left',
+    autoScale: true,
+    logScale: false,
+    visible: true,
+    ...overrides,
+  });
+  const noRuler = (id: string, overrides: Partial<PlotAxis> = {}): PlotAxis =>
+    axis(id, { showRuler: false, ...overrides });
+  const traceOn = (id: string, axisId: string): PVTrace => ({
+    ...makeTrace([1, 2, 3]),
+    id,
+    pvName: `PV:${id}`,
+    displayName: `PV:${id}`,
+    axisId,
+  });
+  const lineOf = (opt: Option, id: string) => opt.series.find((s: Option) => s.id === id);
+
+  it('draws a trace against its ruler-less axis, on its own range', () => {
+    renderPlot(
+      makePlot({
+        traces: [traceOn('t1', 'ax1'), traceOn('t2', 'ax2'), traceOn('t3', 'ax3')],
+        axes: [
+          axis('ax1', { autoScale: false, min: 0, max: 10 }),
+          noRuler('ax2', { autoScale: false, min: -5, max: 500 }),
+          noRuler('ax3', { autoScale: false, min: 1, max: 1000, logScale: true }),
+        ],
+      })
+    );
+    const opt = lastOption();
+    expect(opt.yAxis).toHaveLength(3);
+    expect(lineOf(opt, 't1').yAxisIndex).toBe(0);
+    expect(lineOf(opt, 't2').yAxisIndex).toBe(1);
+    expect(lineOf(opt, 't3').yAxisIndex).toBe(2);
+    expect(opt.yAxis[0]).toMatchObject({ show: true, type: 'value', min: 0, max: 10 });
+    expect(opt.yAxis[1]).toMatchObject({ show: false, type: 'value', min: -5, max: 500 });
+    expect(opt.yAxis[2]).toMatchObject({ show: false, type: 'log', min: 1, max: 1000 });
+  });
+
+  it('keeps auto-scale on an axis without a ruler', () => {
+    renderPlot(
+      makePlot({
+        traces: [traceOn('t1', 'ax1'), traceOn('t2', 'ax2')],
+        axes: [axis('ax1'), noRuler('ax2', { min: 0, max: 1 })],
+      })
+    );
+    const rulerless = lastOption().yAxis[1];
+    expect(rulerless.show).toBe(false);
+    expect(rulerless.scale).toBe(true);
+    expect(rulerless.min).toBeUndefined();
+    expect(rulerless.max).toBeUndefined();
+  });
+
+  it('gives a ruler-less axis no room in the grid margins and no ruler offset', () => {
+    const l1 = axis('l1');
+    const r1 = axis('r1', { orientation: 'right' });
+    renderPlot(makePlot({ traces: [traceOn('t1', 'l1')], axes: [l1, r1] }));
+    const alone = lastOption().grid;
+    // Ruler-less axes ahead of and between the ones with a ruler.
+    renderPlot(
+      makePlot({
+        traces: [traceOn('t1', 'l1'), traceOn('t2', 'l3')],
+        axes: [noRuler('l2'), l1, noRuler('l3'), noRuler('r2', { orientation: 'right' }), r1],
+      })
+    );
+    const opt = lastOption();
+    expect(opt.grid).toEqual(alone);
+    expect(opt.yAxis.map((a: Option) => a.show)).toEqual([false, true, false, false, true]);
+    expect(opt.yAxis.map((a: Option) => a.offset)).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  it('slots only the rulers on their side', () => {
+    const right = { orientation: 'right' } as const;
+    const layout = plotLayout([
+      noRuler('n1'),
+      axis('l1'),
+      noRuler('n2'),
+      axis('l2'),
+      axis('r1', right),
+    ]);
+    expect([...layout.axisIndexMap]).toEqual([
+      ['n1', 0],
+      ['l1', 1],
+      ['n2', 2],
+      ['l2', 3],
+      ['r1', 4],
+    ]);
+    expect([...layout.sideIndexMap]).toEqual([
+      ['l1', 0],
+      ['l2', 1],
+      ['r1', 0],
+    ]);
+    const rulers = plotLayout([axis('l1'), axis('l2'), axis('r1', right)]);
+    expect(layout.gridLeft).toBe(rulers.gridLeft);
+    expect(layout.gridRight).toBe(rulers.gridRight);
+  });
+
+  it('draws the gridlines of the first axis that shows its ruler', () => {
+    renderPlot(
+      makePlot({
+        traces: [traceOn('t1', 'ax1'), traceOn('t2', 'ax2')],
+        axes: [noRuler('ax1'), axis('ax2'), axis('ax3')],
+      })
+    );
+    const shown = lastOption().yAxis.map((a: Option) => a.splitLine.show);
+    expect(shown).toEqual([false, true, false]);
+  });
+
+  it('still draws every trace when no axis shows a ruler', () => {
+    renderPlot(
+      makePlot({
+        traces: [traceOn('t1', 'ax1'), traceOn('t2', 'ax2')],
+        axes: [
+          noRuler('ax1', { autoScale: false, min: 0, max: 10 }),
+          noRuler('ax2', { orientation: 'right' }),
+        ],
+      })
+    );
+    const opt = lastOption();
+    expect(opt.yAxis.map((a: Option) => a.show)).toEqual([false, false]);
+    expect(lineOf(opt, 't1').yAxisIndex).toBe(0);
+    expect(lineOf(opt, 't2').yAxisIndex).toBe(1);
+    // No ruler on either side: the margins of a plot without a right axis.
+    renderPlot(makePlot({ traces: [], axes: [] }));
+    expect(opt.grid).toEqual(lastOption().grid);
+  });
+
+  it('a hidden axis still takes its traces off the plot, ruler flag or not', () => {
+    renderPlot(
+      makePlot({
+        traces: [traceOn('t1', 'ax1'), traceOn('t2', 'ax2')],
+        axes: [axis('ax1'), noRuler('ax2', { visible: false })],
+      })
+    );
+    const opt = lastOption();
+    expect(opt.yAxis).toHaveLength(1);
+    expect(lineOf(opt, 't2')).toBeUndefined();
+  });
 });

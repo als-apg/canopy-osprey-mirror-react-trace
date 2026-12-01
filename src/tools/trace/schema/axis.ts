@@ -7,7 +7,8 @@
 //   from the stamped EGU until overridden; `axis.units` stays the EGU that
 //   routes curves), Side (no dot), Visible (also the Signals sub-heading's
 //   eye: a hidden axis renders muted there), Auto-scale (`#axis-autoscale`),
-//   Min / Max only while Auto-scale is off (optional-path dots), Log scale;
+//   Min / Max only while Auto-scale is off (optional-path dots), Log scale,
+//   Ruler (off keeps the curves and drops only the axis's ruler);
 //   the Remove axis action.
 //
 // The section target is the axis id; every field finds the axis in whichever
@@ -192,6 +193,17 @@ export function traceAxisSchema<
       level: 'L2',
       get: (ctx) => axis(ctx)?.logScale ?? false,
       set: (ctx, logScale) => patch(ctx, { logScale }),
+    },
+    {
+      // Off: the axis draws no ruler and takes no room beside the plot, and
+      // its curves stay on its scale. Undefined is on, stored only when off.
+      id: 'axis-ruler',
+      label: LABELS.ruler,
+      kind: 'toggle',
+      tab: AXIS_TAB,
+      level: 'L2',
+      get: (ctx) => axis(ctx)?.showRuler !== false,
+      set: (ctx, on) => patch(ctx, { showRuler: on ? undefined : false }),
     },
     {
       id: 'axis-remove',

@@ -385,6 +385,42 @@ describe('round trip through the query', () => {
   });
 });
 
+describe('showRuler', () => {
+  it('writes the key only when the ruler is off', () => {
+    const plot = opened([A]);
+    plot.axes = [axis('y-axis-1', { showRuler: true })];
+    expect(plotConfigOf(plot, palette)).toBeUndefined();
+    plot.axes = [axis('y-axis-1', { showRuler: false })];
+    expect(plotConfigOf(plot, palette)).toEqual({ v: 1, axes: [{ showRuler: false }] });
+  });
+
+  it('reads the key, leaving it unset when absent and dropping a non-boolean', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const config = parsePlotConfig('{"v":1,"axes":[{},{"showRuler":false},{"showRuler":"no"}]}')!;
+    expect(config.axes).toEqual([{}, { showRuler: false }, {}]);
+    expect(String(warn.mock.calls[0][0])).toContain('axes[2].showRuler');
+    const plot = applyPlotConfig(opened([A]), config);
+    expect(plot.axes.map((a) => a.showRuler)).toEqual([undefined, false, undefined]);
+    // The ruler is all it takes away: the axis stays visible.
+    expect(plot.axes[1].visible).toBe(true);
+  });
+
+  it('survives the round trip through the query, per-axis ranges included', () => {
+    const before = opened([A, B]);
+    before.axes = [
+      axis('y-axis-1', { autoScale: false, min: 0, max: 500 }),
+      axis('axis-2', { autoScale: false, min: -1, max: 1, showRuler: false }),
+    ];
+    before.traces[1] = { ...before.traces[1], axisId: 'axis-2' };
+    const query = serializeTraceQuery(before.traces, before.xAxis, plotConfigOf(before, palette));
+    const [after] = buildInitialPlots(`?${query}`, palette);
+    expect(after.axes.map((a) => a.showRuler)).toEqual([undefined, false]);
+    expect(after.axes[1]).toMatchObject({ autoScale: false, min: -1, max: 1, visible: true });
+    expect(after.traces[1].axisId).toBe(after.axes[1].id);
+    expect(plotConfigOf(after, palette)).toEqual(plotConfigOf(before, palette));
+  });
+});
+
 describe('statistics', () => {
   it('writes showStats only when on and the metric tokens only off the default', () => {
     const plot = opened([A]);
