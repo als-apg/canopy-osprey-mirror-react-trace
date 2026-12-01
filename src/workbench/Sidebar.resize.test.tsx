@@ -221,7 +221,11 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // A drag ends with react-resizable-panels (4.24) swallowing the click that
+  // follows it, until a zero-delay timeout. Let it run, so a drag's click
+  // guard does not reach into the next test's clicks.
+  await new Promise((resolve) => setTimeout(resolve, 0));
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();

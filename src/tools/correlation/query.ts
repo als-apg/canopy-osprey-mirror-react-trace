@@ -145,13 +145,7 @@ export const MAX_LABEL_LENGTH = 80;
 
 /** ECharts' built-in symbols a Y marker may take. */
 export type MarkerShape =
-  | 'circle'
-  | 'rect'
-  | 'roundRect'
-  | 'triangle'
-  | 'diamond'
-  | 'pin'
-  | 'arrow';
+  'circle' | 'rect' | 'roundRect' | 'triangle' | 'diamond' | 'pin' | 'arrow';
 export const MARKER_SHAPES: readonly MarkerShape[] = [
   'circle',
   'rect',

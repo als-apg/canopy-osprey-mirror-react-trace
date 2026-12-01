@@ -26,9 +26,7 @@ export type NavigationCommand = { kind: 'pan'; dir: -1 | 1 } | { kind: 'zoom'; d
  * for the built-in bindings, any catalog kind for `resolveKeyIn`.
  */
 export type DrawingCommand<K extends string = AnnotationKind> =
-  | { kind: 'cancel' }
-  | { kind: 'delete' }
-  | { kind: 'arm'; tool: K };
+  { kind: 'cancel' } | { kind: 'delete' } | { kind: 'arm'; tool: K };
 
 export type KeyCommand<K extends string = AnnotationKind> = NavigationCommand | DrawingCommand<K>;
 

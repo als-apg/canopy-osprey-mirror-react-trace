@@ -100,8 +100,7 @@ export interface PvRoles {
 }
 
 export type ProbeResult =
-  | { ok: true; info: PvInfo }
-  | { ok: false; message: string; reason?: KindReason };
+  { ok: true; info: PvInfo } | { ok: false; message: string; reason?: KindReason };
 
 export const EMPTY_PV_MODEL: PvModel = {
   x: null,

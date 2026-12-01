@@ -48,8 +48,7 @@ export interface CompiledExpression {
 }
 
 export type CompileResult =
-  | { ok: true; compiled: CompiledExpression }
-  | { ok: false; error: string; position: number };
+  { ok: true; compiled: CompiledExpression } | { ok: false; error: string; position: number };
 
 /** What the compiler needs of a catalog: which variable names are vectors. */
 export interface ExprLanguage {

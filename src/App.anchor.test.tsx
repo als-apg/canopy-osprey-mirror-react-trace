@@ -10,8 +10,12 @@ import type { HareConnectionStatus } from '@slaclab/canopy-client';
 import { getColorMode } from '@slaclab/canopy-shell/color-mode';
 import { setHostTheme } from './state/colorMode';
 import { WithCanopy } from './test/canopy';
+import { stubCarbonDom } from './test/dom';
 import { FakeHare } from './tools/shared/fakeHare.test-util';
 import type { FormulaEngineFactory, FormulaEngineTableService } from './tools/correlation/useTable';
+
+// Carbon 1.121's OverflowMenu observes its own size; jsdom has no ResizeObserver.
+stubCarbonDom();
 
 // The real TraceApp's only overflow menu sits in a tool that is disabled until
 // data loads; a bare menu under the real root tests the anchor itself.

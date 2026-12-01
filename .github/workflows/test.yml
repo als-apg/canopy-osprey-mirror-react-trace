@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   test:
-    uses: slaclab/swapps-ci-helpers/.github/workflows/js-test.yml@afaac9fd67e0b31c887a48c19d9a6b219ea72a8f
+    uses: slaclab/swapps-ci-helpers/.github/workflows/js-test.yml@ab0c25cb9b7ee308b967e43bcd885ed15b179b1f
 
   e2e:
     name: Browser tests (Playwright)

@@ -40,9 +40,7 @@ export interface TableSpec {
 }
 
 export type TableSpecResult =
-  | { kind: 'none' }
-  | { kind: 'undecided' }
-  | { kind: 'ready'; table: TableSpec };
+  { kind: 'none' } | { kind: 'undecided' } | { kind: 'ready'; table: TableSpec };
 
 const NONE: TableSpecResult = { kind: 'none' };
 const UNDECIDED: TableSpecResult = { kind: 'undecided' };

@@ -294,6 +294,10 @@ async function flush() {
   });
 }
 
+// jsdom has no scrollIntoView; Carbon 1.121's ComboBox calls it on the
+// highlighted item.
+Element.prototype.scrollIntoView = () => {};
+
 class NoopResizeObserver {
   observe() {}
   unobserve() {}

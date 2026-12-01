@@ -25,13 +25,7 @@ export type TraceQueryKey = 'pv' | 'range';
 
 /** A slot of annotations/config.ts's `DrawingTuple`, by its label. */
 export type DrawingSlot =
-  | 'kindCode'
-  | 'points'
-  | 'axisIndex'
-  | 'traceIndex'
-  | 'color'
-  | 'text'
-  | 'flags';
+  'kindCode' | 'points' | 'axisIndex' | 'traceIndex' | 'color' | 'text' | 'flags';
 
 export type FieldClass =
   | { class: 'plot'; scope: PlotConfigScope; key: string }

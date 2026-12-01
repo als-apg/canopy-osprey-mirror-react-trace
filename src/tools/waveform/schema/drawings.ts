@@ -44,8 +44,7 @@ export function drawingsUiWriter<M, U extends WaveformUi>(
   options: WaveformSchemaOptions
 ): DrawingsUiWriter | undefined {
   return ((ctx.ui as UiWithWriter | undefined)?.setUi ?? options.setUi) as
-    | DrawingsUiWriter
-    | undefined;
+    DrawingsUiWriter | undefined;
 }
 
 /** The Annotations section; its eye writes through {@link drawingsUiWriter}. */

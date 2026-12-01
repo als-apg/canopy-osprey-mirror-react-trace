@@ -45,8 +45,7 @@ function plotWith(over: Partial<Plot> = {}): Plot {
 
 function toggle(id: string) {
   const field = plotSchema.tabs.find((t) => t.id === 'display')?.fields.find((f) => f.id === id) as
-    | FieldDef<TraceDotState, TracePlotModel>
-    | undefined;
+    FieldDef<TraceDotState, TracePlotModel> | undefined;
   expect(field).toBeDefined();
   expect(field?.kind).toBe('toggle');
   expect(field?.level).toBe('L2');
