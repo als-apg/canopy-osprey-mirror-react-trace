@@ -45,6 +45,15 @@ const ALL: ContextMenuWriters = {
   remove: () => offer,
   addHere: () => [{ label: 'Add note here', run }],
   resetZoom: () => offer,
+  rulers: () => [
+    { label: 'All axes', selected: true, run },
+    { label: 'Focused curve', selected: false, run },
+  ],
+  legend: () => [
+    { label: 'Bottom', selected: false, run },
+    { label: 'Side', selected: true, run },
+    { label: 'Off', selected: false, run },
+  ],
   copyImage: () => async () => null,
   viewLink: () => 'http://x/waveform.html?pv=A',
 };
@@ -69,6 +78,8 @@ const TOOLS: Record<'trace' | 'correlation' | 'waveform', ContextMenuWriters> = 
     remove: ALL.remove,
     addHere: ALL.addHere,
     resetZoom: ALL.resetZoom,
+    rulers: ALL.rulers,
+    legend: ALL.legend,
     copyImage: ALL.copyImage,
     viewLink: ALL.viewLink,
   },
@@ -177,6 +188,53 @@ describe('the point menu (scene 2)', () => {
     ]);
   });
 
+  it('Trace: Rulers › and Legend › after Reset zoom, the current choice selected', () => {
+    const menu = resolveMenu(point(), TOOLS.trace, env());
+    expect(labels(menu)).toEqual([
+      'Copy reading',
+      'Copy PV name',
+      '|',
+      'Add note here',
+      '|',
+      'Reset zoom',
+      'Rulers',
+      'Legend',
+      '|',
+      'Copy plot as image',
+      'Copy link to this view',
+    ]);
+    const items = menu!.groups.flat();
+    const sub = (id: string) =>
+      items.find((i) => i.id === id)!.children!.map((c) => [c.id, c.label, c.selected]);
+    expect(sub('rulers')).toEqual([
+      ['rulers:0', 'All axes', true],
+      ['rulers:1', 'Focused curve', false],
+    ]);
+    expect(sub('legend')).toEqual([
+      ['legend:0', 'Bottom', false],
+      ['legend:1', 'Side', true],
+      ['legend:2', 'Off', false],
+    ]);
+  });
+
+  it('a choice runs its writer; an empty or absent list leaves the submenu out', () => {
+    const set = vi.fn();
+    const w: ContextMenuWriters = {
+      rulers: () => [{ label: 'Focused curve', selected: false, run: set }],
+      legend: () => [],
+    };
+    const menu = resolveMenu(point(null), w, env());
+    expect(labels(menu)).toEqual(['Copy reading', '|', 'Rulers']);
+    menu!.groups
+      .flat()
+      .find((i) => i.id === 'rulers')!
+      .children![0].run?.();
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(labels(resolveMenu(point(null), { rulers: () => null }, env()))).toEqual([
+      'Copy reading',
+    ]);
+  });
+
   it('away from every curve: no PV items', () => {
     const menu = resolveMenu(point(null), TOOLS.trace, env());
     expect(labels(menu)).not.toContain('Copy PV name');
@@ -208,6 +266,8 @@ describe('placement contract (scene 7)', () => {
     remove: [true, false],
     'move-to-axis': [true, false],
     'reset-zoom': [false, true],
+    rulers: [false, true],
+    legend: [false, true],
   };
 
   it('every action is placed, and only where the table puts it', () => {

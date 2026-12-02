@@ -6,8 +6,10 @@
 //   Open in, Correlate against <the plot's other PV>, PV info. Inspect data,
 //   Create formula, Move to axis, Hide and Remove come from the curve's own
 //   card fields.
-//   Point: the reading under the pointer, Reset zoom, Copy plot as image and
-//   Copy link (built by the plot, `tracePointMenu`).
+//   Point: the reading under the pointer, Reset zoom, Rulers › (All axes /
+//   Focused curve) and Legend › (Bottom / Side / Off) with the plot's current
+//   choice marked, Copy plot as image and Copy link (built by the plot,
+//   `tracePointMenu`).
 //
 // A formula curve holds no PV and opens no menu.
 import { createContext } from 'react';
@@ -38,6 +40,14 @@ import {
   viewLinkFor,
 } from '../contextMenu';
 import type { TraceDotState } from './dots';
+import {
+  LEGEND_LABEL,
+  LEGEND_PLACEMENTS,
+  RULER_LABEL,
+  RULER_MODES,
+  plotLayoutOf,
+  type PlotLayout,
+} from './plotView';
 import { curveOf, plotHoldingCurve } from './schema/curve';
 
 /** What Trace's writers read. */
@@ -145,6 +155,34 @@ export interface TracePointInput {
   drawingsHidden: boolean;
   /** Back to the plot's configured range and auto-scaled axes. */
   resetView(): void;
+  /** Sets the plot's rulers or legend; absent leaves Rulers › and Legend › out. */
+  onPlotLayout?: (patch: Partial<PlotLayout>) => void;
+}
+
+/** Rulers › and Legend ›: each setting's choices, the plot's current one selected. */
+function layoutWriters(
+  plot: Plot,
+  set: (patch: Partial<PlotLayout>) => void
+): Pick<ContextMenuWriters, 'rulers' | 'legend'> {
+  const layout = plotLayoutOf(plot);
+  return {
+    rulers: () =>
+      RULER_MODES.map((mode) => ({
+        label: RULER_LABEL[mode],
+        selected: layout.rulers === mode,
+        run: () => {
+          if (layout.rulers !== mode) set({ rulers: mode });
+        },
+      })),
+    legend: () =>
+      LEGEND_PLACEMENTS.map((placement) => ({
+        label: LEGEND_LABEL[placement],
+        selected: layout.legend === placement,
+        run: () => {
+          if (layout.legend !== placement) set({ legend: placement });
+        },
+      })),
+  };
 }
 
 /** The link's range: the shown window when it differs from the configured one, else the range. */
@@ -170,6 +208,7 @@ export function tracePointMenu(p: PlotPoint, input: TracePointInput): PointMenu 
         'trace',
         serializeTraceQuery(plot.traces, linkXAxis(plot, input.window), plotConfigOf(plot))
       ),
+    ...(input.onPlotLayout ? layoutWriters(plot, input.onPlotLayout) : {}),
   };
   const hit = p.hit;
   const trace = hit ? plot.traces.find((t) => t.id === hit.traceId) : undefined;
