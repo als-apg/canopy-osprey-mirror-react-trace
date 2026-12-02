@@ -67,6 +67,8 @@ function input(plot: Plot): TraceFragmentInput {
     liveResults: new Map(),
     formulaResults: new Map(),
     theme: drawingThemeFor('light'),
+    // A fixed "now": two builds of one plot have the same time window.
+    endMs: Date.parse('2026-06-05T12:00:00Z'),
   };
 }
 
