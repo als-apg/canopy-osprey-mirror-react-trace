@@ -27,17 +27,17 @@ importers:
         specifier: ^3.2.2
         version: 3.2.2(react@19.3.1)
       '@slaclab/canopy-charts':
-        specifier: 0.3.1-als.3
-        version: 0.3.1-als.3(@slaclab/canopy-shell@0.3.1-als.3(@carbon/icons-react@11.92.0(react@19.3.1))(@carbon/react@1.121.0(react-dom@19.3.1(react@19.3.1))(react-is@18.3.1)(react@19.3.1)(sass@1.107.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(echarts-for-react@3.1.0(echarts@6.1.0)(react@19.3.1))(echarts@6.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: 0.3.1-als.4
+        version: 0.3.1-als.4(@slaclab/canopy-shell@0.3.1-als.4(@carbon/icons-react@11.92.0(react@19.3.1))(@carbon/react@1.121.0(react-dom@19.3.1(react@19.3.1))(react-is@18.3.1)(react@19.3.1)(sass@1.107.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(echarts-for-react@3.1.0(echarts@6.1.0)(react@19.3.1))(echarts@6.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@slaclab/canopy-client':
-        specifier: 0.3.1-als.3
-        version: 0.3.1-als.3
+        specifier: 0.3.1-als.4
+        version: 0.3.1-als.4
       '@slaclab/canopy-react':
-        specifier: 0.3.1-als.3
-        version: 0.3.1-als.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: 0.3.1-als.4
+        version: 0.3.1-als.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@slaclab/canopy-shell':
-        specifier: 0.3.1-als.3
-        version: 0.3.1-als.3(@carbon/icons-react@11.92.0(react@19.3.1))(@carbon/react@1.121.0(react-dom@19.3.1(react@19.3.1))(react-is@18.3.1)(react@19.3.1)(sass@1.107.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: 0.3.1-als.4
+        version: 0.3.1-als.4(@carbon/icons-react@11.92.0(react@19.3.1))(@carbon/react@1.121.0(react-dom@19.3.1(react@19.3.1))(react-is@18.3.1)(react@19.3.1)(sass@1.107.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       echarts:
         specifier: ^6.1.0
         version: 6.1.0
@@ -67,8 +67,8 @@ importers:
         specifier: ^1.63.0
         version: 1.64.1
       '@slaclab/canopy-vite':
-        specifier: 0.3.1-als.3
-        version: 0.3.1-als.3(vite@8.3.8(@types/node@26.6.6)(sass@1.107.1)(yaml@2.9.1))
+        specifier: 0.3.1-als.4
+        version: 0.3.1-als.4(vite@8.3.8(@types/node@26.6.6)(sass@1.107.1)(yaml@2.9.1))
       '@tauri-apps/cli':
         specifier: ^1.6.3
         version: 1.6.3
@@ -666,34 +666,34 @@ packages:
   '@rolldown/pluginutils@1.1.1':
     resolution: {integrity: sha512-glFIJDvLNDtJhT9qrMFWLPbvS+skxgt4L0K8Ei2YtnhPysAJnsI7nyxSJxKj4ADeKX0OLjC4ntRkwpLOoS3rwA==}
 
-  '@slaclab/canopy-charts@0.3.1-als.3':
-    resolution: {integrity: sha512-tflImqFdcGJQk4Vtn0H/CR1xqZ2D15MdSpOfeDd4OHLaMuRskL2Fv2rhnADu0BdYo63bSfdUhT6LIs4sOavKrw==}
+  '@slaclab/canopy-charts@0.3.1-als.4':
+    resolution: {integrity: sha512-WEHIrI2pAw3d9rQ83So+zA4o1MUJ7Xe7ndg7JfZGAChg5M7qwAN7d4GwohYQDISJnCgTWutY37Udp0ghvGRbjQ==}
     peerDependencies:
-      '@slaclab/canopy-shell': ^0.3.1-als.3
+      '@slaclab/canopy-shell': ^0.3.1-als.4
       echarts: ^6.0.0
       echarts-for-react: ^3.0.0
       react: ^19.0.0
       react-dom: ^19.0.0
 
-  '@slaclab/canopy-client@0.3.1-als.3':
-    resolution: {integrity: sha512-XzOApsON/OswE9RA5PgSLNG9vJ1i+OhKiHem8zDsU1hQIIAXAu5nRY40bXy17k6YLEsIUrg6AniGxasMqyRLuw==}
+  '@slaclab/canopy-client@0.3.1-als.4':
+    resolution: {integrity: sha512-7L1+FHxD93ygCvOYtptv3aZiXabcVAgypzrVcJQ0X8OI0QI0OzrOpHdH/7k/UT59xKQWoUY00oPLdGe32kJeBQ==}
 
-  '@slaclab/canopy-react@0.3.1-als.3':
-    resolution: {integrity: sha512-Eq9c8Ys07yxvgHPre6fq3uSBtMl1oiBmASOEVIanSTARyhI7TEVSyH9+SXrSOBdPP7Qc04FUTGzPUDnESs1DxA==}
+  '@slaclab/canopy-react@0.3.1-als.4':
+    resolution: {integrity: sha512-1U7HsE/D0OsprFUyCZlAwOPypWTv5DE5R0A5KwOXB24t0XLV2Z5ld6f1uF/Y2fwxD9dQUrQM63FLo6LeLZ8oQA==}
     peerDependencies:
       react: ^19.0.0
       react-dom: ^19.0.0
 
-  '@slaclab/canopy-shell@0.3.1-als.3':
-    resolution: {integrity: sha512-jkjYtQmckCy9tdB3LAqOsoOnVD+5vy7qYPWo6wIeX19xPNZy1d6RDBhNuND6I9MdvbTlHLGI/edii1o/LTuvag==}
+  '@slaclab/canopy-shell@0.3.1-als.4':
+    resolution: {integrity: sha512-khkJEshxCTFRMqUwmiaEJwNHbS8/VNZx3qU9evGC4L6Sxjz3q/8XV/e9Qhet3XwFDxuCBGyYwFfh6xULEYeWcg==}
     peerDependencies:
       '@carbon/icons-react': ^11.50.0
       '@carbon/react': ^1.107.0
       react: ^19.0.0
       react-dom: ^19.0.0
 
-  '@slaclab/canopy-vite@0.3.1-als.3':
-    resolution: {integrity: sha512-m6O6+4xTFums+A5SJLkVPQLSrBoK5ebAIQtxYb1JAvAlURqG7pENMKWB4BmEtA24X7GzOccEqc3Av0CkJM0Hfg==}
+  '@slaclab/canopy-vite@0.3.1-als.4':
+    resolution: {integrity: sha512-NMJr1IegXLnM64nPdvNqFZ+In321HXmM5kufEBtZjRQoHe02szIwM/4Zjsj7xIaGAkVTG3uC6RFculDd/UcDAQ==}
     peerDependencies:
       vite: ^6.0.0 || ^7.0.0 || ^8.0.0
 
@@ -2434,30 +2434,30 @@ snapshots:
 
   '@rolldown/pluginutils@1.1.1': {}
 
-  '@slaclab/canopy-charts@0.3.1-als.3(@slaclab/canopy-shell@0.3.1-als.3(@carbon/icons-react@11.92.0(react@19.3.1))(@carbon/react@1.121.0(react-dom@19.3.1(react@19.3.1))(react-is@18.3.1)(react@19.3.1)(sass@1.107.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(echarts-for-react@3.1.0(echarts@6.1.0)(react@19.3.1))(echarts@6.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@slaclab/canopy-charts@0.3.1-als.4(@slaclab/canopy-shell@0.3.1-als.4(@carbon/icons-react@11.92.0(react@19.3.1))(@carbon/react@1.121.0(react-dom@19.3.1(react@19.3.1))(react-is@18.3.1)(react@19.3.1)(sass@1.107.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(echarts-for-react@3.1.0(echarts@6.1.0)(react@19.3.1))(echarts@6.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
-      '@slaclab/canopy-shell': 0.3.1-als.3(@carbon/icons-react@11.92.0(react@19.3.1))(@carbon/react@1.121.0(react-dom@19.3.1(react@19.3.1))(react-is@18.3.1)(react@19.3.1)(sass@1.107.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@slaclab/canopy-shell': 0.3.1-als.4(@carbon/icons-react@11.92.0(react@19.3.1))(@carbon/react@1.121.0(react-dom@19.3.1(react@19.3.1))(react-is@18.3.1)(react@19.3.1)(sass@1.107.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       echarts: 6.1.0
       echarts-for-react: 3.1.0(echarts@6.1.0)(react@19.3.1)
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
 
-  '@slaclab/canopy-client@0.3.1-als.3': {}
+  '@slaclab/canopy-client@0.3.1-als.4': {}
 
-  '@slaclab/canopy-react@0.3.1-als.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@slaclab/canopy-react@0.3.1-als.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
-      '@slaclab/canopy-client': 0.3.1-als.3
+      '@slaclab/canopy-client': 0.3.1-als.4
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
 
-  '@slaclab/canopy-shell@0.3.1-als.3(@carbon/icons-react@11.92.0(react@19.3.1))(@carbon/react@1.121.0(react-dom@19.3.1(react@19.3.1))(react-is@18.3.1)(react@19.3.1)(sass@1.107.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@slaclab/canopy-shell@0.3.1-als.4(@carbon/icons-react@11.92.0(react@19.3.1))(@carbon/react@1.121.0(react-dom@19.3.1(react@19.3.1))(react-is@18.3.1)(react@19.3.1)(sass@1.107.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
       '@carbon/icons-react': 11.92.0(react@19.3.1)
       '@carbon/react': 1.121.0(react-dom@19.3.1(react@19.3.1))(react-is@18.3.1)(react@19.3.1)(sass@1.107.1)
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
 
-  '@slaclab/canopy-vite@0.3.1-als.3(vite@8.3.8(@types/node@26.6.6)(sass@1.107.1)(yaml@2.9.1))':
+  '@slaclab/canopy-vite@0.3.1-als.4(vite@8.3.8(@types/node@26.6.6)(sass@1.107.1)(yaml@2.9.1))':
     dependencies:
       vite: 8.3.8(@types/node@26.6.6)(sass@1.107.1)(yaml@2.9.1)
 
