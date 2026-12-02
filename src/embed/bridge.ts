@@ -3,7 +3,8 @@
 // accepts messages solely from `window.parent` on our own origin:
 //
 //   {type:'canopy:trace-visibility', visible: boolean}
-//   {type:'canopy:trace-theme', mode: 'light' | 'dark', theme?: string}
+//   {type:'canopy:trace-theme', mode: 'light' | 'dark', theme?: string,
+//    series?: {light: string[], dark: string[]}}
 //
 // Anything else is ignored. Once the listener is in place Trace posts
 // `{type:'canopy:trace-ready'}` to the parent so the host knows it can send
@@ -15,7 +16,8 @@
 // use it as the frozen "now" while the tab is hidden. A theme message is also
 // applied to the colour-mode store (state/colorMode.ts; embedded, it never touches the standalone choice): its
 // `mode`, and its `theme` as the host theme id when that is a valid id, else
-// no id.
+// no id. Its `series`, the theme's chart colours per mode, goes to the same
+// module's series store when both lists are colour literals of one length.
 //
 // `everVisible` is a separate latch, set the first time the host sends
 // `visible:true`. It is not part of the snapshot: the snapshot starts visible
@@ -29,7 +31,7 @@ import { HOST_THEME_ID } from '@slaclab/canopy-shell';
 
 import { isEmbedded } from './embedded';
 import type { ColorMode } from '@slaclab/canopy-shell/color-mode';
-import { setHostTheme } from '../state/colorMode';
+import { parseHostSeries, setHostSeries, setHostTheme } from '../state/colorMode';
 
 export interface BridgeSnapshot {
   visible: boolean;
@@ -92,11 +94,16 @@ function applyVisibility(visible: boolean): void {
   }
 }
 
-function applyTheme(mode: ColorMode, theme?: unknown): void {
+function applyTheme(mode: ColorMode, theme?: unknown, series?: unknown): void {
   // The store is updated before the snapshot check: a host theme change that
   // keeps the mode (desy-dark -> retro-dark) must still reach it.
   const id = typeof theme === 'string' && HOST_THEME_ID.test(theme) ? theme : null;
   setHostTheme(id, mode);
+  // The series colours have a store of their own, so they are heard even when
+  // neither id nor mode changed. A `series` that is not usable is ignored: the
+  // message's theme is applied and the colours stay as they were.
+  const colors = parseHostSeries(series);
+  if (colors !== null) setHostSeries(colors);
   if (mode === snapshot.mode) return;
   publish({ ...snapshot, mode });
 }
@@ -112,7 +119,7 @@ function onMessage(event: MessageEvent): void {
       if (msg.visible) latchEverVisible();
     }
   } else if (msg.type === 'canopy:trace-theme') {
-    if (msg.mode === 'light' || msg.mode === 'dark') applyTheme(msg.mode, msg.theme);
+    if (msg.mode === 'light' || msg.mode === 'dark') applyTheme(msg.mode, msg.theme, msg.series);
   }
 }
 

@@ -301,6 +301,150 @@ describe('embedded theme', () => {
   });
 });
 
+describe('host series colours', () => {
+  const LIGHT = ['#0f62fe', '#198038', '#8a3ffc'];
+  const DARK = ['#78a9ff', '#42be65', '#be95ff'];
+
+  async function installed(search = '?embedded=true') {
+    window.history.replaceState(null, '', `/${search}`);
+    vi.resetModules();
+    const shell = await import('@slaclab/canopy-shell/color-mode');
+    const host = await import('../state/colorMode');
+    host.setupColorMode();
+    const bridge = await import('./bridge');
+    vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {});
+    uninstall = bridge.installBridge();
+    const heard = vi.fn();
+    host.subscribeHostSeries(heard);
+    return { bridge, host, shell, heard };
+  }
+
+  it('has none until the host sends them', async () => {
+    const { host, heard } = await installed();
+    expect(host.getHostSeries()).toBeNull();
+    fromParent({ type: 'canopy:trace-theme', mode: 'dark', theme: 'retro-dark' });
+    expect(host.getHostSeries()).toBeNull();
+    expect(heard).not.toHaveBeenCalled();
+  });
+
+  it('stores valid colours of equal length and tells its subscribers', async () => {
+    const { host, heard } = await installed();
+    fromParent({ type: 'canopy:trace-theme', mode: 'dark', series: { light: LIGHT, dark: DARK } });
+    expect(host.getHostSeries()).toEqual({ light: LIGHT, dark: DARK });
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells them when the message changes neither the theme id nor the mode', async () => {
+    // The page opened with the host's theme in its URL; the host's first
+    // message repeats it, so the id listeners and the mode store stay silent.
+    const { bridge, host, shell, heard } = await installed('?embedded=true&theme=retro-dark');
+    fromParent({ type: 'canopy:trace-theme', mode: 'dark', theme: 'retro-dark' });
+    const idHeard = vi.fn();
+    const snapshotHeard = vi.fn();
+    host.subscribeHostThemeId(idHeard);
+    bridge.subscribe(snapshotHeard);
+    const mode = shell.getColorMode();
+
+    fromParent({
+      type: 'canopy:trace-theme',
+      mode: 'dark',
+      theme: 'retro-dark',
+      series: { light: LIGHT, dark: DARK },
+    });
+    expect(idHeard).not.toHaveBeenCalled();
+    expect(snapshotHeard).not.toHaveBeenCalled();
+    expect(shell.getColorMode()).toBe(mode);
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(host.getHostSeries()).toEqual({ light: LIGHT, dark: DARK });
+  });
+
+  it('keeps the stored object and stays silent when the same colours come again', async () => {
+    const { host, heard } = await installed();
+    const message = {
+      type: 'canopy:trace-theme',
+      mode: 'dark',
+      series: { light: LIGHT, dark: DARK },
+    };
+    fromParent(message);
+    const first = host.getHostSeries();
+    fromParent({ ...message, series: { light: [...LIGHT], dark: [...DARK] } });
+    expect(host.getHostSeries()).toBe(first);
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it('replaces them when the host sends other colours', async () => {
+    const { host, heard } = await installed();
+    fromParent({ type: 'canopy:trace-theme', mode: 'dark', series: { light: LIGHT, dark: DARK } });
+    fromParent({ type: 'canopy:trace-theme', mode: 'dark', series: { light: DARK, dark: LIGHT } });
+    expect(host.getHostSeries()).toEqual({ light: DARK, dark: LIGHT });
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not keep the message’s own arrays', async () => {
+    const { host } = await installed();
+    const light = [...LIGHT];
+    fromParent({ type: 'canopy:trace-theme', mode: 'dark', series: { light, dark: DARK } });
+    light[0] = '#000000';
+    expect(host.getHostSeries()?.light).toEqual(LIGHT);
+  });
+
+  it.each([
+    ['unequal lengths', { light: LIGHT, dark: DARK.slice(0, 2) }],
+    ['a colour name', { light: ['red', LIGHT[1], LIGHT[2]], dark: DARK }],
+    ['a url() paint', { light: LIGHT, dark: ['url(#x)', DARK[1], DARK[2]] }],
+    ['a second declaration', { light: ['#fff; background: red', LIGHT[1], LIGHT[2]], dark: DARK }],
+    ['a non-string colour', { light: [1, 2, 3], dark: DARK }],
+    ['empty lists', { light: [], dark: [] }],
+    ['a missing mode', { light: LIGHT }],
+    ['lists that are not arrays', { light: 'a,b,c', dark: 'd,e,f' }],
+    ['a non-object', 'retro'],
+    ['null', null],
+  ])('ignores a series with %s, and still applies the theme', async (_name, series) => {
+    const { bridge, host, shell, heard } = await installed('?embedded=true&theme=desy-dark');
+    fromParent({ type: 'canopy:trace-theme', mode: 'light', theme: 'retro-light', series });
+    expect(host.getHostSeries()).toBeNull();
+    expect(heard).not.toHaveBeenCalled();
+    expect(host.getHostThemeId()).toBe('retro-light');
+    expect(shell.getColorMode()).toBe('light');
+    expect(bridge.getSnapshot().mode).toBe('light');
+  });
+
+  it('keeps the colours it has when a later message’s series is unusable or absent', async () => {
+    const { host, heard } = await installed();
+    fromParent({ type: 'canopy:trace-theme', mode: 'dark', series: { light: LIGHT, dark: DARK } });
+    fromParent({
+      type: 'canopy:trace-theme',
+      mode: 'light',
+      series: { light: LIGHT, dark: DARK.slice(1) },
+    });
+    fromParent({ type: 'canopy:trace-theme', mode: 'dark' });
+    expect(host.getHostSeries()).toEqual({ light: LIGHT, dark: DARK });
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes none from a message it does not accept', async () => {
+    const { host } = await installed();
+    const series = { light: LIGHT, dark: DARK };
+    fromParent({ type: 'canopy:trace-theme', mode: 'blue', series });
+    fromParent({ type: 'canopy:trace-theme', mode: 'dark', series }, 'http://evil.example');
+    expect(host.getHostSeries()).toBeNull();
+  });
+
+  it('takes none when not embedded', async () => {
+    const { host } = await installed('');
+    fromParent({ type: 'canopy:trace-theme', mode: 'dark', series: { light: LIGHT, dark: DARK } });
+    expect(host.getHostSeries()).toBeNull();
+  });
+
+  it('stops telling a listener that unsubscribed', async () => {
+    const { host } = await installed();
+    const heard = vi.fn();
+    host.subscribeHostSeries(heard)();
+    fromParent({ type: 'canopy:trace-theme', mode: 'dark', series: { light: LIGHT, dark: DARK } });
+    expect(heard).not.toHaveBeenCalled();
+  });
+});
+
 describe('everVisible latch', () => {
   async function installed(): Promise<Bridge> {
     const { bridge } = await load('?embedded=true');
