@@ -286,6 +286,19 @@ export function TraceApp() {
     () => ({ annotationsHidden, setAnnotationsHidden }),
     [annotationsHidden, setAnnotationsHidden]
   );
+  // Each plot's curve in focus: session-only like hide-all, so the tile, the
+  // fullscreen and the detached copy of a plot agree, and a change of focus
+  // touches no Plot (nothing to save, no query to post). A plot without an
+  // entry, or whose entry is no longer drawn, focuses its first drawn curve
+  // (effectiveRulers.ts `focusedTrace`).
+  const [focusedTraceByPlot, setFocusedTraceMap] = useState<ReadonlyMap<string, string>>(
+    () => new Map()
+  );
+  const focusTrace = useCallback((plotId: string, traceId: string) => {
+    setFocusedTraceMap((prev) =>
+      prev.get(plotId) === traceId ? prev : new Map(prev).set(plotId, traceId)
+    );
+  }, []);
   // Each plot's drawing-tool prefs; gesture state stays overlay-local. A patch replaces only that plot's entry.
   const [annotationPrefs, setAnnotationPrefsMap] = useState<
     ReadonlyMap<string, AnnotationToolPrefs>
@@ -1022,6 +1035,8 @@ export function TraceApp() {
     onCommitAnnotations: commitAnnotations,
     onAnnotationsHidden: setAnnotationsHidden,
     onPlotView: setPlotView,
+    focusedTraceByPlot,
+    onFocusTrace: focusTrace,
   };
   return (
     <div className="trace-app">

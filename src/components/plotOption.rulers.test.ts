@@ -14,7 +14,7 @@ import {
 } from '../test/rulerRanges';
 import type { Plot } from '../types';
 import { AXIS_OFFSET } from './axisHitTest';
-import { TIDY_TICK_CHARS, buildPlotOption, formatTidyTick } from './plotOption';
+import { TIDY_TICK_CHARS, UNFOCUSED_OPACITY, buildPlotOption, formatTidyTick } from './plotOption';
 
 const theme = drawingThemeFor('dark');
 const END_MS = Date.parse('2026-06-05T12:00:00Z');
@@ -30,10 +30,15 @@ function optionOf(plot: Plot) {
   });
 }
 
+/** The y axis of `axisId` in `option`, built from `plot`. */
+function rulerOfOption(option: ReturnType<typeof optionOf>, plot: Plot, axisId: string) {
+  const index = plot.axes.filter((a) => a.visible).findIndex((a) => a.id === axisId);
+  return option.yAxis[index];
+}
+
 /** The y axis of `axisId` in the option of `plot`. */
 function rulerOf(plot: Plot, axisId: string) {
-  const index = plot.axes.filter((a) => a.visible).findIndex((a) => a.id === axisId);
-  return optionOf(plot).yAxis[index];
+  return rulerOfOption(optionOf(plot), plot, axisId);
 }
 
 /** The option with every function dropped, for comparing two builds. */
@@ -185,6 +190,162 @@ describe('tidy rulers', () => {
     expect((ruler as { nameTruncate?: { maxWidth: number } }).nameTruncate?.maxWidth).toBeLessThan(
       AXIS_OFFSET
     );
+  });
+});
+
+describe('rulers on the focused curve', () => {
+  const base: Plot = { ...rulerRangePlot(), rulers: 'focus' };
+  const seriesOf = (option: ReturnType<typeof optionOf>, id: string) =>
+    (option.series as { id: string; [key: string]: unknown }[]).find((s) => s.id === id)!;
+  const focusOn = (plot: Plot, focusedTraceId?: string) =>
+    buildPlotOption({
+      plot,
+      archiveResults: new Map(),
+      liveResults: new Map(),
+      formulaResults: new Map(),
+      theme,
+      endMs: END_MS,
+      focusedTraceId,
+    });
+
+  it('draws only the ruler of the curve in focus, on the left with no offset', () => {
+    for (const trace of base.traces) {
+      const option = focusOn(base, trace.id);
+      option.yAxis.forEach((ruler, i) => {
+        const inFocus = base.axes[i].id === trace.axisId;
+        expect(ruler.show).toBe(inFocus);
+        if (inFocus) {
+          expect(ruler.position).toBe('left');
+          expect(ruler.offset).toBe(0);
+        }
+      });
+      expect(option.yAxis).toHaveLength(base.axes.length);
+    }
+  });
+
+  it('keeps the grid where it is whichever curve is in focus', () => {
+    const grids = base.traces.map((t) => focusOn(base, t.id).grid);
+    for (const grid of grids) expect(grid).toEqual(grids[0]);
+    expect(grids[0]).toEqual({ top: 40, bottom: 60, left: 70, right: 20 });
+  });
+
+  it('focuses the first drawn curve when none is named (the Code tab)', () => {
+    const option = focusOn(base);
+    expect(option.yAxis.map((r) => r.show)).toEqual(base.axes.map((a) => a.id === SHARED_AXIS_ID));
+  });
+
+  it('draws an axis that hides its ruler once its curve is in focus', () => {
+    const trace = base.traces[3];
+    const hidden = {
+      ...base,
+      axes: base.axes.map((a) => (a.id === trace.axisId ? { ...a, showRuler: false } : a)),
+    };
+    expect(rulerOfOption(focusOn(hidden, trace.id), hidden, trace.axisId).show).toBe(true);
+  });
+
+  it('follows the gridlines of the ruler in focus', () => {
+    const trace = base.traces[3];
+    const option = focusOn(base, trace.id);
+    expect(option.yAxis.map((r) => r.splitLine.show)).toEqual(
+      base.axes.map((a) => a.id === trace.axisId)
+    );
+  });
+
+  it('dims the lines of the other axes and leaves the focused axis at full strength', () => {
+    const [first, second, third] = base.traces;
+    const option = focusOn(base, first.id);
+    // The third curve shares the axis in focus.
+    expect(third.axisId).toBe(first.axisId);
+    for (const full of [first, third]) {
+      expect(seriesOf(option, full.id).lineStyle).toMatchObject({ opacity: 1 });
+      expect(seriesOf(option, full.id).itemStyle).toEqual({ color: full.color });
+    }
+    expect(seriesOf(option, second.id).lineStyle).toMatchObject({ opacity: UNFOCUSED_OPACITY });
+    expect(seriesOf(option, second.id).itemStyle).toEqual({
+      color: second.color,
+      opacity: UNFOCUSED_OPACITY,
+    });
+  });
+
+  it('dims bands and extension lines too, but not INVALID markers or alarm tints', () => {
+    const T = END_MS - 60_000;
+    const [first, second] = base.traces;
+    const plot: Plot = {
+      ...base,
+      traces: base.traces.map((t) =>
+        t.id === second.id ? { ...t, useLive: true, useArchive: true, alarmColoring: true } : t
+      ),
+    };
+    const live = {
+      connected: true,
+      latest: undefined,
+      points: [
+        { time: T, value: 1, severity: 'MINOR' },
+        { time: T + 1000, value: 1.05, severity: 'MINOR' },
+        { time: T + 2000, value: 1.2, severity: 'INVALID' },
+        { time: T + 3000, value: 1.1, severity: 'NO_ALARM' },
+        { time: T + 4000, value: 1.3, severity: 'NO_ALARM' },
+      ],
+    };
+    const archive = {
+      status: 'ready',
+      mode: 'binned',
+      mean: [
+        { time: T - 20_000, value: 1 },
+        { time: T - 10_000, value: 1.1 },
+      ],
+      band: [
+        { time: T - 20_000, min: 0.9, max: 1.1 },
+        { time: T - 10_000, min: 1, max: 1.2 },
+      ],
+    };
+    const build = (focusedTraceId: string) =>
+      buildPlotOption({
+        plot,
+        archiveResults: new Map([[second.id, archive]]) as never,
+        liveResults: new Map([[second.id, live]]) as never,
+        formulaResults: new Map(),
+        theme,
+        endMs: END_MS,
+        focusedTraceId,
+      });
+    const focused = build(second.id);
+    const dimmed = build(first.id);
+    const parts = ['band-max', 'extension', 'invalid', 'alarm-MINOR'].map(
+      (p) => `${second.id}-${p}`
+    );
+    // Every part is drawn, so the comparison below covers all four.
+    for (const id of parts) expect(seriesOf(focused, id), id).toBeDefined();
+
+    expect(seriesOf(focused, `${second.id}-band-max`).areaStyle).toMatchObject({ opacity: 0.18 });
+    expect(seriesOf(dimmed, `${second.id}-band-max`).areaStyle).toMatchObject({
+      opacity: 0.18 * UNFOCUSED_OPACITY,
+    });
+    expect(seriesOf(focused, `${second.id}-extension`).lineStyle).toMatchObject({ opacity: 0.7 });
+    expect(seriesOf(dimmed, `${second.id}-extension`).lineStyle).toMatchObject({
+      opacity: 0.7 * UNFOCUSED_OPACITY,
+    });
+    for (const id of [`${second.id}-invalid`, `${second.id}-alarm-MINOR`]) {
+      expect(plain(seriesOf(dimmed, id)), id).toEqual(plain(seriesOf(focused, id)));
+    }
+  });
+
+  it('leaves a ruler two curves share neutral, also with colour rulers on', () => {
+    const coloured = { ...base, colorRulers: true };
+    const neutral = chartAxisStyle(theme);
+    const shared = rulerOfOption(focusOn(coloured, base.traces[0].id), coloured, SHARED_AXIS_ID);
+    expect(shared.show).toBe(true);
+    expect(shared.axisLine.lineStyle.color).toBe(neutral.axisLine.lineStyle.color);
+    expect(shared.axisLabel.color).toBe(neutral.axisLabel.color);
+  });
+
+  it('means nothing without the setting: the curve in focus changes no option', () => {
+    const plot = rulerRangePlot();
+    const a = focusOn(plot, plot.traces[0].id);
+    const b = focusOn(plot, plot.traces[5].id);
+    expect(a.yAxis).toStrictEqual(b.yAxis);
+    expect(plain(a)).toStrictEqual(plain(b));
+    expect(plain(a)).toStrictEqual(plain(optionOf(plot)));
   });
 });
 

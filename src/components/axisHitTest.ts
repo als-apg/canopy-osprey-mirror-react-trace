@@ -18,6 +18,35 @@ export interface AxisHitZone {
   sideIndex: number;
 }
 
+/**
+ * The hit zones of a plot's rulers: one per visible axis the layout gives a
+ * ruler (`plotLayout()`), on the side and slot it is drawn at. An axis without
+ * a ruler has no band to press.
+ */
+export function axisHitZonesOf(
+  visibleAxes: readonly { id: string; logScale: boolean; autoScale: boolean }[],
+  layout: {
+    axisIndexMap: ReadonlyMap<string, number>;
+    sideIndexMap: ReadonlyMap<string, number>;
+    sideMap: ReadonlyMap<string, 'left' | 'right'>;
+  }
+): AxisHitZone[] {
+  const zones: AxisHitZone[] = [];
+  for (const axis of visibleAxes) {
+    const side = layout.sideMap.get(axis.id);
+    if (side === undefined) continue;
+    zones.push({
+      axisId: axis.id,
+      yAxisIndex: layout.axisIndexMap.get(axis.id) ?? 0,
+      logScale: axis.logScale,
+      autoScale: axis.autoScale,
+      side,
+      sideIndex: layout.sideIndexMap.get(axis.id) ?? 0,
+    });
+  }
+  return zones;
+}
+
 // Grid insets (px) of the plot area within the chart canvas.
 export interface GridBand {
   top: number;

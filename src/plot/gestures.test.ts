@@ -25,6 +25,7 @@ interface Fake {
   surface: PlotGestureSurface;
   writes: { id: string; extent: Extent; freeze: boolean; wheel: boolean }[];
   resets: string[];
+  clicks: [number, number][];
   x: GestureAxis;
   y: GestureAxis;
   setMode(m: DragMode): void;
@@ -40,7 +41,9 @@ function fake(opts: { yAuto?: boolean } = {}): Fake {
   let claimed = false;
   const writes: Fake['writes'] = [];
   const resets: string[] = [];
+  const clicks: [number, number][] = [];
   const surface: PlotGestureSurface = {
+    click: (_grid, px, py) => void clicks.push([px, py]),
     chart: () => ({ getWidth: () => 600, getHeight: () => 300, setCursor: () => {} }),
     grids: () => [grid],
     axisAt: (px, py) => bandAt(px, py, grid, [{ axis: y, side: 'left', slot: 0 }], 60),
@@ -63,6 +66,7 @@ function fake(opts: { yAuto?: boolean } = {}): Fake {
     surface,
     writes,
     resets,
+    clicks,
     x,
     y,
     setMode: (m) => (mode = m),
@@ -174,6 +178,72 @@ describe('zoom box', () => {
     mount(f);
     drag([200, 100], [300, 200]);
     expect(f.writes).toEqual([]);
+  });
+});
+
+describe('click', () => {
+  it('a box thin both ways tells the surface where it was released', () => {
+    const f = fake();
+    mount(f);
+    drag([200, 100], [202, 102]);
+    expect(f.clicks).toEqual([[202, 102]]);
+    expect(f.writes).toEqual([]);
+  });
+
+  it('a box dragged out and back to its start is still a click', () => {
+    const f = fake();
+    mount(f);
+    fireMouse(wrap, 'mousedown', { x: 200, y: 100 });
+    fireMouse(window, 'mousemove', { x: 260, y: 160 });
+    fireMouse(window, 'mousemove', { x: 203, y: 101 });
+    fireMouse(window, 'mouseup', { x: 203, y: 101 });
+    expect(f.clicks).toEqual([[203, 101]]);
+    expect(f.writes).toEqual([]);
+  });
+
+  it('a zoom box is no click', () => {
+    const f = fake();
+    mount(f);
+    drag([200, 100], [300, 200]);
+    drag([200, 100], [300, 100 + THIN_BOX_PX - 1]);
+    expect(f.clicks).toEqual([]);
+    expect(f.writes.map((w) => w.id)).toEqual(['x', 'y', 'x']);
+  });
+
+  it('in pan mode a press released without a drag is a click, a pan is not', () => {
+    const f = fake();
+    f.setMode('pan');
+    mount(f);
+    drag([200, 100], [201, 101]);
+    expect(f.clicks).toEqual([[200, 100]]);
+    expect(f.writes).toEqual([]);
+    drag([200, 100], [240, 140]);
+    frames.forEach((cb) => cb(0));
+    expect(f.clicks).toHaveLength(1);
+    expect(f.writes.map((w) => w.id)).toEqual(['x']);
+  });
+
+  it('a press the drawing layer claims is no click', () => {
+    const f = fake();
+    f.claim(true);
+    mount(f);
+    drag([200, 100], [202, 102]);
+    expect(f.clicks).toEqual([]);
+  });
+
+  it('a press on an axis band is no click', () => {
+    const f = fake();
+    mount(f);
+    drag([70, 100], [71, 101]);
+    expect(f.clicks).toEqual([]);
+  });
+
+  it('a press that ends without a release (the window loses focus) is no click', () => {
+    const f = fake();
+    mount(f);
+    fireMouse(wrap, 'mousedown', { x: 200, y: 100 });
+    window.dispatchEvent(new Event('blur'));
+    expect(f.clicks).toEqual([]);
   });
 });
 

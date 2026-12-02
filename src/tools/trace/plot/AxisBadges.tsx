@@ -34,6 +34,11 @@ export const AXIS_BADGE_GAP = 4;
  */
 export interface AxisBadgeLayout {
   sideIndexMap: ReadonlyMap<string, number>;
+  /**
+   * The side each ruler is drawn on, which the Rulers setting can move off the
+   * axis's own; an axis absent from it sits on its `orientation`.
+   */
+  sideMap?: ReadonlyMap<string, 'left' | 'right'>;
   gridRight: number;
   axisOffset: number;
 }
@@ -71,8 +76,9 @@ export function AxisBadges({
         const grid = projection.gridOf(axis.id)?.gridRect ?? projection.gridRect;
         const top = grid.top - AXIS_BADGE_GAP - AXIS_BADGE_SIZE;
         const slot = layout.sideIndexMap.get(axis.id) ?? 0;
+        const side = layout.sideMap?.get(axis.id) ?? axis.orientation;
         const lineX =
-          axis.orientation === 'right'
+          side === 'right'
             ? grid.left + grid.width + slot * layout.axisOffset
             : grid.left - slot * layout.axisOffset;
         const label = `Auto-scale ${axis.name || 'axis'}`;
