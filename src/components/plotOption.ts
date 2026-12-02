@@ -61,7 +61,7 @@ function formatCrosshairTime(ms: number): string {
 // Formula and archive-only curves have no live value; a disconnected PV (or
 // a socket that dropped) keeps its last value in `latest`, which would be
 // stale, so it shows none.
-function legendValueText(trace: PVTrace, live: LiveSeriesResult | undefined): string | null {
+export function legendValueText(trace: PVTrace, live: LiveSeriesResult | undefined): string | null {
   if (trace.kind === 'formula' || !trace.useLive) return null;
   const v = live?.latest;
   if (!live?.connected || !v?.connected) return null;
@@ -934,7 +934,9 @@ export function buildPlotOption({
     },
     legend: {
       ...baseLegend,
-      show: plot.showLegend,
+      // The side legend is a table outside the chart (plot/SideLegend); the
+      // entries stay in the option, hidden, so a capture can show them.
+      show: plot.legendPlacement === 'side' ? false : plot.showLegend,
       bottom: 8,
       textStyle: { ...baseLegend.textStyle, fontFamily, fontSize: 11 },
       data: visibleTraces.map((t) => labels.get(t.id)),

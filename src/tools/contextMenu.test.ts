@@ -98,6 +98,23 @@ describe('LegendMenu', () => {
     expect(click()).toBe(0);
   });
 
+  it('hands the swallowed click to a tool that wants it, with the entry’s name', () => {
+    const onClick = vi.fn();
+    const m = new LegendMenu(() => false, onClick);
+    m.blockClick(new MouseEvent('click'));
+    expect(onClick).not.toHaveBeenCalled();
+    m.events.mouseover(legend('TEST:A'));
+    const e = new MouseEvent('click');
+    const stop = vi.spyOn(e, 'stopPropagation');
+    m.blockClick(e);
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(onClick).toHaveBeenCalledWith('TEST:A');
+    expect(stop).toHaveBeenCalledTimes(1);
+    m.events.mouseout(legend('TEST:A'));
+    m.blockClick(new MouseEvent('click'));
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
   it('series do not highlight from the legend', () => {
     expect(quietLegendHover([{ id: 'a' }])).toEqual([{ id: 'a', legendHoverLink: false }]);
   });

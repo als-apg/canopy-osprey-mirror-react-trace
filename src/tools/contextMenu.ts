@@ -164,14 +164,21 @@ export function clockText(ms: number): string {
  * object then keeps a left-click from toggling anything: `blockClick`, a
  * capture-phase click listener on an ancestor of the chart, swallows the
  * click while the pointer is over an entry. `events` go to the chart
- * (`chart.on(name, handler)` or an `onEvents` map).
+ * (`chart.on(name, handler)` or an `onEvents` map). A tool that gives the
+ * swallowed click a meaning of its own passes `onClick`, called with the
+ * entry's name.
  */
 export class LegendMenu {
   private over: string | null = null;
   private readonly onLegend: (name: string, event: MouseEvent) => boolean;
+  private readonly onClick?: (name: string) => void;
 
-  constructor(onLegend: (name: string, event: MouseEvent) => boolean) {
+  constructor(
+    onLegend: (name: string, event: MouseEvent) => boolean,
+    onClick?: (name: string) => void
+  ) {
     this.onLegend = onLegend;
+    this.onClick = onClick;
   }
 
   readonly events = {
@@ -191,7 +198,9 @@ export class LegendMenu {
   };
 
   readonly blockClick = (e: MouseEvent): void => {
-    if (this.over !== null) e.stopPropagation();
+    if (this.over === null) return;
+    e.stopPropagation();
+    this.onClick?.(this.over);
   };
 }
 
