@@ -138,6 +138,27 @@ test('sits below the plot in a 590 px panel', async ({ page }) => {
   expect(w.height).toBeGreaterThan(200);
 });
 
+test('a row is tall enough for the descenders and underscores of its name', async ({ page }) => {
+  await openWithPanel(page, 1200);
+  // The name clips what overflows it (it is cut with an ellipsis), so its box
+  // has to hold the font's whole line: ascent and descent, where `_` is drawn.
+  const name = table(page).locator('button').first();
+  const measured = await name.evaluate((el) => {
+    const style = getComputedStyle(el);
+    const ctx = document.createElement('canvas').getContext('2d')!;
+    ctx.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const m = ctx.measureText('SR01S___SEK____AC01 gjpqy');
+    return {
+      box: el.getBoundingClientRect().height,
+      font: m.fontBoundingBoxAscent + m.fontBoundingBoxDescent,
+      ink: m.actualBoundingBoxAscent + m.actualBoundingBoxDescent,
+      lineHeight: style.lineHeight,
+    };
+  });
+  expect(measured.ink).toBeGreaterThan(0);
+  expect(measured.box, JSON.stringify(measured)).toBeGreaterThanOrEqual(Math.ceil(measured.font));
+});
+
 for (const width of [1200, 590]) {
   test(`a live value update does not resize the chart (${width} px panel)`, async ({ page }) => {
     const hare = await openWithPanel(page, width);

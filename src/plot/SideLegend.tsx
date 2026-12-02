@@ -50,6 +50,11 @@ const ELLIPSIS: CSSProperties = {
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
 };
+const FONT_SIZE = 12;
+// The line box of every row text, stated here and not inherited: the cells
+// clip what overflows them, and a line as tall as the font size alone (a page
+// with `line-height: 1`) cuts off descenders and the underscores of a PV name.
+const LINE_HEIGHT = 16;
 const CELL: CSSProperties = { padding: '3px 6px', verticalAlign: 'top', ...ELLIPSIS };
 // Stacked, the table takes at most this share of the plot's height.
 const STACKED_MAX_HEIGHT = '40%';
@@ -79,7 +84,8 @@ export function SideLegend({
         overflowY: 'auto',
         background: theme.background,
         color: theme.text,
-        fontSize: 12,
+        fontSize: FONT_SIZE,
+        lineHeight: `${LINE_HEIGHT}px`,
         // Beside the plot its parent is a two-column grid: the table takes the
         // second column over every row, next to the chart and what is under it.
         ...(stacked

@@ -50,6 +50,18 @@ describe('SideLegend', () => {
     expect(cell('t1', 'swatch')?.style.background).toBe('rgb(51, 177, 255)');
   });
 
+  it('states its own line height, taller than the font, and no name overrides it', () => {
+    const { root, button } = mount();
+    // A name clips its overflow; a line of the font size alone would cut the
+    // underscores of a PV name.
+    expect(root.style.lineHeight).toMatch(/px$/);
+    expect(parseFloat(root.style.lineHeight)).toBeGreaterThanOrEqual(
+      parseFloat(root.style.fontSize) * 1.3
+    );
+    // `font: inherit` on the button covers its line height.
+    expect(button('t1').style.lineHeight).toBe('inherit');
+  });
+
   it('leaves the value empty and prints no description where a curve has none', () => {
     const { cell, button } = mount();
     expect(button('t2').textContent).toBe('BR:Charge');
