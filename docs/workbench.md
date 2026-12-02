@@ -184,7 +184,9 @@ On a point: **Copy reading**, **Copy PV name** of the nearest curve, **Add
 note here** (and the other drawings), **Reset zoom**, **Copy plot as image** and **Copy link to this view**. Waveform adds **Copy
 this shot**, **Use this shot as reference** and **Freeze this shot**, which
 keeps the shot on the plot, dotted, without pausing; choose **Release frozen
-shot** to drop it. Correlation adds **Copy fit**.
+shot** to drop it. Correlation adds **Copy fit**. Trace adds **Rulers ›**
+(**All axes**, **Focused curve**) and **Legend ›** (**Bottom**, **Side**,
+**Off**) after **Reset zoom**, the plot's current choice ticked.
 
 Each copy is confirmed at the bottom of the tool for two seconds.
 

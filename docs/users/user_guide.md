@@ -127,6 +127,8 @@ The legend below the plot lists the visible traces. Clicking an entry takes that
 - **Side** — a table beside the plot, one row per visible trace: its colour, its name, its live value (with **Live value in legend** on), the range of its axis (**auto** while the axis fits itself to the data) and the trace's **Description**, when it has one. A row takes two lines: the name on the first, the description, the value and the range on the second. A name too long for its line is cut, and shown whole when you hover over it; the value with its unit and the range are always shown whole, at four significant digits at most. Click a name to put that trace in focus, or right-click a row for the trace's menu. On a narrow plot the table moves below the plot and takes its full width; there, when the plot is at least 480 px wide, a row is a single line, with the values and the ranges in aligned columns. A saved image of the plot shows the row of names instead of the table.
 - **Off** — no legend.
 
+You don't need the properties panel to switch it: the legend button above the plot, beside **Now**, lists the three places with the current one ticked, and so does **Legend ›** in the menu you get by right-clicking inside the plot. Both set the same **Legend** as **Display**, so the panel, a saved view and a link to the view all show your pick.
+
 ---
 
 ## Work with Axes
@@ -155,6 +157,8 @@ A plot with many axes can spend much of its width on rulers. Three settings in *
 - **Rulers** — **All axes** draws a ruler for every visible axis. **Focused curve** draws one ruler only: that of the trace in focus. The trace in focus is the first visible one until you pick another: click a trace on the plot, or its name in the legend. The traces on other axes stay on the plot, dimmed, each on its own scale. With **All axes** a click on a trace on the plot does nothing.
 - **Colour rulers** — draws each ruler in the colour of its trace when every visible trace on that axis has the same colour.
 - **Tidy rulers** — short tick labels (very large and very small values in exponent form), labels that would overlap are left out, and the axis title sits at the top of the ruler instead of along it.
+
+To switch **Rulers** while you work, use the ruler button above the plot, beside **Now**, or **Rulers ›** in the menu you get by right-clicking inside the plot. Each lists **All axes** and **Focused curve** with the current one ticked, and sets the same **Rulers** as **Display**. The two buttons are in the bar above every plot: the tab bar, each plot of the grid, a full-screen plot and a plot in its own window.
 
 <div style="text-align:center; margin:1.5rem 0;">
   <a class="glightbox" href="../images/axes.png"><img src="../images/axes.png" alt="Axis settings" style="width:80%; border-radius:0.5rem;"></a>
