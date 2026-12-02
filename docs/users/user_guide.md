@@ -123,7 +123,7 @@ The legend below the plot lists the visible traces. Clicking an entry takes that
 
 **Legend**, in **Display**, sets where the legend sits:
 
-- **Bottom** — the row of names below the plot.
+- **Bottom** — the row of names below the plot. Names that don't fit on one row wrap onto more, and the plot gives up the height of each further row, so the legend never covers the time axis or the curves. Rows that would take more than about a third of the plot's height become a single row with arrows to page through the names.
 - **Side** — a table beside the plot, one row per visible trace: its colour, its name, its live value (with **Live value in legend** on), the range of its axis (**auto** while the axis fits itself to the data) and the trace's **Description**, when it has one. A row takes two lines: the name on the first, the description, the value and the range on the second. A name too long for its line is cut, and shown whole when you hover over it; the value with its unit and the range are always shown whole, at four significant digits at most. Click a name to put that trace in focus, or right-click a row for the trace's menu. On a narrow plot the table moves below the plot and takes its full width; there, when the plot is at least 480 px wide, a row is a single line, with the values and the ranges in aligned columns. A saved image of the plot shows the row of names instead of the table.
 - **Off** — no legend.
 
