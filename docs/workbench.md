@@ -131,9 +131,20 @@ only when it comes from `window.parent` at that same origin.
 | `canopy:tool-invoke`      | host → tool | `hostbar=1`: the operator picks a reported entry                            | `id`                                                                                                       |
 | `canopy:trace-ready`      | tool → host | `embedded=true`: once, when the tool listens                                | none                                                                                                       |
 | `canopy:trace-visibility` | host → tool | `embedded=true`: the host shows or hides the tool; hidden, it stops polling | `visible` (boolean)                                                                                        |
-| `canopy:trace-theme`      | host → tool | `embedded=true`: after `canopy:trace-ready` and when the host theme changes | `mode` (`light` or `dark`); `theme` (optional host theme id, ignored when invalid)                         |
+| `canopy:trace-theme`      | host → tool | `embedded=true`: after `canopy:trace-ready` and when the host theme changes | `mode` (`light` or `dark`); `theme` (optional host theme id, ignored when invalid); `series` (optional)    |
 | `canopy:trace-query`      | tool → host | `embedded=true`: 500 ms after the last change to Trace's first plot         | `query` (Trace's link query, no leading `?`)                                                               |
 | `canopy:trace-open`       | tool → host | `embedded=true`: the operator opens another tool                            | `tool` (registry id); `query` (that tool's query, no leading `?`)                                          |
+
+`series` of `canopy:trace-theme` carries the host theme's chart colours:
+`{light: [...], dark: [...]}`, two lists of colour literals (hex, `rgb()` or
+`rgba()`) of the same, non-zero length, one colour per curve slot. Trace
+draws the curves of every plot that states no palette in the list for the
+current mode, and recolours them when the mode or the lists change; a colour
+the operator picked and a plot with a stated palette stay. A `series` that
+does not fit this form is ignored. The lists arrive only with the message, so
+the first paint uses Trace's default colours until the host replies to
+`canopy:trace-ready`. The recolouring changes nothing in Trace's link query,
+so no `canopy:trace-query` follows it.
 
 Each entry of `actions` has `id`, `label`, `kind` (`button` or `toggle`),
 `placement` (`bar` or `menu`), and when they apply `pressed`, `disabled` (the
