@@ -122,15 +122,53 @@ describe('SideLegend', () => {
     expect(onFocus).not.toHaveBeenCalled();
   });
 
-  it('is a fixed-width table beside the plot whose cells never wrap', () => {
-    const { root, container, cell } = mount();
+  it('is a fixed-width table beside the plot', () => {
+    const { root, container } = mount();
     expect(root.dataset.sideLegend).toBe('beside');
     expect(root.style.width).toBe(`${SIDE_LEGEND_WIDTH}px`);
     expect(root.style.flex).toBe('0 0 auto');
+    expect(root.style.overflowX).toBe('hidden');
     expect((container.querySelector('table') as HTMLElement).style.tableLayout).toBe('fixed');
-    // A value of any length is cut, never wrapped: the table keeps its size.
-    expect(cell('t1', 'value')?.style.whiteSpace).toBe('nowrap');
-    expect(cell('t1', 'value')?.style.overflow).toBe('hidden');
+  });
+
+  it('gives the name a line of its own, cut with its full text in the title', () => {
+    const name = 'BTS To SR Injection Efficiency';
+    const { button, cell } = mount({ rows: [{ ...ROWS[0], name }] });
+    expect(button('t1').title).toBe(name);
+    expect(button('t1').style.display).toBe('block');
+    expect(button('t1').style.overflow).toBe('hidden');
+    expect(button('t1').style.textOverflow).toBe('ellipsis');
+    // The value, the range and the description are on the line under it.
+    const details = button('t1').nextElementSibling as HTMLElement;
+    expect(details.dataset.legendDetails).toBe('');
+    for (const part of ['description', 'value', 'range']) {
+      expect(cell('t1', part)?.parentElement).toBe(details);
+    }
+    expect(details.contains(button('t1'))).toBe(false);
+  });
+
+  it('never cuts the value with its unit, or the range', () => {
+    const { cell, row } = mount();
+    for (const part of ['value', 'range']) {
+      const style = cell('t1', part)!.style;
+      expect(style.whiteSpace).toBe('nowrap');
+      expect(style.overflow).toBe('');
+      expect(style.textOverflow).toBe('');
+      // It keeps its own width whatever else is on the line.
+      expect(style.flex).toBe('0 0 auto');
+    }
+    // Should the two ever outgrow the line, the line wraps.
+    const details = row('t1').querySelector('[data-legend-details]') as HTMLElement;
+    expect(details.style.flexWrap).toBe('wrap');
+  });
+
+  it('cuts a description to the room the value and the range leave', () => {
+    const { cell } = mount();
+    const description = cell('t1', 'description')!;
+    expect(description.title).toBe('Beam current');
+    expect(description.style.minWidth).toBe('0px');
+    expect(description.style.overflow).toBe('hidden');
+    expect(description.style.textOverflow).toBe('ellipsis');
   });
 
   it('takes the panel’s width when stacked below the plot', () => {

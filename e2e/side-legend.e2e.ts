@@ -6,8 +6,11 @@
 //   * in a 1200 px panel the table sits beside the plot, 300 px wide, and the
 //     chart takes the rest;
 //   * in a 590 px panel it sits below the plot at the panel's width;
-//   * a live value that grows from a short text to a long one changes the
-//     table's value cell and neither the chart's box nor the table's.
+//   * a row's line holds the descenders and underscores of its name;
+//   * a live value of many digits changes the table's value text and neither
+//     the chart's box nor the table's;
+//   * of a row's texts only the name is cut: the value with its unit and the
+//     range are drawn whole, on a second line with the description.
 //
 // The panel is the plot's whole box: chart, table and status line. Its width
 // is the viewport's less the workbench chrome, so each case sizes the viewport
@@ -24,16 +27,17 @@ const TABLE_WIDTH = 300;
 test.describe.configure({ timeout: 90_000 });
 
 const PLOT = { v: 1, legend: 'side', showLegendValue: true };
-const PAGE = `/?embedded=true&pv=${encodeURIComponent(MOLE_PV)}&range=-10m&plot=${encodeURIComponent(
-  JSON.stringify(PLOT)
-)}`;
+const pageOf = (plot: object): string =>
+  `/?embedded=true&pv=${encodeURIComponent(MOLE_PV)}&range=-10m&plot=${encodeURIComponent(
+    JSON.stringify(plot)
+  )}`;
 
 /** A Hare that serves every PV as a scalar and sends a new value on request. */
 interface ScalarHare {
   send(pv: string, value: number): void;
 }
 
-async function mockScalarHare(page: Page): Promise<ScalarHare> {
+async function mockScalarHare(page: Page, units = 'mA'): Promise<ScalarHare> {
   let socket: WebSocketRoute | null = null;
   const dto = (pv: string, value: number) => ({
     pv,
@@ -60,7 +64,7 @@ async function mockScalarHare(page: Page): Promise<ScalarHare> {
         meta[pv] = {
           pv,
           valueKind: 'scalar',
-          units: 'mA',
+          units,
           precision: 1,
           description: null,
           enumChoices: null,
@@ -99,13 +103,34 @@ async function box(target: Locator) {
   return b;
 }
 
+/**
+ * Whether all of `target`'s text is drawn: none of it overflows its own box,
+ * and the box lies inside the table's (which clips what leaves it sideways).
+ */
+async function shownWhole(target: Locator): Promise<boolean> {
+  return target.evaluate((el) => {
+    const own = el.getBoundingClientRect();
+    const outer = el.closest('[data-side-legend]')!.getBoundingClientRect();
+    return (
+      el.scrollWidth <= el.clientWidth &&
+      own.width > 0 &&
+      own.left >= outer.left &&
+      own.right <= outer.right
+    );
+  });
+}
+
 /** Opens the page with its panel `width` px wide. */
-async function openWithPanel(page: Page, width: number): Promise<ScalarHare> {
+async function openWithPanel(
+  page: Page,
+  width: number,
+  options: { plot?: object; units?: string } = {}
+): Promise<ScalarHare> {
   await page.setViewportSize({ width: 1600, height: HEIGHT });
   await page.route(/\/(mole|hare|formula-engine)\//, (route) => route.fulfill({ status: 503 }));
-  const hare = await mockScalarHare(page);
+  const hare = await mockScalarHare(page, options.units);
   await mockMole(page);
-  await page.goto(PAGE);
+  await page.goto(pageOf(options.plot ?? PLOT));
   await waitForWorkbench(page);
   await expect(table(page)).toBeVisible();
   const chrome = 1600 - (await box(panel(page))).width;
@@ -163,16 +188,60 @@ for (const width of [1200, 590]) {
   test(`a live value update does not resize the chart (${width} px panel)`, async ({ page }) => {
     const hare = await openWithPanel(page, width);
     const value = table(page).locator('[data-legend-value]');
-    await expect(value).toHaveText('1.0 mA');
+    await expect(value).toHaveText('1 mA');
     const before = { chart: await box(chart(page)), table: await box(table(page)) };
 
+    // A value of many digits is printed short, and whole.
     hare.send(MOLE_PV, 123456789.5);
-    await expect(value).toHaveText(/123456789\.5/);
-    // The text is far longer than the cell: it is cut, not wrapped.
-    const cut = await value.evaluate((el) => el.scrollWidth > el.clientWidth);
-    expect(cut).toBe(true);
+    await expect(value).toHaveText('1.23e8 mA');
+    expect(await shownWhole(value)).toBe(true);
 
     expect(await box(chart(page))).toEqual(before.chart);
     expect(await box(table(page))).toEqual(before.table);
   });
 }
+
+test('only the name is cut: value, unit and range are shown whole', async ({ page }) => {
+  const name =
+    'BTS To SR Injection Efficiency Over The Last Fill, Booster Ring Extraction Included';
+  const hare = await openWithPanel(page, 1200, {
+    units: '%/hour',
+    plot: {
+      ...PLOT,
+      axes: [{ autoScale: false, min: 5020.1234, max: 5100.5678 }],
+      traces: [{ displayName: name, description: 'Averaged over ten injections' }],
+    },
+  });
+  const row = table(page).locator('[data-legend-row]');
+  const [button, value, range, description] = [
+    row.locator('button'),
+    row.locator('[data-legend-value]'),
+    row.locator('[data-legend-range]'),
+    row.locator('[data-legend-description]'),
+  ];
+  hare.send(MOLE_PV, 0.658234567);
+  // Four significant digits, as a tidy tick, not the PV's seven.
+  await expect(value).toHaveText('0.6582 %/hour');
+  await expect(range).toHaveText('5020 … 5101');
+  expect(await shownWhole(value)).toBe(true);
+  expect(await shownWhole(range)).toBe(true);
+
+  // The name is cut, and says so in full in its title.
+  await expect(button).toHaveText(name);
+  await expect(button).toHaveAttribute('title', name);
+  expect(await button.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+
+  // Two lines: the name, then the description, the value and the range.
+  const [b, v, r, d] = [
+    await box(button),
+    await box(value),
+    await box(range),
+    await box(description),
+  ];
+  expect(v.y).toBeGreaterThanOrEqual(b.y + b.height - 1);
+  expect(Math.abs(r.y - v.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(d.y - v.y)).toBeLessThanOrEqual(1);
+  expect(d.x + d.width).toBeLessThanOrEqual(v.x + 1);
+  expect(v.x + v.width).toBeLessThanOrEqual(r.x + 1);
+  expect(Math.round((await box(table(page))).width)).toBe(TABLE_WIDTH);
+});

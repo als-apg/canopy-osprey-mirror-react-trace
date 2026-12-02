@@ -2,8 +2,13 @@
 // swatch, name, description, latest value and Y range. A row puts its curve in
 // focus, by a click or by Enter/Space on its name.
 //
-// The table has a fixed width and a fixed layout, and its cells never wrap, so
-// a value that changes length never resizes the chart next to it.
+// A row is two lines. The name has the first to itself and is the one text
+// that may be cut (its `title` carries it whole). The second holds the value
+// with its unit and the range, which are never cut, and the description in
+// whatever room they leave.
+//
+// The table has a fixed width, so a value that changes length never resizes
+// the chart next to it.
 //
 // No colour literals here: the colours come from the chart theme the plot
 // already renders with, and each swatch from its curve.
@@ -51,11 +56,15 @@ const ELLIPSIS: CSSProperties = {
   whiteSpace: 'nowrap',
 };
 const FONT_SIZE = 12;
-// The line box of every row text, stated here and not inherited: the cells
-// clip what overflows them, and a line as tall as the font size alone (a page
+// The line box of every row text, stated here and not inherited: the name
+// clips what overflows it, and a line as tall as the font size alone (a page
 // with `line-height: 1`) cuts off descenders and the underscores of a PV name.
 const LINE_HEIGHT = 16;
-const CELL: CSSProperties = { padding: '3px 6px', verticalAlign: 'top', ...ELLIPSIS };
+const CELL: CSSProperties = { padding: '3px 6px', verticalAlign: 'top' };
+// Kept whole on one line: the value with its unit, and the range.
+const WHOLE: CSSProperties = { flex: '0 0 auto', whiteSpace: 'nowrap' };
+// The ranges of the rows line up in a column this wide, unless one is wider.
+const RANGE_MIN_WIDTH = 84;
 // Stacked, the table takes at most this share of the plot's height.
 const STACKED_MAX_HEIGHT = '40%';
 
@@ -100,8 +109,6 @@ export function SideLegend({
         <colgroup>
           <col style={{ width: 22 }} />
           <col />
-          <col style={{ width: 84 }} />
-          <col style={{ width: 76 }} />
         </colgroup>
         <tbody>
           {rows.map((row) => {
@@ -154,28 +161,45 @@ export function SideLegend({
                   >
                     {row.name}
                   </button>
-                  {row.description ? (
-                    <div
-                      data-legend-description=""
-                      title={row.description}
-                      style={{ color: theme.muted, ...ELLIPSIS }}
+                  {/* Wraps rather than cuts, should the value and the range
+                      ever outgrow the line. */}
+                  <div
+                    data-legend-details=""
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'flex-end',
+                      columnGap: 8,
+                    }}
+                  >
+                    {row.description ? (
+                      <span
+                        data-legend-description=""
+                        title={row.description}
+                        style={{ flex: '1 1 0', minWidth: 0, color: theme.muted, ...ELLIPSIS }}
+                      >
+                        {row.description}
+                      </span>
+                    ) : null}
+                    <span
+                      data-legend-value=""
+                      style={{ ...WHOLE, fontVariantNumeric: 'tabular-nums' }}
                     >
-                      {row.description}
-                    </div>
-                  ) : null}
-                </td>
-                <td
-                  data-legend-value=""
-                  style={{ ...CELL, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
-                >
-                  {row.value ?? ''}
-                </td>
-                <td
-                  data-legend-range=""
-                  title={row.range}
-                  style={{ ...CELL, textAlign: 'right', color: theme.muted }}
-                >
-                  {row.range}
+                      {row.value ?? ''}
+                    </span>
+                    <span
+                      data-legend-range=""
+                      style={{
+                        ...WHOLE,
+                        minWidth: RANGE_MIN_WIDTH,
+                        textAlign: 'right',
+                        color: theme.muted,
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      {row.range}
+                    </span>
+                  </div>
                 </td>
               </tr>
             );
