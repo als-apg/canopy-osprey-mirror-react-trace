@@ -134,6 +134,20 @@ describe('colour rulers', () => {
 describe('tidy rulers', () => {
   const plot = { ...rulerRangePlot(), tidyRulers: true };
 
+  it('titles a ruler by its units when its label is still Y-Axis n', () => {
+    const axes = plot.axes.map((a, i) =>
+      i === 5
+        ? { ...a, name: 'Y-Axis 6', units: '%/hour' }
+        : i === 6
+          ? { ...a, name: 'Y-Axis 7' }
+          : a
+    );
+    const option = optionOf({ ...plot, axes });
+    expect(option.yAxis[5].name).toBe('%/hour');
+    // Neither a label nor units: the position is all there is to print.
+    expect(option.yAxis[6].name).toBe('Y-Axis 7');
+  });
+
   it('prints no tick label over six characters on any range', () => {
     expect(TIDY_TICK_CHARS).toBe(6);
     const printed = printedTicks(plot);

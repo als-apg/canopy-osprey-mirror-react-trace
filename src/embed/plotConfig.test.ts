@@ -16,6 +16,7 @@ import {
   applyPlotConfig,
   axesOnly,
   axisDefaults,
+  axisTitle,
   newAxis,
   newFormula,
   newPlot,
@@ -481,6 +482,36 @@ describe('applyPlotConfig', () => {
   it('ignores trace entries beyond the PVs', () => {
     const plot = applyPlotConfig(opened([A]), { v: 1, traces: [{}, { visible: false }] });
     expect(plot.traces).toHaveLength(1);
+  });
+});
+
+describe('axisTitle', () => {
+  it('titles a plot= axis that states units and no name by its units', () => {
+    const plot = applyPlotConfig(opened([A]), {
+      v: 1,
+      axes: [{}, { units: 'mA', autoScale: false, min: 0, max: 500 }, { name: 'Lifetime' }],
+    });
+    // The Label itself stays the default, so the query writes no name back.
+    expect(plot.axes.map((a) => a.name)).toEqual(['Y-Axis 1', 'Y-Axis 2', 'Lifetime']);
+    expect(plot.axes.map(axisTitle)).toEqual(['Y-Axis 1', 'mA', 'Lifetime']);
+    expect(plotConfigOf(plot, palette)!.axes![1]).not.toHaveProperty('name');
+  });
+
+  it('prints Y-Axis n only with neither a label nor units', () => {
+    expect(axisTitle(axis('a', { name: 'Y-Axis 6' }))).toBe('Y-Axis 6');
+    expect(axisTitle(axis('a', { name: 'Y-Axis 6', units: '%/hour' }))).toBe('%/hour');
+    expect(axisTitle(axis('a', { name: 'Y-Axis 6', unitLabel: 'percent' }))).toBe('percent');
+  });
+
+  it('prefers the Unit override on an automatic label, as on a stamped one', () => {
+    expect(axisTitle(axis('a', { name: 'mA', units: 'mA' }))).toBe('mA');
+    expect(axisTitle(axis('a', { name: 'mA', units: 'mA', unitLabel: 'A' }))).toBe('A');
+    expect(axisTitle(axis('a', { name: 'Y-Axis 2', units: 'mA', unitLabel: 'A' }))).toBe('A');
+  });
+
+  it('shows a label the user set as written', () => {
+    expect(axisTitle(axis('a', { name: 'Beam current', units: 'mA' }))).toBe('Beam current');
+    expect(axisTitle(axis('a', { name: 'Y-Axis', units: 'mA' }))).toBe('Y-Axis');
   });
 });
 

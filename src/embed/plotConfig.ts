@@ -205,14 +205,21 @@ export function axisUnitText(axis: Pick<Axis, 'units' | 'unitLabel'>): string | 
   return axis.unitLabel ?? axis.units;
 }
 
+// The Label `axisDefaults` gives an axis (the automatic rule of
+// tools/trace/dots.ts reads the same shape).
+const DEFAULT_AXIS_NAME = /^Y-Axis [1-9]\d*$/;
+
 /**
- * The y-axis title. An axis still titled by its stamped EGU (the automatic
- * Label) shows its unit text instead, so a ✚ Unit override reaches the
- * chart; a Label the user set is shown as written.
+ * The y-axis title. An axis whose Label is automatic shows its unit text when
+ * it has one: one still titled by its stamped EGU, so a ✚ Unit override
+ * reaches the chart, and one left at `Y-Axis <n>` while it states units (a
+ * `plot=` entry with `units` and no `name`). `Y-Axis <n>` is printed only for
+ * an axis with neither a Label nor units; a Label the user set is shown as
+ * written.
  */
 export function axisTitle(axis: Axis): string {
-  if (axis.units && axis.name === axis.units) return axisUnitText(axis) ?? axis.name;
-  return axis.name;
+  const automatic = DEFAULT_AXIS_NAME.test(axis.name) || (!!axis.units && axis.name === axis.units);
+  return (automatic ? axisUnitText(axis) : undefined) ?? axis.name;
 }
 
 /** A new axis at `index` for a PV's engineering units, named for them. */
