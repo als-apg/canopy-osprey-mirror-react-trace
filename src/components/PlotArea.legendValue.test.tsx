@@ -112,8 +112,7 @@ describe('live value in the legend: off by default', () => {
     const field = plotSchema.tabs
       .find((t) => t.id === 'display')
       ?.fields.find((f) => f.id === 'show-legend-value') as
-      | FieldDef<TraceDotState, TracePlotModel>
-      | undefined;
+      FieldDef<TraceDotState, TracePlotModel> | undefined;
     expect(field).toBeDefined();
     expect(field?.kind).toBe('toggle');
     expect(field?.level).toBe('L1');

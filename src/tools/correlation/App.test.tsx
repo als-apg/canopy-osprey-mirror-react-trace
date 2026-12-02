@@ -465,6 +465,15 @@ describe('correlation app on the workbench', () => {
     expect(suffixes()).toEqual(['1.000 rows/s']);
   });
 
+  it('names the points a log axis leaves out, before the row rate', async () => {
+    // Y2 is −i: every one of its 12 points is ≤ 0 on the log Y.
+    await mount(`${TIMER}&ylog=1`);
+    act(() => engine.result(table(12, 'seeded')));
+    expect(suffixes()).toEqual(['12 points ≤ 0 not shown on a log axis', '1.000 rows/s']);
+    const series = lastOption().series as { name?: string; type?: string; data?: unknown[] }[];
+    expect(series.find((s) => s.type === 'scatter' && s.name === Y2)?.data).toEqual([]);
+  });
+
   it('shows "not archived: <PV>" for every PV of a frame without an archive', async () => {
     await mount(TIMER);
     act(() => engine.result(table(3, 'not-archived')));
@@ -644,5 +653,88 @@ describe('CorrelationApp drawings', () => {
     // Primary+Z (Ctrl off macOS) is the one document-level undo.
     key(document.body, { key: 'z', code: 'KeyZ', ctrlKey: true, metaKey: true });
     expect(drawn()).toBe(0);
+  });
+});
+
+describe('CorrelationApp Display › Drawing tools and Drawings', () => {
+  const box = () => document.querySelector('.correlation-plot__box') as HTMLDivElement;
+  const rail = () => document.querySelector('[data-drawing-rail]');
+  const hideButton = () =>
+    document.querySelector<HTMLButtonElement>('[data-drawing-toggle="hide"]');
+  const armed = () =>
+    [...document.querySelectorAll('[data-drawing-tool]')].filter(
+      (b) => b.getAttribute('aria-pressed') === 'true'
+    );
+  const key = (target: EventTarget, init: KeyboardEventInit) => {
+    const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+    act(() => {
+      target.dispatchEvent(ev);
+    });
+    return ev;
+  };
+  /** Opens Display; the plot-wide sections start closed. */
+  const openDisplay = () => {
+    const display = document.querySelector<HTMLElement>(
+      '.wb-plot-section[data-section="display"]'
+    )!;
+    fireEvent.click(display.querySelector('.wb-plot-section__head')!);
+  };
+  const toggle = (id: string) => document.getElementById(id) as HTMLButtonElement;
+  async function ready(query = TIMER) {
+    await mount(query);
+    act(() => engine.result(table(10, 'seeded')));
+    act(() => finished.current?.());
+  }
+
+  it('Drawing tools hides and shows the rail', async () => {
+    await ready();
+    expect(rail()).not.toBeNull();
+    openDisplay();
+    expect(toggle('drawing-tools').getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(toggle('drawing-tools'));
+    expect(rail()).toBeNull();
+    fireEvent.click(toggle('drawing-tools'));
+    expect(rail()).not.toBeNull();
+  });
+
+  it('turning the tools off disarms an armed tool; its keys are inert while off', async () => {
+    await ready();
+    expect(key(box(), { key: '√', code: 'KeyV', altKey: true }).defaultPrevented).toBe(true);
+    expect(armed()).toHaveLength(1);
+    openDisplay();
+    fireEvent.click(toggle('drawing-tools'));
+    expect(key(box(), { key: '√', code: 'KeyV', altKey: true }).defaultPrevented).toBe(false);
+    // Back on: nothing is armed, so the off-time key armed nothing either.
+    fireEvent.click(toggle('drawing-tools'));
+    expect(rail()).not.toBeNull();
+    expect(armed()).toHaveLength(0);
+  });
+
+  it('opens a link with rail=0 without the rail', async () => {
+    await ready(`${TIMER}&rail=0`);
+    expect(rail()).toBeNull();
+    expect(box().querySelector('svg[data-annotation-layer]')).not.toBeNull();
+  });
+
+  it('Drawings and the rail’s hide-all agree in both directions', async () => {
+    await ready();
+    openDisplay();
+    const drawings = () => toggle('drawings-shown');
+    // While the rail is shown, its button is the only one.
+    expect(drawings()).toBeNull();
+    expect(hideButton()?.getAttribute('aria-pressed')).toBe('false');
+
+    // The rail's button hides; with the rail off, the Display toggle reads off.
+    fireEvent.click(hideButton()!);
+    expect(hideButton()?.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(toggle('drawing-tools'));
+    expect(drawings().getAttribute('aria-checked')).toBe('false');
+
+    // The Display toggle shows; with the rail back, its button reads shown.
+    fireEvent.click(drawings());
+    expect(drawings().getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(toggle('drawing-tools'));
+    expect(drawings()).toBeNull();
+    expect(hideButton()?.getAttribute('aria-pressed')).toBe('false');
   });
 });

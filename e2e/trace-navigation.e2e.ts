@@ -4,12 +4,12 @@
 //
 //   * a wheel over the time labels zooms time alone into a sub-range whose
 //     samples are much smaller than the rest, and the auto-scaled Y axis
-//     refits to it (a wheel over the plot area would zoom the Y axis too):
-//     its tick labels drop to the small values (the view-window cut does
-//     this fit);
-//   * a vertical drag on the Y band then stretches that axis: its tick labels
-//     change while the time labels and the window's right edge stay as they
-//     were (the Y band never moves time), and the stretched axis shows
+//     refits to it: its tick labels drop to the small values (the
+//     view-window cut does this fit);
+//   * a vertical Shift+drag on the Y band then stretches that axis (a plain
+//     drag pans it, C3): its tick labels change while the time labels and
+//     the window's right edge stay as they were (the Y band never moves
+//     time), and the stretched axis shows
 //     its auto-scale badge, which turns auto-scale back on. The stretch runs
 //     on the zoomed window because a gesture froze it: on the live -10m window
 //     the time ticks move on their own whenever the clock passes a minute;
@@ -40,10 +40,14 @@ const PVS = [MOLE_PV, OTHER_PV];
 const RANGE = '-10m';
 const PAGE = `/?embedded=true&${PVS.map((pv) => `pv=${encodeURIComponent(pv)}`).join('&')}&range=${RANGE}`;
 
-/** Grid insets of a plot with one left axis (PlotArea `plotLayout`). */
+/**
+ * Grid insets of a plot with one left axis and the drawing rail
+ * (plotOption `plotLayout`): the rail's gutter moves the grid from 70 to 115
+ * px, so the axis name clears the rail.
+ */
 const GRID_TOP = 40;
 const GRID_BOTTOM = 60;
-const GRID_LEFT = 70;
+const GRID_LEFT = 115;
 /** Y tick labels sit left of the grid, right-aligned; wider labels widen the grid's margin. */
 const Y_LABEL_MAX_X = 200;
 /** Height of the time-label strip under the grid (axisHitTest `X_BAND_PX`). */
@@ -312,12 +316,15 @@ test('wheel zoom in refits the auto Y axis, a Y stretch leaves time alone, zoom 
   const windowBefore = await windowScale(page);
   expect(timeBefore.length).toBeGreaterThan(2);
 
+  // Shift+drag: a plain drag on the Y band pans it (C3).
   const bandX = box.x + GRID_LEFT / 2;
   await page.mouse.move(bandX, box.y + gridMidY);
+  await page.keyboard.down('Shift');
   await page.mouse.down();
   await page.mouse.move(bandX, box.y + gridMidY - 20, { steps: 4 });
   await page.mouse.move(bandX, box.y + gridMidY - 120, { steps: 10 });
   await page.mouse.up();
+  await page.keyboard.up('Shift');
   await parkPointer(page);
 
   await expect.poll(() => yLabels(page)).not.toEqual(yBefore);

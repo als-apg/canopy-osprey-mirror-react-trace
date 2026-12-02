@@ -8,6 +8,7 @@ import { act, render } from '@testing-library/react';
 import { fireEvent } from '@testing-library/dom';
 import { PlotArea } from './PlotArea';
 import type { Plot } from '../types';
+import { chartStub } from '../test/chartStub';
 
 // Same fake chart geometry as PlotArea.axisInteractions.test.tsx: the left
 // y-axis band spans pixels 340 (value 0) to 40 (value 100).
@@ -35,18 +36,10 @@ const { fakeInstance } = vi.hoisted(() => {
   return { fakeInstance };
 });
 
-vi.mock('echarts-for-react', async () => {
-  const React = await import('react');
-  class MockECharts extends React.Component {
-    getEchartsInstance() {
-      return fakeInstance;
-    }
-    render() {
-      return React.createElement('div');
-    }
-  }
-  return { default: MockECharts };
-});
+vi.mock('@slaclab/canopy-charts', async (importOriginal) =>
+  (await import('../test/chartStub')).mockCanopyCharts(importOriginal)
+);
+chartStub.instance = fakeInstance;
 
 function makePlot(id: string): Plot {
   return {
@@ -123,10 +116,10 @@ describe('grid cell activation', () => {
     expect(onSetActivePlot).toHaveBeenCalledWith('p2');
     expect(seen).toHaveBeenCalledTimes(1);
 
-    // The axis drag in that same cell keeps working: dragging the Y band down
-    // 30 px stretches [0, 100] about its centre by 2^(30/200), freezing
-    // the auto-scaled axis in the same write.
-    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0 });
+    // The axis drag in that same cell keeps working: Shift+dragging the Y
+    // band down 30 px (a plain drag pans it, C3) stretches [0, 100] about its
+    // centre by 2^(30/200), freezing the auto-scaled axis in the same write.
+    fireEvent.mouseDown(wrap, { clientX: 30, clientY: 200, button: 0, shiftKey: true });
     fireEvent.mouseMove(window, { clientX: 30, clientY: 230, buttons: 1 });
     act(() => frames.splice(0).forEach((cb) => cb(performance.now())));
     const half = 50 * 2 ** (30 / 200);

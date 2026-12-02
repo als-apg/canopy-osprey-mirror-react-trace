@@ -38,8 +38,42 @@
   align-items: stretch;
 }
 
-.wb-panel .wb-field--action {
-  align-items: flex-start;
+/* A panel action (Inspect data, Create formula from this curve) fills the
+   card's width, so a card's actions line up and a long label can't run past
+   the edge. Carbon sizes a button to its text (max-content, no shrink) and
+   reserves end padding for an icon these buttons don't have. */
+.wb-panel .wb-field--action > .cds--btn {
+  inline-size: 100%;
+  max-inline-size: none;
+  min-inline-size: 0;
+  flex-shrink: 1;
+  padding-inline-end: calc(var(--cds-layout-density-padding-inline-local) - 0.0625rem);
+  white-space: normal;
+}
+
+/* A toggle names itself beside its switch, so its row has no label column:
+ * the switch starts at the row's edge, the dot and reset end the row, and the
+ * note runs under both. */
+.wb-panel .wb-field--toggle {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.wb-panel .wb-field--toggle > :not(.wb-field__head) {
+  grid-column: 1 / -1;
+}
+
+.wb-panel .wb-field--toggle > .wb-field__control {
+  grid-row: 1;
+  grid-column: 1;
+}
+
+.wb-panel .wb-field--toggle > .wb-field__head {
+  grid-row: 1;
+  grid-column: 2;
+}
+
+.wb-panel .wb-field--toggle .wb-field__label {
+  display: none;
 }
 
 .wb-panel .wb-field__head {
@@ -49,6 +83,7 @@
 .wb-panel .wb-field__label {
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: 1.33;
   white-space: nowrap;
 }
 
@@ -204,6 +239,9 @@
   font-size: var(--canopy-text-sm);
   text-align: end;
   text-overflow: ellipsis;
+  /* Text that hides its overflow for the ellipsis needs a line box taller
+     than the font: the page's reset line height (1) clips g, p and y. */
+  line-height: 1.33;
   white-space: nowrap;
 }
 

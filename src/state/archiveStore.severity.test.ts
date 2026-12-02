@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ArchiveStore, type FetchDataFn } from './archiveStore';
-import type { WireAlarmSeverity, ArchiverDataDTO } from '@slaclab/canopy-client';
-import type { FetchDataParams } from '@slaclab/canopy-client';
+import type { AlarmSeverity, ArchiverDataDTO } from '../api/types';
+import type { FetchDataParams } from '../api/mole';
 
 // Regression tests for #120: the buffer keeps each sample's severity, so
 // PlotArea can break the line at INVALID samples.
@@ -13,7 +13,7 @@ const TO_MS = 1_700_000_000_000;
 const SPAN_S = 30;
 
 // Every third second is INVALID; the rest alternate NO_ALARM / MINOR.
-const severityAt = (s: number): WireAlarmSeverity =>
+const severityAt = (s: number): AlarmSeverity =>
   s % 3 === 0 ? 'INVALID' : s % 2 === 0 ? 'MINOR' : 'NO_ALARM';
 
 // One sample per whole second in the requested range, value = epoch second.
@@ -26,7 +26,7 @@ function secondsDto(params: FetchDataParams): ArchiverDataDTO {
   return {
     mode: 'raw',
     pv: PV,
-    archiver: 'lcls',
+    archiver: 'primary',
     from: params.fromNs,
     to: toNs,
     decimated: false,
@@ -103,7 +103,7 @@ describe('archiveStore: severity (#120)', () => {
     const h = setup((params) => ({
       mode: 'binned',
       pv: PV,
-      archiver: 'lcls',
+      archiver: 'primary',
       from: params.fromNs,
       to: params.toNs ?? params.fromNs,
       binning: 'auto',

@@ -4,38 +4,40 @@
 // opener. The popup is a real second jsdom window handed out by window.open,
 // and the plot is detached through the app's own "Detach to window" button, so
 // the popup root under test is the one TraceApp renders.
+//
+// The DetachedWindow unit tests at the end pin issue 116 (when the browser
+// blocks the pop-up, DetachedWindow tells its parent through onBlocked as well
+// as reattaching through onClose, so the user can be told why nothing opened)
+// and the pop-up page's theme following the colour mode.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { JSDOM } from 'jsdom';
+import { setColorMode } from '@slaclab/canopy-shell';
 import { WithCanopy } from '../test/canopy';
-import { setHostTheme } from '../state/colorMode';
+import { memoryStorage } from '../test/dom';
+import { setHostTheme, setupColorMode } from '../state/colorMode';
+import { DetachedWindow } from './DetachedWindow';
+import { chartStub } from '../test/chartStub';
 
-vi.mock('echarts-for-react', async () => {
-  const React = await import('react');
-  const fakeInstance = {
-    getWidth: () => 800,
-    getHeight: () => 400,
-    isDisposed: () => false,
-    getZr: () => ({ setCursorStyle: () => {}, on: () => {}, off: () => {} }),
-    getModel: () => null,
-    convertToPixel: () => 0,
-    convertFromPixel: () => 0,
-    getDataURL: () => '',
-    resize: () => {},
-    dispatchAction: () => {},
-    on: () => {},
-    off: () => {},
-  };
-  class MockECharts extends React.Component {
-    getEchartsInstance() {
-      return fakeInstance;
-    }
-    render() {
-      return React.createElement('div');
-    }
-  }
-  return { default: MockECharts };
-});
+const fakeInstance = {
+  getWidth: () => 800,
+  getHeight: () => 400,
+  isDisposed: () => false,
+  getZr: () => ({ setCursorStyle: () => {}, on: () => {}, off: () => {} }),
+  getModel: () => null,
+  convertToPixel: () => 0,
+  convertFromPixel: () => 0,
+  getDataURL: () => '',
+  resize: () => {},
+  dispatchAction: () => {},
+  on: () => {},
+  off: () => {},
+};
+
+vi.mock('@slaclab/canopy-charts', async (importOriginal) =>
+  (await import('../test/chartStub')).mockCanopyCharts(importOriginal)
+);
+chartStub.instance = fakeInstance;
 
 import { TraceApp } from './TraceApp';
 
@@ -232,5 +234,81 @@ describe('detached plot window', () => {
     // and reads no host contract.
     expect(popupAnchor().getAttribute('data-theme')).toBe('dark');
     expect(warn.mock.calls.length).toBe(1);
+  });
+});
+
+// A stand-in pop-up: a separate document plus the Window members DetachedWindow uses.
+function fakePopup() {
+  const doc = document.implementation.createHTMLDocument('popup');
+  return {
+    document: doc,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    close: vi.fn(),
+  } as unknown as Window;
+}
+
+// A document's <html> attributes as { name: value }, to compare two documents.
+function htmlAttributes(doc: Document): Record<string, string> {
+  return Object.fromEntries(Array.from(doc.documentElement.attributes, (a) => [a.name, a.value]));
+}
+
+describe('DetachedWindow', () => {
+  it('reports a blocked pop-up and reattaches', () => {
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    const onBlocked = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <DetachedWindow name="w" title="Plot 1" onClose={onClose} onBlocked={onBlocked}>
+        <span>plot</span>
+      </DetachedWindow>
+    );
+    expect(onBlocked).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report a block when the pop-up opens', async () => {
+    const popup = fakePopup();
+    vi.spyOn(window, 'open').mockReturnValue(popup);
+    const onBlocked = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <DetachedWindow name="w" title="Plot 1" onClose={onClose} onBlocked={onBlocked}>
+        <span>plot</span>
+      </DetachedWindow>
+    );
+    await waitFor(() => expect(popup.document.body.textContent).toContain('plot'));
+    expect(onBlocked).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("themes the pop-up's page like the opener's and follows a later colour-mode change", async () => {
+    // The opener's <html> carries only what canopy-shell's syncDocumentColorMode
+    // paints; the pop-up's must end up identical, so syncPopupTheme can't drift
+    // from it on a canopy-shell upgrade.
+    const opener = document.documentElement;
+    opener.className = '';
+    delete opener.dataset.theme;
+    vi.stubGlobal('localStorage', memoryStorage());
+    setupColorMode(); // nothing stored: dark
+    const popup = fakePopup();
+    const html = popup.document.documentElement;
+    html.classList.add('cds--white', 'cds--g10', 'cds--g90'); // stale Carbon themes to clear
+    vi.spyOn(window, 'open').mockReturnValue(popup);
+    render(
+      <DetachedWindow name="w" title="Plot 1" onClose={vi.fn()}>
+        <span>plot</span>
+      </DetachedWindow>
+    );
+    await waitFor(() => expect(popup.document.body.textContent).toContain('plot'));
+    expect(html.dataset.theme).toBe('dark');
+    expect(html.className).toBe('cds--g100');
+    expect(htmlAttributes(popup.document)).toEqual(htmlAttributes(document));
+
+    act(() => setColorMode('light'));
+
+    expect(html.dataset.theme).toBe('light');
+    expect(html.className).toBe('cds--g10');
+    expect(htmlAttributes(popup.document)).toEqual(htmlAttributes(document));
   });
 });

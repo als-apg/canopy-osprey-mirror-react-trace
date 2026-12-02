@@ -719,3 +719,67 @@ describe('parent re-render', () => {
     expect(vi.mocked(FieldControl).mock.calls.length).toBe(before);
   });
 });
+
+describe('focus after remove', () => {
+  const removeButton = (id: string, label: string) =>
+    within(rowEl(id)).getByRole('button', { name: `Remove ${label}` });
+
+  it('goes to the next card head', () => {
+    mount();
+    const remove = removeButton('a', 'STUB:A');
+    remove.focus();
+    fireEvent.click(remove);
+    expect(rowEl('a')).toBeNull();
+    expect(document.activeElement).toBe(rowEl('b'));
+  });
+
+  it('goes to the previous card head when the last card goes', () => {
+    mount();
+    const remove = removeButton('b', 'STUB:B');
+    remove.focus();
+    fireEvent.click(remove);
+    expect(rowEl('b')).toBeNull();
+    expect(document.activeElement).toBe(rowEl('a'));
+  });
+
+  it('stays in the section when its only card goes', () => {
+    mount();
+    const remove = removeButton('c', 'STUB:C');
+    remove.focus();
+    fireEvent.click(remove);
+    expect(rowEl('c')).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(sectionEl('locked').contains(document.activeElement)).toBe(true);
+  });
+
+  it('leaves focus alone when it was not in the card', () => {
+    mount();
+    fireEvent.click(removeButton('a', 'STUB:A'));
+    expect(rowEl('a')).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  });
+});
+
+describe('focus after remove, when the section goes too', () => {
+  /** A tool whose outline drops a section once it has no rows. */
+  const dropsEmpty = (tool: StubTool): StubDefinition => ({
+    ...tool.definition,
+    binding: {
+      ...tool.definition.binding,
+      outline: (state, model) => {
+        const outline = tool.definition.binding.outline(state, model);
+        return { ...outline, sections: outline.sections.filter((s) => s.rows.length > 0) };
+      },
+    },
+  });
+
+  it('stays in the Outline', () => {
+    mount({ definition: dropsEmpty });
+    const remove = within(rowEl('c')).getByRole('button', { name: 'Remove STUB:C' });
+    remove.focus();
+    fireEvent.click(remove);
+    expect(sectionEl('locked')).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.querySelector('.wb-outline')!.contains(document.activeElement)).toBe(true);
+  });
+});

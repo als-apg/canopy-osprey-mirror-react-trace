@@ -5,7 +5,6 @@ import {
   RULER_LABEL,
   RULER_MODES,
   isLegendPlacement,
-  legendClickToggles,
   legendPlacementOf,
   plotLayoutOf,
   tracePlotView,
@@ -48,14 +47,6 @@ describe('Trace legend placement', () => {
     // A plot the one writer never made: showLegend still wins.
     expect(legendPlacementOf({ showLegend: false, legendPlacement: 'side' })).toBe('off');
     expect(legendPlacementOf({ showLegend: true, legendPlacement: 'off' })).toBe('bottom');
-  });
-
-  it('lets a legend click toggle a curve only below the plot with Rulers on every axis', () => {
-    expect(legendClickToggles({ showLegend: true })).toBe(true);
-    expect(legendClickToggles({ showLegend: true, rulers: 'all' })).toBe(true);
-    expect(legendClickToggles({ showLegend: true, rulers: 'focus' })).toBe(false);
-    expect(legendClickToggles({ showLegend: true, legendPlacement: 'side' })).toBe(false);
-    expect(legendClickToggles({ showLegend: false })).toBe(false);
   });
 
   it.each(LEGEND_PLACEMENTS)('writes %s so that showLegend === (placement !== "off")', (p) => {

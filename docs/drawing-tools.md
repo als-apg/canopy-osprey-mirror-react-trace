@@ -23,20 +23,22 @@ Waveform](#other-plots) for what differs there.
 The plot shows a _view window_ of time. Any gesture that moves it stops the
 plot from following live data; **Now** (below) turns following back on.
 
-- **Wheel** over the plot zooms time and every Y axis around the cursor.
-- **Shift + wheel**, or a mostly sideways trackpad scroll, pans time.
+- **Wheel** over the plot zooms time around the cursor; auto-scaled Y axes
+  refit to what is visible. **Alt + wheel** zooms time and every Y axis.
+- **Shift + wheel**, or a mostly sideways trackpad scroll, pans time; so do
+  the **←** and **→** keys while the plot has focus.
 - **Drag** the plot with the left button to draw a zoom box; the plot zooms to
   it when you let go, and a thin box zooms only time or only the Y axes. With
   the rail's drag toggle set to pan, the drag pans time instead: every Y axis
   you have scaled by hand moves with it, auto-scaled axes refit to what is
   visible.
-- **Double-click** the plot shows everything loaded and turns auto-scale back
-  on for every Y axis.
+- **Double-click** the plot returns time to the plot's range (for example the
+  last hour) and turns auto-scale back on for every Y axis.
 - **Wheel** over the time axis labels zooms time around the cursor.
 - **Drag** along the time axis labels stretches time with the right edge
   held still: drag right to zoom in, left to zoom out. When the right edge is
   at now, the plot keeps following live data with the new span.
-- **Double-click** the time axis labels shows everything loaded (**All**).
+- **Double-click** the time axis labels returns time to the plot's range.
 - **Right-click** the time axis labels for a **Time range** menu: _All_ and
   every preset of the Time range field.
 
@@ -45,27 +47,30 @@ detached window) carries the range controls:
 
 - **1h**, **6h**, **24h** pick the last hour, six hours or day.
 - **All** shows from the earliest loaded sample to now.
-- **Go to** takes a date and time and centres a window of the current span on
+- **Go to** takes a date and time and centers a window of the current span on
   it.
 - **Now** follows live data again with the last relative span you used, or
   the last hour if there was none.
 
 ## Scaling the Y axes { #axes }
 
-- **Drag** a Y axis up to zoom in about its centre, down to zoom out. The
-  axis stops auto-scaling.
+- **Drag** a Y axis up or down to move that axis alone. **Shift + drag** (or
+  **Alt + drag**) zooms it instead: up to zoom in about its center, down to
+  zoom out. Either way the axis stops auto-scaling.
 - **Wheel** over a Y axis zooms it around the value under the cursor.
-- **Alt + wheel** over the plot zooms the first visible Y axis around the
-  cursor value.
+- **Alt + wheel** over the plot zooms time and every Y axis around the
+  cursor.
 - **Double-click** a Y axis, or click the **A** badge that appears above a
   hand-scaled axis, to turn auto-scale back on.
 - **Right-click** a Y axis for its options menu: _Auto-scale_, _Logarithmic_,
   _Reset scale_. _Invert_ is listed but not available yet.
 
 Right-click inside the plot for the point's menu: _Add horizontal line here_,
-_Add vertical line here_, _Add note here_, _Reset zoom_ (the time range and
-every hand-scaled axis back) and the copy and share actions; see
-[Right-click menus](workbench.md#right-click).
+_Add vertical line here_, _Add note here_ (which opens the new note's text
+box), _Reset zoom_ (the time range and every hand-scaled axis back) and the
+copy and share actions; see [Right-click menus](workbench.md#right-click).
+Right-click a drawing instead for the drawing's own menu (see
+[Editing](#editing)).
 
 ## Drawing { #drawing }
 
@@ -77,11 +82,13 @@ Pick a tool, then:
 
 - **Horizontal line**, **Vertical line** and **Note** place with one click.
 - **Trend line**, **Time range**, **Box** and **Measure** take two points:
-  drag from the first to the second, or click twice.
+  drag from the first to the second, or click twice. (Shift-drag measures
+  without picking the tool; see [Measuring](#measuring).)
 
 A new note opens its text box right on the plot: type, then press Enter or
-click elsewhere to keep it, or Escape to leave it as it was. Double-click a
-note to change its text later. A locked note keeps its text.
+click elsewhere to keep it. Escape on a new note removes it (⌘Z / Ctrl+Z
+brings it back); on a note you reopen, Escape leaves it as it was.
+Double-click a note to change its text later. A locked note keeps its text.
 
 Drawings look like the marks in a printed figure: a fine line in ink (dark on
 a light plot, light on a dark one), labels in a small italic serif, and no
@@ -96,37 +103,74 @@ are the same in every plot tool:
 - **Keep drawing** keeps the tool armed after drawing, so you can place
   several in a row.
 - **Data tooltip** shows the values under the cursor (on by default). The
-  crosshair has its own setting. The tooltip sits in a corner of the plot,
-  away from the cursor. Drag its grip (⋮⋮) to put it anywhere in the plot;
-  double-click the grip to send it back to its corner.
+  crosshair has its own setting. In Trace the tooltip follows the cursor;
+  turn on **Dock data tooltip** in **Display** to keep it in a corner of the
+  plot, away from the cursor, as Correlation and Waveform always do. A
+  docked tooltip has a grip (⋮⋮): drag it to put the tooltip anywhere in the
+  plot; double-click it to send the tooltip back to its corner.
 - **Hide all drawings** hides every drawing of the plot (click again to show
   them). Hidden drawings also stay out of exported images.
 - **Zoom box** sets what a left-drag in the plot does: draw a zoom box
   (pressed) or pan. Every tool zooms by default.
 
+### Hiding the rail { #hiding-the-rail }
+
+Turn off **Drawing tools** in the plot's **Display** section to hide the
+rail. While it is off, an
+armed tool goes back to the pointer and the drawing keys (Alt+H … Alt+M)
+do nothing. The drawings you already have stay on the plot: open them from
+their cards under **Drawings**, or right-click one, to edit, lock or delete
+them.
+
+While the rail is hidden, **Display** lists three of its toggles in its
+place: **Data tooltip**, **Mouse drag** for the zoom box, and **Drawings**,
+which shows or hides the plot's drawings. **Drawings** is the rail's **Hide
+all drawings** button under another name, so the two always agree. While the
+rail is shown, only the rail has them. **Magnet** and **Keep drawing** have
+no place in **Display**: they only matter while drawing, and they keep their
+last setting while the rail is hidden (the magnet still applies to **Add …
+here** and to dragging a drawing's handles).
+
 A vertical line and a time range span the whole height of the plot; every
 other drawing belongs to one Y axis.
 
-### Measuring
+### Measuring { #measuring }
 
 Hold **Shift** and drag in the plot for a quick measurement shown while you
-drag; it disappears when you let go. The **Measure** tool draws one that stays. Both show Δ of
-the value, Δ% against the first point, Δt, and the number of samples, mean
-and σ of the curve under the measurement, written as a figure would
-(`Δy = −186.5`, `x̄ = 2950`, `σ = 25.02`). When that curve shows binned
-archive data, the count reads in bins and σ is marked approximate. Select a
-measurement to drag its readout by the grip beside it; double-click the grip
-to put the readout back.
+drag; it disappears when you let go. The **Measure** tool (drag, or click
+twice) draws one that stays. In Trace both show Δ of the value, Δ% against
+the first point, Δt, and the number of samples, mean and σ of the curve
+under the measurement, written as a figure would (`Δy = −186.5`,
+`x̄ = 2950`, `σ = 25.02`). When that curve shows binned archive data, the
+count reads in bins and σ is marked approximate. Select a measurement to
+drag its readout by the grip beside it; double-click the grip to put the
+readout back. Its card in **Drawings** is named for the change it measures,
+with the same minus sign (`Measure Δ−21.49 mA / 4 s`).
 
-### Editing
+In Correlation and Waveform x is a value, so the card shows Δx instead of
+Δt, and no Δ%:
+
+- **Correlation**: Δx, Δy and Δy/Δx (the slope of the drawn diagonal), then
+  the number of points of the drawing's Y series inside the box, their mean
+  (ȳ) and σ.
+- **Waveform**: Δx and Δy, then for each live curve shown, the number of
+  its elements whose x lies inside the measured span, their mean (x̄) and σ.
+  With more than one curve, each line starts with the curve's name.
+
+### Editing { #editing }
 
 - **Click** a drawing to select it; **drag** it to move it; drag one of its
   handles to reshape it.
+- **Right-click** a drawing, on the plot or its card under **Drawings**, for
+  its menu, headed by its name: **Edit** (selects it and opens its card),
+  **Lock** or **Unlock**, and **Delete**.
 - A selected drawing shows a round **style** button. It opens the drawing's
-  colour (ink, the colour of each plotted curve, or an accent), its line
+  color (ink, the color of each plotted curve, or an accent), its line
   width (0.5 to 2 px) and solid or dashed.
 - A locked drawing cannot be moved, reshaped or restyled and shows a lock
-  instead of handles.
+  instead of handles. On its card, **Color**, **Width**, **Style**,
+  **Axis**, **Value** and **Extend** are unavailable ("Locked"), and so is a
+  locked note's **Label**. It can still be hidden, unlocked and deleted.
 - **Esc** cancels a drawing in progress, then disarms the tool.
 - **Delete** or **Backspace** deletes the selected drawing, unless it is
   locked.
@@ -146,19 +190,24 @@ Drawings: they cannot be dragged onto an axis.
 
 Click a drawing's card (or select the drawing on the plot) and it offers:
 
-- **Kind** (read only), **Label**, **Colour**, **Width**, **Style**
+- **Kind** (read only), **Label**, **Color**, **Width**, **Style**
   (_Solid_ or _Dashed_).
 - **Axis**, for the drawings that carry a value.
 - **Value**, for a horizontal line.
 - **Extend** (_None_, _Right_, _Both_), for a trend line.
-- **Locked**, **Visible** and **Delete**.
+- **Delete**. **Locked** and **Visible** are not fields: they are the lock
+  and eye buttons on the card's head.
 
 ## Drawing in Correlation and Waveform { #other-plots }
 
 Correlation and Waveform offer the same rail, toggles, editing, keys and
-properties panel as Trace, and the same wheel, drag and double-click
-gestures on both axes (a left-drag draws a zoom box by default, as in Trace;
-a zoom sets the X and Y scale in **Axes**). The differences:
+properties panel as Trace, and the same drag and double-click gestures on
+both axes (a left-drag draws a zoom box by default, as in Trace; a zoom sets
+the X and Y scale in **Axes**). The differences:
+
+- The wheel over the plot zooms both axes (**Alt + wheel**: the Y axis
+  alone), and dragging a Y axis zooms it (**Shift + drag**: moves it). A
+  site can change these ([Site defaults](site-defaults.md)).
 
 - Their x axis is a value, not time, so there is no **Time range** tool
   (Alt+R does nothing) and x reads as a value in labels and the status line.
@@ -214,10 +263,13 @@ current plot. Keys do nothing while you type in a field.
 | Alt+N              | Note                                                 |
 | Alt+M              | Measure                                              |
 | ← / →              | Pan time by 10 % of the span                         |
-| + / −              | Zoom time in / out by 1.25 about the centre          |
+| + / −              | Zoom time in / out by 1.25 about the center          |
 | Esc                | Cancel the drawing in progress, then disarm the tool |
 | Delete / Backspace | Delete the selected drawing (not a locked one)       |
 | ⌘Z / Ctrl+Z        | Undo the last drawing change of the current plot     |
+
+The tool keys (Alt+H … Alt+M) do nothing while the plot's **Drawing tools**
+is off; Esc and Delete still act on the drawings you have.
 
 ## What the plot tells you { #status-line }
 
@@ -226,7 +278,9 @@ value under the cursor, and, while a tool is armed, what to do next. Turn it
 off with **Status line** in the plot's **Display** section.
 
 **Pin data window**, also in **Display**, fixes the hover readout at the plot's
-top-right, so it never covers what is under the pointer.
+top-right, so it never covers what is under the pointer. **Dock data
+tooltip** keeps it in a corner of the plot instead, moving out of the
+cursor's way.
 
 ## Saving { #saving }
 
@@ -238,12 +292,21 @@ Drawings are part of the plot:
 - An embedded Trace tile keeps the drawings of its **first plot** in its URL,
   up to 64 of them. When the URL runs out of room, the last drawings are
   dropped first (the browser console logs how many were kept); if not even
-  one fits, none are kept. The status line of
+  one fits, none are kept. A tile always reopens with everything its URL
+  kept, also from **Copy link to this view**; a link that is over the limit
+  when it arrives (one edited by hand) opens without its drawings, or
+  without its plot settings, rather than empty. The status line of
   any other plot in an embedded tile says _Drawings on this plot are not
   saved in the tile_.
 
 Correlation and Waveform links keep drawings as described in [Drawings in
 the link](#link-notices).
+
+**Drawing tools** off is saved with the plot: in Trace, in the **.trc.json**
+workspace, the config store and the link's `plot=` settings (as
+`"showDrawingTools":false`); in Correlation and Waveform, as `rail=0` in the
+link. Without that key a plot
+opens with the rail shown. **Drawings** (hide all) is not saved.
 
 ## For developers { #developers }
 
@@ -264,7 +327,7 @@ A new tool is **one module, one catalog entry, one line per plot**:
    `code`, `label`, `icon`), placement (`arity` 1 or 2, `axes` `'x'`, `'y'`
    or `'xy'`, the Alt `key`, `menuAdd`, `inlineText`), shape (`shapePoint`,
    `geometry`, `Shape`), text (`objName`, `hint`), its own panel
-   `fields` and `validate`, and its link `codec`. Behaviour keys on these
+   `fields` and `validate`, and its link `codec`. Behavior keys on these
    fields, never on a `kind` string.
 2. **One catalog entry.** Build the plot's catalog with `makeCatalog` from
    `src/annotations/catalog/index.ts`, for example

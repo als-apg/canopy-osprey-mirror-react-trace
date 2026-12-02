@@ -308,17 +308,11 @@ function isRect(r: unknown): r is GridRect {
 function modelGridRect(instance: ProjectionInstance, index: number): GridRect | null {
   try {
     const model = instance.getModel?.() as
-      | { getComponent?(type: string, idx: number): unknown }
-      | null
-      | undefined;
+      { getComponent?(type: string, idx: number): unknown } | null | undefined;
     const grid = model?.getComponent?.('grid', index) as
-      | { coordinateSystem?: { getRect?(): unknown } }
-      | null
-      | undefined;
+      { coordinateSystem?: { getRect?(): unknown } } | null | undefined;
     const r = grid?.coordinateSystem?.getRect?.() as
-      | { x?: unknown; y?: unknown; width?: unknown; height?: unknown }
-      | null
-      | undefined;
+      { x?: unknown; y?: unknown; width?: unknown; height?: unknown } | null | undefined;
     if (!r) return null;
     const rect = { left: r.x, top: r.y, width: r.width, height: r.height };
     return isRect(rect) ? { ...rect } : null;

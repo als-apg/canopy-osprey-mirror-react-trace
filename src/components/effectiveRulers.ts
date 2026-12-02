@@ -37,9 +37,12 @@ export function effectiveRulers<A extends RulerAxis>(
     const axis = visibleAxes.find((a) => a.id === settings.focusAxisId) ?? visibleAxes[0];
     return axis ? [{ axis, side: 'left' }] : [];
   }
-  return visibleAxes
-    .filter((a) => a.showRuler !== false)
-    .map((axis) => ({ axis, side: axis.orientation }));
+  return visibleAxes.filter(hasRuler).map((axis) => ({ axis, side: axis.orientation }));
+}
+
+/** Whether `axis` draws its own ruler (line, ticks, labels, title) with Rulers on every axis. */
+export function hasRuler(axis: Pick<Axis, 'showRuler'>): boolean {
+  return axis.showRuler !== false;
 }
 
 type FocusPlot = Pick<Plot, 'axes' | 'traces'>;

@@ -9,11 +9,15 @@
 //   selection;
 // - the plot-wide sections are Acquisition, Axes, Display, Statistics and the
 //   chart source;
-// - row status dots replace the struck header counts;
+// - row status dots replace the struck header counts; an error dot's hover
+//   text names each failing source (archive errors by their short names) with
+//   its full detail;
 // - each axis section's add row adds a PV onto that axis through async
 //   `ops.add`, then the unit lookup re-assigns it as today — the cases of
 //   `LeftPanel.addTrace.test.tsx`, ported;
 // - footer Add formula / Add axis;
+// - given `searchPvs`, a Search PVs button on every add row, and the dialog's
+//   bulk add (`addPvCurves`);
 // - `ops.move` within a plot only, sharing `moveRefusal` (no cross-plot drag).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
@@ -38,8 +42,10 @@ import {
   ADD_PV_PLACEHOLDER,
   CROSS_PLOT_REASON,
   NOT_ACTIVE_AXIS_REASON,
+  SEARCH_PVS_LABEL,
   UNKNOWN_AXIS_REASON,
   UNKNOWN_CURVE_REASON,
+  addPvCurves,
   curveRowStatus,
   traceMoveRefusal,
   type UnitLookup,
@@ -47,7 +53,7 @@ import {
 import { DRAWING_ITEM_KIND, DRAWINGS_SECTION_KIND } from '../../annotations/host/workbench';
 import { AXIS_SECTION_KIND } from './schema/axis';
 import { GROUPS } from '../vocabulary';
-import { PV_CURVE_ITEM_KIND } from './schema/curve';
+import { PV_CURVE_ITEM_KIND, UnitLookups } from './schema/curve';
 import { FORMULA_CURVE_ITEM_KIND } from './schema/formula';
 import {
   TRACE_SCHEMA,
@@ -124,6 +130,8 @@ let definition: ToolDefinition<TraceState, TraceModel>;
 let binding: ToolBinding<TraceState, TraceModel>;
 let store: SelectionStore;
 let lookupUnit: ReturnType<typeof vi.fn<UnitLookup>>;
+/** The owner's Search PVs opener; none unless a test sets it before mounting. */
+let searchPvs: (() => void) | undefined;
 
 function Harness({ initial }: { initial: TraceState }) {
   const [state, setState] = useState(initial);
@@ -134,6 +142,7 @@ function Harness({ initial }: { initial: TraceState }) {
     selection: store,
     search: SEARCH,
     lookupUnit,
+    searchPvs,
   });
   useLayoutEffect(() => {
     latest = state;
@@ -210,6 +219,7 @@ beforeEach(() => {
   formulaResults = new Map();
   // By default the unit lookup never answers, as LeftPanel's stubbed fetch.
   lookupUnit = vi.fn<UnitLookup>(() => new Promise<string | undefined>(() => {}));
+  searchPvs = undefined;
 });
 
 afterEach(() => {
@@ -494,6 +504,96 @@ describe('Trace row status dots', () => {
   });
 });
 
+describe('Trace row hover: short names and full detail', () => {
+  const both = () => curve('c', 'TEST:X', 'ax1', { useLive: true, useArchive: true });
+  const okLive: LiveSeriesResult = {
+    status: 'connected',
+    connected: true,
+    severity: null,
+    latest: null,
+    error: null,
+    points: [],
+    breaks: [],
+  };
+  const failed = (code: string, detail: string): ArchiveSeriesResult => ({
+    status: 'error',
+    mean: [],
+    band: [],
+    error: { code, detail },
+  });
+
+  it.each([
+    ['archiver_unavailable', 'Archiver down'],
+    ['archiver_timeout', 'Timeout'],
+    ['archiver_bad_response', 'Bad response'],
+    ['archiver_not_configured', 'No archiver'],
+    ['pv_not_found_in_archiver', 'Not archived'],
+    ['invalid_api_key', 'Auth error'],
+    ['insufficient_read_access', 'Auth error'],
+    ['network_error', 'Offline'],
+  ])('names archive error %s %j, then its detail', (code, label) => {
+    expect(curveRowStatus(both(), { live: okLive, archive: failed(code, '') })).toEqual({
+      status: 'error',
+      refusal: label,
+    });
+    expect(
+      curveRowStatus(both(), { live: okLive, archive: failed(code, 'What the archiver said') })
+    ).toEqual({ status: 'error', refusal: `${label} — What the archiver said` });
+  });
+
+  it('keeps the code for an archive error with no short name', () => {
+    expect(
+      curveRowStatus(both(), { live: okLive, archive: failed('pv_not_found', 'Squirrel says no') })
+    ).toEqual({ status: 'error', refusal: 'Archive: pv_not_found — Squirrel says no' });
+  });
+
+  it('adds the live connection error to the live line, and joins both sources', () => {
+    const down: LiveSeriesResult = {
+      ...okLive,
+      status: 'disconnected',
+      connected: false,
+      error: { code: 'ws_disconnected', message: 'Live connection error.' },
+    };
+    expect(
+      curveRowStatus(both(), { live: down, archive: { status: 'ready', mean: [], band: [] } })
+    ).toEqual({ status: 'error', refusal: 'Live: Disconnected — Live connection error.' });
+    expect(
+      curveRowStatus(both(), {
+        live: down,
+        archive: failed('network_error', 'Failed to fetch'),
+      })
+    ).toEqual({
+      status: 'error',
+      refusal: 'Live: Disconnected — Live connection error. · Offline — Failed to fetch',
+    });
+  });
+
+  it('shows the full detail on the dot of the Signals row', () => {
+    const s = opening();
+    const p1 = plotOf(s, 'p1');
+    archiveResults.set(
+      't1',
+      failed('archiver_unavailable', "Archiver 'main' returned HTTP 503 Service Unavailable")
+    );
+    mount({
+      ...s,
+      plots: [
+        {
+          ...p1,
+          traces: p1.traces.map((t) =>
+            t.kind === 'formula' ? t : { ...t, useArchive: true, useLive: false }
+          ),
+        },
+        plotOf(s, 'p2'),
+      ],
+    });
+    const dot = rowEl('t1').querySelector('.wb-outline-row__status')!;
+    const text = "Archiver down — Archiver 'main' returned HTTP 503 Service Unavailable";
+    expect(dot.getAttribute('title')).toBe(text);
+    expect(dot.getAttribute('aria-label')).toBe(`Status: ${text}`);
+  });
+});
+
 // --------------------------------------------- add (LeftPanel.addTrace port) --
 
 describe('Trace add row (LeftPanel Add Trace, ported)', () => {
@@ -739,6 +839,85 @@ describe('Trace footer', () => {
   });
 });
 
+// -------------------------------------------------------------- Search PVs --
+
+describe('Trace add row: Search PVs', () => {
+  it('is absent without an opener', () => {
+    mount();
+    expect(screen.queryByRole('button', { name: SEARCH_PVS_LABEL })).toBeNull();
+  });
+
+  it('sits beside the field of every axis section and opens the dialog', () => {
+    searchPvs = vi.fn();
+    mount();
+    for (const id of ['ax1', 'ax2']) {
+      expect(within(section(id)).getByRole('button', { name: SEARCH_PVS_LABEL })).toBeTruthy();
+    }
+    fireEvent.click(within(section('ax2')).getByRole('button', { name: SEARCH_PVS_LABEL }));
+    expect(searchPvs).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the view-model while nothing shown changed (rate rule)', () => {
+    searchPvs = vi.fn();
+    mount();
+    expect(outlineNow()).toBe(outlineNow());
+  });
+});
+
+describe('addPvCurves (the Search PVs dialog)', () => {
+  function bulk(state: TraceState) {
+    let current = state;
+    let writes = 0;
+    const io = {
+      getState: () => current,
+      update: (fn: (s: TraceState) => TraceState) => {
+        current = fn(current);
+        writes += 1;
+      },
+      lookups: new UnitLookups(),
+      lookupUnit,
+    };
+    return { io, state: () => current, writes: () => writes };
+  }
+
+  it('adds onto the first axis of the plot it names, coloured from that plot, in one write', () => {
+    const opened = opening();
+    const target = { ...plotOf(opened, 'p2'), palette: 'viridis', archiver: 'arch-b' };
+    const b = bulk({ ...opened, plots: [plotOf(opened, 'p1'), target] });
+    const ids = addPvCurves(b.io, 'p2', [' SIM:A ', 'SIM:B', 'SIM:A', '']);
+
+    expect(b.writes()).toBe(1);
+    const added = plotOf(b.state(), 'p2').traces.slice(1);
+    expect(added.map((t) => [t.id, t.pvName, t.axisId])).toEqual([
+      [ids[0], 'SIM:A', 'bx1'],
+      [ids[1], 'SIM:B', 'bx1'],
+    ]);
+    // On from the plot's one curve, in the plot's palette, not the model's.
+    const viridis = getPalette('viridis');
+    expect(added.map((t) => t.color)).toEqual([
+      colorForIndex(viridis, 1),
+      colorForIndex(viridis, 2),
+    ]);
+    expect(plotOf(b.state(), 'p1').traces).toHaveLength(3);
+    // One unit lookup each, on the plot's archiver.
+    expect(lookupUnit.mock.calls.map(([pv, archiver]) => [pv, archiver])).toEqual([
+      ['SIM:A', 'arch-b'],
+      ['SIM:B', 'arch-b'],
+    ]);
+  });
+
+  it('adds nothing without such a plot, an axis on it or a name', () => {
+    const opened = opening();
+    const noAxes = { ...plotOf(opened, 'p2'), axes: [] };
+    const b = bulk({ ...opened, plots: [plotOf(opened, 'p1'), noAxes] });
+    expect(addPvCurves(b.io, 'nope', ['SIM:A'])).toEqual([]);
+    expect(addPvCurves(b.io, 'p2', ['SIM:A'])).toEqual([]);
+    expect(addPvCurves(b.io, 'p1', [' ', ''])).toEqual([]);
+    expect(b.writes()).toBe(0);
+    expect(lookupUnit).not.toHaveBeenCalled();
+  });
+});
+
 // ------------------------------------------------------- section expansion --
 
 describe('Trace axis sections start expanded', () => {
@@ -784,5 +963,36 @@ describe('Trace axis sections start expanded', () => {
     expect(rowEl('t2')).toBeTruthy();
     fireEvent.click(toggle('ax1'));
     expect(rowEl('t1')).toBeTruthy();
+  });
+});
+
+// ------------------------------------------------------- Add formula target --
+
+describe('Add formula lands on the selected axis', () => {
+  // Main had an Add formula per axis; the footer's one button takes the
+  // selected axis, or the selected curve's axis, and the first axis otherwise.
+  const addFormula = () => {
+    fireEvent.click(screen.getByRole('button', { name: /add formula/i }));
+    return plotOf(latest, 'p1').traces.at(-1)!;
+  };
+
+  it('onto a selected axis section', () => {
+    mount();
+    act(() => store.select({ level: 'section', kind: AXIS_SECTION_KIND, id: 'ax2' }));
+    const added = addFormula();
+    expect(added.kind).toBe('formula');
+    expect(added.axisId).toBe('ax2');
+  });
+
+  it("onto a selected curve's axis", () => {
+    mount();
+    act(() => store.select({ level: 'item', kind: PV_CURVE_ITEM_KIND, id: 't2' }));
+    expect(addFormula().axisId).toBe('ax2');
+  });
+
+  it('onto the first axis when the selection names no axis of the active plot', () => {
+    mount();
+    act(() => store.select({ level: 'section', kind: AXIS_SECTION_KIND, id: 'bx1' }));
+    expect(addFormula().axisId).toBe('ax1');
   });
 });

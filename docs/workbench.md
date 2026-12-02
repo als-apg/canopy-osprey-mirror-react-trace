@@ -15,14 +15,17 @@ three tools:
      **X axis PV**, Correlation's **X axis PV** and **Trigger**.
    - **Drawings**, once the plot has any.
 
-   Each list ends with an add row where you type or search for a PV.
+   Each list ends with an add row where you type or search for a PV. In
+   Trace, the search button beside the field opens **Search PVs**, for
+   adding several PVs at once.
 
 2. **How the whole plot behaves**, as sections you open and close. A closed
    section shows a one-line summary:
    - **Acquisition**: how data is taken (time window, persistence, sampling).
    - **Axes**: the Y axis and the X axis (range, scale, unit).
-   - **Display**: legend, grid, crosshair, data tooltip, mouse drag and
-     the tool's own display options.
+   - **Display**: legend, grid, crosshair, data tooltip, mouse drag,
+     drawing tools (the drawing rail), drawings (shown or hidden) and the
+     tool's own display options.
    - **Statistics**: the readout table under the chart.
 3. **Show chart source**, a link at the bottom.
 
@@ -33,7 +36,7 @@ visibility eye, lock and remove buttons. Click a card to open it in place.
 It shows the card's settings in titled blocks:
 
 - **Signal**: label, and the list it is plotted on (**Plot on**).
-- **Style**: colour, line, width, dash and markers.
+- **Style**: color, line, width, dash and markers.
 - **Data** (Trace): live and archive sources and their status.
 
 Click the card again, or press ++escape++, to close it. Selecting a curve or a
@@ -46,7 +49,7 @@ A list's own settings sit under its cards. Examples are the Reference's
 
 ## The modified dot and reset
 
-Some fields have an automatic value, such as a palette colour, an automatic
+Some fields have an automatic value, such as a palette color, an automatic
 axis or an unset option. When you change such a field, a **dot** appears next
 to it to show it differs from the automatic value. Use the field's **reset**
 to clear the change and go back to the automatic value. A field with no
@@ -82,8 +85,11 @@ storage scope uses its own key. Only your own clicks and drags write them.
 ## Where actions live
 
 Commands that act on the whole canvas sit in the **actions bar** above it:
-Pause, exports, Snapshot, Post to E-Log and so on, depending on the tool. The
-bar ends with the standard actions:
+Pause, exports, Snapshot, Post to E-Log and so on, depending on the tool.
+Trace's bar starts with **Search PVs** and has a **Config store** action
+after Save. In Trace, the row starts with the name **Trace** and the active
+plot's **N Live • N Archive** counter, before the actions. The bar ends with
+the standard actions:
 
 - **Theme** (standalone pages only; inside a host the host sets the theme),
 - **Report a bug**,
@@ -112,12 +118,15 @@ when it loads:
 
 - `embedded=true`: the tool runs inside a host. The theme follows the host,
   so the theme toggle is gone, and the tool reports its state back to the
-  host.
+  host. Trace shows its Live/Archive counter without its name, and never
+  changes the host page's URL (a `?config=` link is left as it is).
 - `hostbar=1` (only together with `embedded=true`): the host draws the tool's
   tile bar and its verbs. The actions bar is hidden, but every keyboard
   shortcut still works; ++ctrl+s++ / ++cmd+s++ asks the host to save its view;
   the plot area draws no verbs of its own; and the tool reports its actions
-  so the host can draw and invoke them.
+  so the host can draw and invoke them. Trace's counter still shows, alone,
+  above the panel and canvas. Trace's **Search PVs…** and **Config store…**
+  go in the host's menu.
 
 The tool and the host talk through nine messages. Every message is posted
 with `postMessage` at the page's own origin, and the tool accepts a message
@@ -188,10 +197,16 @@ shot** to drop it. Correlation adds **Copy fit**. Trace adds **Rulers ›**
 (**All axes**, **Focused curve**) and **Legend ›** (**Bottom**, **Side**,
 **Off**) after **Reset zoom**, the plot's current choice ticked.
 
+On a drawing (right-click it on the plot, or its card under **Drawings**):
+the first line is its name, then **Edit** (selects it and opens its card),
+**Lock** or **Unlock**, and **Delete**.
+
 Each copy is confirmed at the bottom of the tool for two seconds.
 
 ## Defaults
 
-All three tools open the same way: the **crosshair is off** and a **mouse
-drag zooms** (a zoom box). Change either in **Display**, or with the drag
-toggle on the plot's tool strip.
+A **mouse drag zooms** (a zoom box) in all three tools; change it in
+**Display**, or with the drag toggle on the plot's tool strip. A new Trace
+plot shows the **crosshair**; Correlation and Waveform open with it off.
+Change it in **Display**. A deployment can choose other defaults for new
+plots and views ([Site defaults](site-defaults.md)).

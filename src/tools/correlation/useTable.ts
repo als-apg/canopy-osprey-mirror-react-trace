@@ -24,6 +24,16 @@
 //
 // Pause is client-side: nothing is sent. Frames keep arriving and the newest
 // is kept; the drawn frame stays frozen and Resume shows the newest at once.
+//
+// Back-pressure: every result is a whole table, so frames are coalesced before
+// the plot sees them. The first frame of a window is handed over at once; the
+// frames after it only replace the pending one, and the newest is handed over
+// when the window closes, on the next animation frame. Under sustained
+// pressure (a frame was coalesced) at LARGE_FRAME_ROWS rows or more — near the
+// 10,000-row cap one draw costs more than an animation frame — the window
+// after that hand-over stays open LARGE_FRAME_INTERVAL_MS, so the page keeps
+// time between draws; a frame that arrives after a quiet window is handed
+// over at once, whatever its size. Health sees every arrival at once.
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
@@ -64,6 +74,34 @@ export const SPEC_DEBOUNCE_MS = 300;
 export const HIDDEN_LONG_MS = 10_000;
 /** The health line is re-evaluated this often. */
 export const HEALTH_TICK_MS = 1000;
+/**
+ * Under pressure, a coalesced frame this many rows or larger keeps the next
+ * hand-over at least LARGE_FRAME_INTERVAL_MS away.
+ */
+export const LARGE_FRAME_ROWS = 2000;
+export const LARGE_FRAME_INTERVAL_MS = 250;
+
+/**
+ * Calls `flush` once, on the first animation frame at least `delayMs` from
+ * now; returns its cancel.
+ */
+export type FrameScheduler = (flush: () => void, delayMs: number) => () => void;
+
+/** `requestAnimationFrame` after `delayMs`; a 16 ms timer where there is no animation frame. */
+export const animationFrameScheduler: FrameScheduler = (flush, delayMs) => {
+  let frame: number | undefined;
+  const nextFrame = () => {
+    if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(flush);
+    else timer = setTimeout(flush, 16);
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined =
+    delayMs > 0 ? setTimeout(nextFrame, delayMs) : undefined;
+  if (delayMs <= 0) nextFrame();
+  return () => {
+    if (timer !== undefined) clearTimeout(timer);
+    if (frame !== undefined) cancelAnimationFrame(frame);
+  };
+};
 
 /** What the controller needs of the SDK `FormulaEngineService`. */
 export interface FormulaEngineTableService {
@@ -85,6 +123,16 @@ export interface PlotFrame {
   id: number;
   table: TableResultDTO;
   columnPvs: Record<string, string>;
+  /**
+   * The role PVs and lookback of its subscription: a Clear cut holds only for
+   * frames with the key it was made on (Plot.tsx `useCorrelationFrame`).
+   */
+  cutKey: string;
+}
+
+/** A frame's `cutKey`: its binding PVs and window start. */
+export function cutKeyOf(spec: TableSpec | null): string {
+  return spec === null ? '' : JSON.stringify([spec.bindingPvs, spec.t0Ns]);
 }
 
 export interface TableSnapshot {
@@ -121,11 +169,18 @@ export class TableController {
   private current: TableSpec | null = null;
   private latest: PlotFrame | null = null;
   private shown: PlotFrame | null = null;
+  /** Cancels the open coalescing window; null while none is open. */
+  private window: (() => void) | null = null;
+  /** A frame newer than `shown` waits for the window to close. */
+  private pendingFrame = false;
   private paused = false;
   private snapshot: TableSnapshot;
   private readonly listeners = new Set<() => void>();
 
-  constructor() {
+  private readonly schedule: FrameScheduler;
+
+  constructor(schedule: FrameScheduler = animationFrameScheduler) {
+    this.schedule = schedule;
     this.snapshot = this.build();
   }
 
@@ -160,6 +215,9 @@ export class TableController {
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = undefined;
     this.queued = null;
+    this.window?.();
+    this.window = null;
+    this.pendingFrame = false;
     this.detach();
   }
 
@@ -253,9 +311,28 @@ export class TableController {
     if (table == null || id !== this.health.id || this.active?.id !== id) return;
     this.dispatch({ type: 'result', id, table, now: Date.now() });
     const spec = this.current;
-    this.latest = { id, table, columnPvs: spec?.columnPvs ?? {} };
-    if (!this.paused) this.shown = this.latest;
+    this.latest = { id, table, columnPvs: spec?.columnPvs ?? {}, cutKey: cutKeyOf(spec) };
+    if (this.window === null) this.handOver(false);
+    else this.pendingFrame = true;
     this.emit();
+  }
+
+  // Show the newest frame (unless paused) and open a coalescing window; a
+  // large `coalesced` frame (frames arrive faster than they are drawn) holds
+  // the window open longer.
+  private handOver(coalesced: boolean): void {
+    this.pendingFrame = false;
+    if (!this.paused) this.shown = this.latest;
+    const rows = this.latest?.table.tsNs.length ?? 0;
+    this.window = this.schedule(
+      () => {
+        this.window = null;
+        if (!this.pendingFrame) return;
+        this.handOver(true);
+        this.emit();
+      },
+      coalesced && rows >= LARGE_FRAME_ROWS ? LARGE_FRAME_INTERVAL_MS : 0
+    );
   }
 
   private onError(id: number, error: FormulaEngineError): void {

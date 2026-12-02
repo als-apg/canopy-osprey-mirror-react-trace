@@ -16,6 +16,56 @@
   min-width: 0;
 }
 
+/* A row with a picker button (`add.browse`): the field takes the width, the
+   button a square of the input's height beside it, level with the input
+   (bottom-aligned, so a label shown above the input doesn't lift it). */
+.wb-outline-add__line {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.wb-outline-add__line > .wb-outline-add__field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wb-outline-add__browse {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--canopy-control-h-sm);
+  block-size: var(--canopy-control-h-sm);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--cds-icon-primary);
+  cursor: pointer;
+}
+
+.wb-outline-add__browse svg {
+  fill: currentColor;
+}
+
+.wb-outline-add__browse:hover {
+  background: var(--cds-layer-hover);
+}
+
+.wb-outline-add__browse:focus-visible {
+  outline: 2px solid var(--cds-focus);
+  outline-offset: -2px;
+}
+
+.wb-outline-add__browse[aria-disabled='true'] {
+  color: var(--cds-icon-disabled);
+  cursor: not-allowed;
+}
+
+.wb-outline-add__browse[aria-disabled='true']:hover {
+  background: none;
+}
+
 /* Carbon's ComboBox paints its field and bottom border on the list box and
    leaves the input transparent at the list box's own 2rem. The input is the
    element a host restyles as a text input (the contract's control height and
@@ -162,6 +212,7 @@
 .wb-outline-section__title {
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: 1.33;
   white-space: nowrap;
 }
 
@@ -256,6 +307,7 @@
   text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: 1.33;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -428,6 +480,34 @@
   color: var(--cds-text-primary);
   font-size: var(--canopy-text-md);
   text-overflow: ellipsis;
+  line-height: 1.33;
   white-space: nowrap;
   cursor: grabbing;
+}
+
+/* The Outline's polite live region: read by screen readers, never shown. */
+.wb-outline__announce {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* A target outside the Outline (`[data-workbench-drop]`, a plot's tab or grid
+   cell) while a card is over it: ringed when it takes the card, outlined in
+   the error colour when it refuses (the reason is its title). */
+[data-workbench-drop-state='allowed'] {
+  outline: 2px solid var(--cds-focus);
+  outline-offset: -2px;
+}
+
+[data-workbench-drop-state='refused'] {
+  outline: 2px dashed var(--cds-support-error);
+  outline-offset: -2px;
+  cursor: no-drop;
 }

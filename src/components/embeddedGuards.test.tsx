@@ -22,35 +22,29 @@ import { useTraceDefinition, type TraceModel, type TraceState } from '../tools/t
 import { createSelectionStore } from '../workbench/selection';
 import { TESTIDS } from '../workbench/testids';
 import { WorkbenchLayout } from '../workbench/WorkbenchLayout';
+import { chartStub } from '../test/chartStub';
 
 const { importFile } = vi.hoisted(() => ({ importFile: { current: null as File | null } }));
 
-vi.mock('echarts-for-react', async () => {
-  const React = await import('react');
-  const fakeInstance = {
-    getWidth: () => 800,
-    getHeight: () => 400,
-    isDisposed: () => false,
-    getZr: () => ({ setCursorStyle: () => {}, on: () => {}, off: () => {} }),
-    getModel: () => null,
-    convertToPixel: () => 0,
-    convertFromPixel: () => 0,
-    getDataURL: () => '',
-    resize: () => {},
-    dispatchAction: () => {},
-    on: () => {},
-    off: () => {},
-  };
-  class MockECharts extends React.Component {
-    getEchartsInstance() {
-      return fakeInstance;
-    }
-    render() {
-      return React.createElement('div');
-    }
-  }
-  return { default: MockECharts };
-});
+const fakeInstance = {
+  getWidth: () => 800,
+  getHeight: () => 400,
+  isDisposed: () => false,
+  getZr: () => ({ setCursorStyle: () => {}, on: () => {}, off: () => {} }),
+  getModel: () => null,
+  convertToPixel: () => 0,
+  convertFromPixel: () => 0,
+  getDataURL: () => '',
+  resize: () => {},
+  dispatchAction: () => {},
+  on: () => {},
+  off: () => {},
+};
+
+vi.mock('@slaclab/canopy-charts', async (importOriginal) =>
+  (await import('../test/chartStub')).mockCanopyCharts(importOriginal)
+);
+chartStub.instance = fakeInstance;
 
 vi.mock('../io/download', async (orig) => {
   const actual = await orig<typeof import('../io/download')>();
@@ -192,6 +186,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   setEmbedded(false);
@@ -300,6 +295,8 @@ describe('formula validation', () => {
   });
 
   it('validates against the Canopy base embedded under a gateway prefix', async () => {
+    // The gateway layout (modules beside trace/) is opted into with '..'.
+    vi.stubEnv('VITE_CANOPY_BASE_PATH', '..');
     vi.useFakeTimers();
     window.history.replaceState(null, '', '/x/y/trace/?embedded=true');
     render(<FormulaWorkbench plot={formulaPlot()} />, { wrapper: AppCanopy });

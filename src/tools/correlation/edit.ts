@@ -32,7 +32,6 @@ import type { Catalog } from '../../annotations/catalog/types';
 import { VALUE_X_AXIS } from '../../annotations/catalog/xAxis';
 import { validateAnnotationIn, type Annotation } from '../../annotations/model';
 import {
-  DEFAULT_DT_S,
   keepCorrelationReferences,
   MAX_Y,
   normalizeCorrelationState,
@@ -40,10 +39,10 @@ import {
   type CorrelationMarker,
   type CorrelationState,
 } from './query';
-import { CORRELATION_METRICS } from './metrics';
+import { siteTimer } from './defaults';
+import { siteDefaults } from '../../site/store';
 import {
   MAX_METRICS,
-  defaultMetrics,
   isCustomId,
   metricsFullMessage,
   nextCustomId,
@@ -72,8 +71,6 @@ export function apply(
 ): CorrelationState {
   return keepCorrelationReferences(state, normalizeCorrelationState(fn(state), catalog));
 }
-
-const TIMER = { mode: 'timer', dtS: DEFAULT_DT_S } as const;
 
 /** The refusal shown when Y has no room. */
 export function yFullMessage(): string {
@@ -138,12 +135,12 @@ export function addPv(
   return { state: apply(state, (s) => ({ ...s, ys: [...s.ys, pv] })) };
 }
 
-/** Remove `pv` from `role`; removing the trigger PV returns to Timer 1 s. */
+/** Remove `pv` from `role`; removing the trigger PV returns to Timer at the site's period. */
 export function removePv(state: CorrelationState, role: PvRole, pv: string): CorrelationState {
   if (!hasRole(state, role, pv)) return state;
   return apply(state, (s) => {
     if (role === 'x') return { ...s, x: '' };
-    if (role === 'trig') return { ...s, trigger: TIMER };
+    if (role === 'trig') return { ...s, trigger: siteTimer() };
     return { ...s, ys: s.ys.filter((y) => y !== pv) };
   });
 }
@@ -182,7 +179,7 @@ export function movePv(state: CorrelationState, from: PvRole, pv: string, to: Pv
       let { x, ys, trigger } = s;
       // Take the PV out of its slot; a displaced PV fills that slot.
       if (from === 'x') x = '';
-      else if (from === 'trig') trigger = TIMER;
+      else if (from === 'trig') trigger = siteTimer();
       else ys = ys.flatMap((y) => (y === pv ? (displaced !== '' ? [displaced] : []) : [y]));
       if (displaced !== '' && from === 'x') x = displaced;
       if (displaced !== '' && from === 'trig') trigger = { mode: 'pv', pv: displaced };
@@ -195,10 +192,10 @@ export function movePv(state: CorrelationState, from: PvRole, pv: string, to: Pv
   };
 }
 
-/** Timer mode; an interval already set is kept, a trigger PV is dropped for Timer 1 s. */
+/** Timer mode; an interval already set is kept, a trigger PV is dropped for the site's period. */
 export function setTimer(state: CorrelationState): CorrelationState {
   if (state.trigger.mode === 'timer') return apply(state, (s) => s);
-  return apply(state, (s) => ({ ...s, trigger: TIMER }));
+  return apply(state, (s) => ({ ...s, trigger: siteTimer() }));
 }
 
 /** Fire on; undefined = Every update. Kept by the normalizer in PV mode only. */
@@ -320,9 +317,12 @@ export function moveMetric(
   });
 }
 
-/** Back to the default metric list (every preset, the first five on, no strips). */
+/** Back to the site's metric list (built in: every preset, the first five on, no strips). */
 export function resetMetrics(state: CorrelationState): CorrelationState {
-  return apply(state, (s) => ({ ...s, metrics: defaultMetrics(CORRELATION_METRICS) }));
+  return apply(state, (s) => ({
+    ...s,
+    metrics: siteDefaults().correlation.metrics.map((m) => ({ ...m })),
+  }));
 }
 
 /** The fields of a drawing a patch may change (its id stays). */

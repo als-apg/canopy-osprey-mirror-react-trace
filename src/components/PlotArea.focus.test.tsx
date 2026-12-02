@@ -9,8 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
 import { fireEvent } from '@testing-library/dom';
 import { AXIS_BADGE_SIZE } from '../tools/trace/plot/AxisBadges';
+import { chartStub } from '../test/chartStub';
 import type { Axis, Plot, PVTrace } from '../types';
 import { SinglePlot } from './PlotArea';
+import { plotLayout } from './plotOption';
 
 // 800x400 canvas. Time t (ms) is at x = 70 + t; value v at y = 340 - 3 v, on
 // every axis (both run 0..100 over the grid's 300 px).
@@ -31,18 +33,10 @@ const { fakeInstance } = vi.hoisted(() => {
   return { fakeInstance };
 });
 
-vi.mock('echarts-for-react', async () => {
-  const React = await import('react');
-  class MockECharts extends React.Component {
-    getEchartsInstance() {
-      return fakeInstance;
-    }
-    render() {
-      return React.createElement('div', { 'data-mock-echarts': '' });
-    }
-  }
-  return { default: MockECharts };
-});
+vi.mock('@slaclab/canopy-charts', async (importOriginal) =>
+  (await import('../test/chartStub')).mockCanopyCharts(importOriginal)
+);
+chartStub.instance = fakeInstance;
 
 const axis = (id: string, extra: Partial<Axis> = {}): Axis => ({
   id,
@@ -261,7 +255,8 @@ describe('a click in the plot area', () => {
 });
 
 describe('the axis in focus', () => {
-  const LEFT_LINE = `${70 - AXIS_BADGE_SIZE / 2}px`;
+  // The left axis line: the grid's left inset for one left ruler and no rail.
+  const LEFT_LINE = `${plotLayout([axis('only')]).gridLeft - AXIS_BADGE_SIZE / 2}px`;
 
   it('badges both manual axes, each on its side, without the setting', () => {
     const { badges } = mountPlot(makePlot(), 't2');

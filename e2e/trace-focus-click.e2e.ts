@@ -1,9 +1,7 @@
 // With Rulers on "Focused curve" a click on a curve in the plot area, or on
 // its entry in the legend below the plot, puts that curve in focus; in any
-// other mode the first does nothing and the second is the chart's own, which
-// takes the curve off the plot and brings it back. A curve taken off that way
-// is drawn again once Rulers is set to "Focused curve", where the click no
-// longer brings it back. Against the built Trace
+// other mode neither does anything. A click on a legend entry never takes its
+// curve off the plot. Against the built Trace
 // page with real pointer events, in the default cursor mode with the data
 // tooltip on.
 //
@@ -17,7 +15,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { mockHare } from './mocks';
-import { openMore, openPlotSection, waitForWorkbench } from './workbench';
+import { waitForWorkbench } from './workbench';
 
 test.describe.configure({ timeout: 90_000 });
 
@@ -234,49 +232,15 @@ const ONE_CURVE = {
   traces: [{ axis: 0, useLive: false, color: RED, lineWidth: 3 }],
 };
 
-test('a click on a legend entry below the plot hides and shows its curve', async ({ page }) => {
+test('a click on a legend entry below the plot hides nothing', async ({ page }) => {
   await open(page, pageFor(['SIM:A'], ONE_CURVE));
-  await expect.poll(() => curveInk(page)).toBeGreaterThan(MIN_PIXELS);
-  await clickLegendEntry(page);
-  await expect.poll(() => curveInk(page)).toBe(0);
-  await clickLegendEntry(page);
-  await expect.poll(() => curveInk(page)).toBeGreaterThan(MIN_PIXELS);
-});
-
-/** Sets the plot's Rulers in the Display section of the Properties panel. */
-async function setRulers(page: Page, label: 'All axes' | 'Focused curve'): Promise<void> {
-  const display = await openPlotSection(page, 'display');
-  await openMore(display);
-  const option = display
-    .getByRole('radiogroup', { name: 'Rulers' })
-    .getByRole('radio', { name: label });
-  await option.click();
-  await expect(option).toHaveAttribute('aria-checked', 'true');
-}
-
-test('a curve hidden from the legend below is drawn again on "Focused curve"', async ({ page }) => {
-  await open(page, pageFor(['SIM:A'], ONE_CURVE));
-  await expect.poll(() => curveInk(page)).toBeGreaterThan(MIN_PIXELS);
-  // Hidden by the chart's own legend click, with a ruler on every axis.
-  await clickLegendEntry(page);
-  await expect.poll(() => curveInk(page)).toBe(0);
-  // On "Focused curve" the legend click no longer toggles anything, so the
-  // curve, visible to Trace, is drawn.
-  await setRulers(page, 'Focused curve');
   await expect.poll(() => curveInk(page)).toBeGreaterThan(MIN_PIXELS);
   await clickLegendEntry(page);
   await page.waitForTimeout(500);
   expect(await curveInk(page)).toBeGreaterThan(MIN_PIXELS);
-  // Back on all axes the legend click hides and shows it as before.
-  await setRulers(page, 'All axes');
-  await expect.poll(() => curveInk(page)).toBeGreaterThan(MIN_PIXELS);
-  await clickLegendEntry(page);
-  await expect.poll(() => curveInk(page)).toBe(0);
-  await clickLegendEntry(page);
-  await expect.poll(() => curveInk(page)).toBeGreaterThan(MIN_PIXELS);
 });
 
-test('with Rulers on "Focused curve" that click hides nothing', async ({ page }) => {
+test('with Rulers on "Focused curve" that click hides nothing either', async ({ page }) => {
   await open(page, pageFor(['SIM:A'], { ...ONE_CURVE, rulers: 'focus' }));
   await expect.poll(() => curveInk(page)).toBeGreaterThan(MIN_PIXELS);
   await clickLegendEntry(page);

@@ -2,7 +2,7 @@
 // data. The chart (SinglePlot) and the Code tab both build it here, so what the
 // Code tab prints is what the chart draws.
 import { useMemo } from 'react';
-import type { LegendComponentOption, TooltipComponentOption } from 'echarts';
+import type { EChartsOption, LegendComponentOption, TooltipComponentOption } from 'echarts';
 import {
   baseChartOption,
   chartAxisStyle,
@@ -21,7 +21,7 @@ import { nsToMs, resolveTimeWindow, type TimeWindowNs } from '../api/time';
 import { tooltipOption, type ReadoutDock } from '../plot/readoutDock';
 import { lowerBound } from '../tools/trace/drawing/snap';
 import { LEGEND_MENU_OPTION } from '../tools/contextMenu';
-import { legendClickToggles, legendPlacementOf } from '../tools/trace/plotView';
+import { legendPlacementOf } from '../tools/trace/plotView';
 import { AXIS_BADGE_GAP, AXIS_BADGE_SIZE } from '../tools/trace/plot/AxisBadges';
 import {
   LEGEND_BOTTOM,
@@ -44,10 +44,13 @@ import {
 } from './effectiveRulers';
 import {
   bandLineData,
+  breaksOnGaps,
   extensionAnchor,
+  isResumePoint,
   nearestSample,
   traceLineData,
   traceSamples,
+  withLiveResumes,
   type LinePoint,
 } from './traceGaps';
 import {
@@ -221,16 +224,49 @@ export interface PlotLayout {
 }
 
 /**
+ * Tick labels for an axis with a set range. ECharts labels the range's edges
+ * with their raw values, and a pan or zoom leaves them as long as
+ * 109.63855421686748, which runs into the next axis. Round every label to
+ * three decimals below the span's leading digit (a span of 100 shows 109.6, a
+ * span of 2 shows 1.386); ticks already that coarse keep their own text.
+ */
+export function spanTickFormatter(
+  min: number | undefined,
+  max: number | undefined
+): (v: number) => string {
+  const span = min !== undefined && max !== undefined ? Math.abs(max - min) : NaN;
+  if (!Number.isFinite(span) || span === 0) return formatAxisTick;
+  const decimals = Math.min(20, Math.max(0, 3 - Math.floor(Math.log10(span))));
+  return (v: number) => formatAxisTick(Number(v.toFixed(decimals)));
+}
+
+/** How far a left Y axis's name sits out from its axis line. */
+export const AXIS_NAME_GAP = 65;
+
+/** How far a left Y axis's name (11 px, rotated) reaches out past its gap. */
+export const AXIS_NAME_EXTENT = 14;
+
+/**
+ * Free space kept between the outermost axis name and the drawing rail, or
+ * the plot's left edge without one.
+ */
+export const AXIS_NAME_CLEARANCE = 4;
+
+/**
  * Axis slots and grid insets for a plot's visible axes, in panel order. Every
  * visible axis takes a yAxis slot, so its curves keep its scale; only the ones
  * that draw a ruler take a place on their side and room in the grid margins.
- * `rulers` is the plot's Rulers setting (`rulerSettings`); absent, every axis
- * draws its own. `legend` is the layout of the legend below the plot
- * (`plotLegendLayout`), whose rows after the first deepen the bottom inset;
- * absent, the legend is one row.
+ * `railRight` is the x of the drawing rail's right edge when the plot shows
+ * one (0: no rail): the left gutter widens until the outermost left ruler's
+ * name clears the rail, which floats over that gutter, or without one the
+ * plot's left edge. `rulers` is the plot's Rulers setting (`rulerSettings`);
+ * absent, every axis draws its own. `legend` is the layout of the legend
+ * below the plot (`plotLegendLayout`), whose rows after the first deepen the
+ * bottom inset; absent, the legend is one row.
  */
 export function plotLayout(
   visibleAxes: readonly Axis[],
+  railRight = 0,
   rulers?: RulerSettings,
   legend: LegendLayout = ONE_ROW_LEGEND
 ): PlotLayout {
@@ -257,9 +293,21 @@ export function plotLayout(
     sideMap,
     gridTop: GRID_TOP,
     gridBottom: GRID_BOTTOM + legend.extraInset,
-    gridLeft: 70 + Math.max(0, leftAxesCount - 1) * AXIS_OFFSET,
+    gridLeft: gridLeftFor(leftAxesCount, railRight),
     gridRight: (rightAxesCount > 0 ? 70 : 20) + Math.max(0, rightAxesCount - 1) * AXIS_OFFSET,
   };
+}
+
+/**
+ * The grid's left inset: 70 px with no left axis; with one, room for the
+ * first axis's name past the rail (or the plot's edge) and AXIS_OFFSET per
+ * further left axis.
+ */
+function gridLeftFor(leftAxesCount: number, railRight: number): number {
+  if (leftAxesCount === 0) return 70;
+  const outer = (leftAxesCount - 1) * AXIS_OFFSET;
+  // The outermost name reaches out to gridLeft - outer - gap - extent.
+  return railRight + AXIS_NAME_CLEARANCE + AXIS_NAME_EXTENT + AXIS_NAME_GAP + outer;
 }
 
 /** Legend label -> live value text, for a plot with "Live value in legend" on; empty otherwise. */
@@ -355,6 +403,11 @@ export interface PlotOptionInput {
    * row and the option names no legend type.
    */
   legend?: LegendLayout;
+  /**
+   * The x of the drawing rail's right edge when the plot shows the rail
+   * (`plotLayout`'s `railRight`); absent (the Code tab, no rail) is 0.
+   */
+  railRight?: number;
 }
 
 /**
@@ -447,7 +500,8 @@ export function useTraceData(
   );
 }
 
-// A step line's hold point: not a sample, so it never draws a symbol.
+// A step line's hold point, or a live resume point: not a sample, so it never
+// draws a symbol.
 interface HoldPoint {
   value: [number, number];
   symbol: 'none';
@@ -455,15 +509,24 @@ interface HoldPoint {
 
 type SeriesData = Float64Array | (LinePoint | HoldPoint)[];
 
+// Every line series here may be fed flat typed-array data (toSeriesData), so each
+// declares XY_DIMENSIONS. Without it ECharts' development build asserts
+// ("dimensions must be given if data is TypedArray."), which the production build
+// strips. The x and y dimensions map to the two values of each point (#187).
+const XY_DIMENSIONS = ['x', 'y'];
+
 /**
  * Series data for line points. Without a break it is a flat
  * [t0, v0, t1, v1, ...] typed array, which ECharts treats as primitive data:
  * setOption neither deep-clones it nor runs each point through its option
  * preprocessors. With breaks it stays point data, and a step line (`hold`)
  * first holds its last value up to each break, so the step reaches the gap.
+ * A live resume point (traceGaps `withLiveResumes`) becomes a hold point on
+ * either line type, so the line resumes there without a sample's symbol.
  */
 function toSeriesData(points: readonly LinePoint[], hold: boolean): SeriesData {
-  if (!points.some((p) => p[1] === null)) {
+  const resumes = points.some(isResumePoint);
+  if (!resumes && !points.some((p) => p[1] === null)) {
     const out = new Float64Array(points.length * 2);
     for (let i = 0; i < points.length; i++) {
       out[2 * i] = points[i][0];
@@ -471,12 +534,18 @@ function toSeriesData(points: readonly LinePoint[], hold: boolean): SeriesData {
     }
     return out;
   }
-  if (!hold) return points as LinePoint[];
+  if (!hold && !resumes) return points as LinePoint[];
   const out: (LinePoint | HoldPoint)[] = [];
   let prev: number | null = null;
   for (const p of points) {
-    if (p[1] === null && prev !== null) out.push({ value: [p[0], prev], symbol: 'none' });
-    out.push(p);
+    if (isResumePoint(p)) {
+      out.push({ value: [p[0], p[1] as number], symbol: 'none' });
+    } else {
+      if (hold && p[1] === null && prev !== null) {
+        out.push({ value: [p[0], prev], symbol: 'none' });
+      }
+      out.push(p);
+    }
     prev = p[1];
   }
   return out;
@@ -554,6 +623,7 @@ export function buildPlotOption({
   readoutDock,
   focusedTraceId,
   legend,
+  railRight = 0,
 }: PlotOptionInput) {
   const visibleAxes = plot.axes.filter((a) => a.visible);
   const visibleTraces = plot.traces.filter((t) => t.visible);
@@ -561,6 +631,7 @@ export function buildPlotOption({
   const rulers = rulerSettings(plot, focusedTraceId);
   const { axisIndexMap, sideIndexMap, sideMap, gridBottom, gridLeft, gridRight } = plotLayout(
     visibleAxes,
+    railRight,
     rulers,
     legend
   );
@@ -666,6 +737,9 @@ export function buildPlotOption({
         };
   };
 
+  // CanopyChart takes an EChartsOption. `satisfies` checks the option against
+  // it and types its literals and callbacks, while PlotOption keeps the exact
+  // shape built here for the Code tab and the tests.
   return {
     ...base,
     backgroundColor: effectiveBackground(plot.backgroundColor, theme),
@@ -675,6 +749,11 @@ export function buildPlotOption({
       bottom: gridBottom,
       left: gridLeft,
       right: gridRight,
+      // The grid stays where these numbers put it. ECharts 6 otherwise moves it
+      // to keep axis labels inside the chart, so a long label (a panned axis's
+      // edge) shifted the plot sideways mid-drag, and the axis hit-zones and
+      // the drawing layer, which use these numbers, stopped matching it.
+      outerBoundsMode: 'none',
     },
     xAxis: {
       type: 'time',
@@ -700,59 +779,72 @@ export function buildPlotOption({
         },
       },
     },
-    yAxis: visibleAxes.map((axis) => ({
-      // An axis without a ruler stays in the option so its curves keep its
-      // scale; it only stops drawing and, having no slot on its side, takes
-      // no room in the grid margins.
-      show: sideMap.has(axis.id),
-      // Intentionally no `id`: with replaceMerge, ECharts matches by id and
-      // would pin a surviving axis back to its old slot index, leaving a
-      // hole at the deleted slot. Series then point to that hole and ECharts
-      // throws "yAxis 0 not found". Index-based mapping fills slots cleanly.
-      type: axis.logScale ? 'log' : 'value',
-      name: axisTitle(axis),
-      ...axisStyle,
-      ...rulerTicks(axis),
-      nameTextStyle: { ...nameTextStyle, fontSize: 11, ...rulerText(axis) },
-      // Run the title vertically alongside its own axis line so titles never
-      // collide when multiple axes share a side. nameGap clears the labels.
-      // Tidy rulers set it level above the ruler instead.
-      ...(tidy
-        ? {
-            nameLocation: 'end',
-            nameRotate: 0,
-            nameGap: TIDY_TITLE_GAP,
-            nameTruncate: { maxWidth: TIDY_TITLE_WIDTH, ellipsis: '…' },
-          }
-        : { nameLocation: 'middle', nameRotate: 90, nameGap: 65 }),
-      position: sideMap.get(axis.id) ?? axis.orientation,
-      offset: (sideIndexMap.get(axis.id) ?? 0) * AXIS_OFFSET,
-      min: axis.autoScale ? undefined : axis.min,
-      max: axis.autoScale ? undefined : axis.max,
-      scale: axis.autoScale,
-      axisLabel: {
-        ...axisLabel,
-        fontSize: plot.tickFontSize,
-        formatter: tidy ? formatTidyTick : formatAxisTick,
-        ...(tidy ? { hideOverlap: true } : {}),
-        ...rulerText(axis),
-      },
-      // ECharts hides axisLine on secondary y-axes by default; force it on so
-      // every stacked axis shows its own vertical line next to its labels.
-      axisLine: { ...axisStyle.axisLine, show: true, ...rulerLine(axis) },
-      splitLine: {
-        // Horizontal gridlines are a property of the grid, not each axis: with
-        // multiple Y axes on differing scales their ticks fall at different
-        // heights, so drawing more than one set overlaps into a broken-looking
-        // grid. Draw only the lines of the first axis that shows its ruler.
-        show: plot.showYGridlines && axis.id === gridlineAxisId,
-        lineStyle: {
-          ...axisStyle.splitLine.lineStyle,
-          type: plot.gridStyle,
-          opacity: plot.gridOpacity,
-        },
-      },
-    })),
+    // With every Y axis hidden there is still one, hidden: ECharts pairs the
+    // time axis with a Y axis to build the grid, and a time axis left alone
+    // (`yAxis: []`, applied with PlotArea's replaceMerge) throws while it is
+    // drawn. No series sits on it, since hidden axes' traces are left out.
+    yAxis:
+      visibleAxes.length === 0
+        ? [{ type: 'value', show: false }]
+        : visibleAxes.map((axis) => ({
+            // An axis without a ruler stays in the option so its curves keep its
+            // scale; it only stops drawing and, having no slot on its side, takes
+            // no room in the grid margins.
+            show: sideMap.has(axis.id),
+            // Intentionally no `id`: with replaceMerge, ECharts matches by id and
+            // would pin a surviving axis back to its old slot index, leaving a
+            // hole at the deleted slot. Series then point to that hole and ECharts
+            // throws "yAxis 0 not found". Index-based mapping fills slots cleanly.
+            type: axis.logScale ? 'log' : 'value',
+            name: axisTitle(axis),
+            ...axisStyle,
+            ...rulerTicks(axis),
+            nameTextStyle: { ...nameTextStyle, fontSize: 11, ...rulerText(axis) },
+            // Run the title vertically alongside its own axis line so titles never
+            // collide when multiple axes share a side. nameGap clears the labels.
+            // Tidy rulers set it level above the ruler instead.
+            ...(tidy
+              ? {
+                  nameLocation: 'end' as const,
+                  nameRotate: 0,
+                  nameGap: TIDY_TITLE_GAP,
+                  nameTruncate: { maxWidth: TIDY_TITLE_WIDTH, ellipsis: '…' },
+                }
+              : { nameLocation: 'middle' as const, nameRotate: 90, nameGap: AXIS_NAME_GAP }),
+            position: sideMap.get(axis.id) ?? axis.orientation,
+            offset: (sideIndexMap.get(axis.id) ?? 0) * AXIS_OFFSET,
+            min: axis.autoScale ? undefined : axis.min,
+            max: axis.autoScale ? undefined : axis.max,
+            scale: axis.autoScale,
+            axisLabel: {
+              ...axisLabel,
+              fontSize: plot.tickFontSize,
+              // Tidy rulers cut every label short; else a set range rounds its
+              // edge labels to the span.
+              formatter: tidy
+                ? formatTidyTick
+                : axis.autoScale
+                  ? formatAxisTick
+                  : spanTickFormatter(axis.min, axis.max),
+              ...(tidy ? { hideOverlap: true } : {}),
+              ...rulerText(axis),
+            },
+            // ECharts hides axisLine on secondary y-axes by default; force it on so
+            // every stacked axis shows its own vertical line next to its labels.
+            axisLine: { ...axisStyle.axisLine, show: true, ...rulerLine(axis) },
+            splitLine: {
+              // Horizontal gridlines are a property of the grid, not each axis: with
+              // multiple Y axes on differing scales their ticks fall at different
+              // heights, so drawing more than one set overlaps into a broken-looking
+              // grid. Draw only the lines of the first axis that shows its ruler.
+              show: plot.showYGridlines && axis.id === gridlineAxisId,
+              lineStyle: {
+                ...axisStyle.splitLine.lineStyle,
+                type: plot.gridStyle,
+                opacity: plot.gridOpacity,
+              },
+            },
+          })),
     series: (() => {
       const total = orderedTraces.length;
       return orderedTraces.flatMap((trace, i) => {
@@ -774,11 +866,12 @@ export function buildPlotOption({
         ) {
           const stackId = `band-${trace.id}`;
           // Same gap and INVALID rules as the mean, so the band breaks at the same t.
-          const bandData = bandLineData(archive.band);
+          const bandData = bandLineData(archive.band, breaksOnGaps(trace));
           series.push({
             id: `${trace.id}-band-min`,
             name: `${labels.get(trace.id)} (min)`,
             type: 'line',
+            dimensions: XY_DIMENSIONS,
             yAxisIndex,
             data: seriesData(bandData.min, step, cut),
             stack: stackId,
@@ -796,6 +889,7 @@ export function buildPlotOption({
             id: `${trace.id}-band-max`,
             name: `${labels.get(trace.id)} (max)`,
             type: 'line',
+            dimensions: XY_DIMENSIONS,
             yAxisIndex,
             data: seriesData(bandData.max, step, cut),
             stack: stackId,
@@ -812,12 +906,16 @@ export function buildPlotOption({
         }
 
         const fullPoints = traceData.get(trace.id) ?? [];
+        // The line as drawn: with the live resume points, which only the
+        // curve and its extension see (traceData stays samples and gaps).
+        const drawn = withLiveResumes(trace, fullPoints, liveResults.get(trace.id));
         series.push({
           id: trace.id,
           name: labels.get(trace.id),
           type: 'line',
+          dimensions: XY_DIMENSIONS,
           yAxisIndex,
-          data: seriesData(fullPoints, step, cut),
+          data: seriesData(drawn, step, cut),
           step: step ? 'end' : false,
           lineStyle: {
             color: trace.color,
@@ -869,6 +967,7 @@ export function buildPlotOption({
               id: `${trace.id}-alarm-${severity}`,
               name: `${labels.get(trace.id)} (${severity})`,
               type: 'line',
+              dimensions: XY_DIMENSIONS,
               yAxisIndex,
               data,
               step: step ? 'end' : false,
@@ -891,11 +990,12 @@ export function buildPlotOption({
         }
 
         if (trace.showExtensionLine !== false && trace.lineStyle !== 'none') {
-          // Anchors on the last non-null point; none while a live trace is
-          // disconnected, an archive-only tail is stale or the curve ends
-          // INVALID (traceGaps.ts). The x axis spans exactly the window, so
-          // the line's two ends are its whole data.
-          const last = extensionAnchor(trace, fullPoints, archive, liveResults.get(trace.id));
+          // Anchors on the last non-null point (a resume point included);
+          // none while a live trace with live samples is disconnected, the
+          // tail of an archive-only trace opted in to gap breaks is stale, or
+          // the curve ends INVALID (traceGaps.ts). The x axis spans
+          // exactly the window, so the line's two ends are its whole data.
+          const last = extensionAnchor(trace, drawn, archive, liveResults.get(trace.id));
           if (last && last[0] < xAxisMax) {
             const startTime = Math.max(last[0], xAxisMin);
             const data = new Float64Array([startTime, last[1], xAxisMax, last[1]]);
@@ -903,6 +1003,7 @@ export function buildPlotOption({
               id: `${trace.id}-extension`,
               name: `${trace.displayName} (extension)`,
               type: 'line',
+              dimensions: XY_DIMENSIONS,
               yAxisIndex,
               data,
               lineStyle: {
@@ -958,9 +1059,12 @@ export function buildPlotOption({
         snap: false,
         label: {
           ...baseTooltip.axisPointer?.label,
-          formatter: (
-            p: { value: number; axisDimension?: string } // X --> timestamp, Y --> raw value
-          ) => (p.axisDimension === 'y' ? formatValue(p.value) : formatCrosshairTime(p.value)),
+          // X --> timestamp, Y --> raw value. Both axes are numeric (time in ms,
+          // value or log), so the label value is always a number here.
+          formatter: (p) =>
+            p.axisDimension === 'y'
+              ? formatValue(Number(p.value))
+              : formatCrosshairTime(Number(p.value)),
         },
       },
       textStyle: { ...baseTooltip.textStyle, fontFamily, fontSize: 11 },
@@ -970,10 +1074,12 @@ export function buildPlotOption({
       // closure captures `samples` and `visibleTraces` from the surrounding
       // render so each line shows the trace's nearest sample plus the time
       // offset between cursor and that sample.
-      formatter: (params: { axisValue: number }[] | { axisValue: number }) => {
-        const arr = Array.isArray(params) ? params : [params];
+      formatter: (params: unknown) => {
+        const arr: unknown[] = Array.isArray(params) ? params : [params];
         if (arr.length === 0) return '';
-        const cursorMs = arr[0]?.axisValue;
+        // Axis-triggered params carry the cursor's axis value, which ECharts'
+        // callback types leave out.
+        const cursorMs = (arr[0] as { axisValue?: unknown } | undefined)?.axisValue;
         if (typeof cursorMs !== 'number' || !Number.isFinite(cursorMs)) return '';
         const time = formatCrosshairTime(cursorMs);
         const lines: string[] = [];
@@ -1008,24 +1114,19 @@ export function buildPlotOption({
       // row that pages when they would take too much of the plot. Stated only
       // with a measured layout, and then always: the legend is merged, so an
       // absent type would keep the last one.
-      ...(legend === undefined ? {} : { type: legend.scroll ? 'scroll' : 'plain' }),
+      ...(legend === undefined
+        ? {}
+        : { type: legend.scroll ? ('scroll' as const) : ('plain' as const) }),
       textStyle: { ...baseLegend.textStyle, fontFamily, fontSize: LEGEND_FONT_SIZE },
-      data: visibleTraces.map((t) => labels.get(t.id)),
+      data: visibleTraces.map((t) => labels.get(t.id) ?? ''),
       // Always set, even when off: the legend is merged, not replaced, so an
       // absent formatter would leave the last one (and its stale values) on.
       formatter: (name: string) => legendEntryText(name, legendValues),
       // Selectable only so a right-click reaches an entry (its curve's menu);
       // a left-click toggles nothing, as trace.visible is the Outline eye's.
       ...LEGEND_MENU_OPTION,
-      // A click on an entry of the legend below the plot is the chart's own
-      // and takes the curve off the plot (PlotArea), but only with that legend
-      // shown and Rulers on every axis. In any other legend nothing can bring
-      // the curve back, so there every visible curve is selected: drawn.
-      ...(legendClickToggles(plot)
-        ? {}
-        : { selected: Object.fromEntries(visibleTraces.map((t) => [labels.get(t.id), true])) }),
     },
-  };
+  } satisfies EChartsOption;
 }
 
 export type PlotOption = ReturnType<typeof buildPlotOption>;

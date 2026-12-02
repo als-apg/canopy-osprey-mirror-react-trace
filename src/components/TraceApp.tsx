@@ -18,8 +18,14 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Close, Login, ChevronUp } from '@carbon/icons-react';
-import { Theme, ToastNotification } from '@carbon/react';
-import { ErrorBoundary, useColorMode, useHostTheme } from '@slaclab/canopy-shell';
+import { Button, Theme, ToastNotification } from '@carbon/react';
+import {
+  ErrorBoundary,
+  ErrorFallback,
+  setColorMode,
+  useColorMode,
+  useHostTheme,
+} from '@slaclab/canopy-shell';
 import { chartThemeFor } from '@slaclab/canopy-charts';
 import type { FormulaSpec } from '@slaclab/canopy-client';
 import type { Plot, PVTrace } from '../types';
@@ -47,34 +53,41 @@ import { useFormulaSeries, type FormulaSeriesResult } from '../hooks/useFormulaS
 import type { TimeWindowNs } from '../api/time';
 import { relativeRangeMs, resolveTimeWindow } from '../api/time';
 import { useHostSeries, useHostThemeId } from '../state/colorMode';
-import { readLegacyPaletteId } from '../state/paletteStore';
-import {
-  automaticPalette,
-  getPalette,
-  colorForIndex,
-  paletteOf,
-  withAutomaticColours,
-  DEFAULT_PALETTE_ID,
-} from '../palettes';
+import { automaticPalette, colorForIndex, paletteOf, withAutomaticColours } from '../palettes';
 import { withFilePalette } from '../io/paletteInference';
 import { downloadBlob, downloadDataUrl, pickFile } from '../io/download';
-import { serializeWorkspace, deserializeWorkspace } from '../io/serialize';
+import {
+  serializeWorkspace,
+  deserializeConfigData,
+  deserializeWorkspace,
+  type DeserializeResult,
+} from '../io/serialize';
+import { getConfig } from '../api/magpie';
+import { errorInfo } from '../api/errorInfo';
 import { buildCsvFiles } from '../io/exportCsv';
 import { safeFilename, timestamp } from '../io/filename';
 import { makeId } from '../id';
 import { resolveFormulaSpec } from '../formula';
 import { capturePlots, type PngSource, type CapturedPlot } from '../io/exportPlotImage';
+import { createChartRegistry } from '../io/chartRegistry';
 import { PostToElogModal } from './PostToElogModal';
+import { PVSearchModal } from './PVSearchModal';
+import { moleSearch, toSearchRegex } from '../pvSearch';
+import { ConfigStoreModal } from './ConfigStoreModal';
 import { useElogConfig } from '../hooks/useElogConfig';
 import {
   INITIAL_PLOT_ID,
-  buildInitialPlots,
+  configLinkIgnores,
+  configLinkSlug,
+  CONFIG_LINK_KEY,
   initialSelection,
   rangeSpanMs,
 } from '../embed/initialPlots';
-import { newPlot } from '../embed/plotConfig';
+import { isEmbedded } from '../embed/embedded';
+import { initialTracePlots, newSitePlot, traceCreation } from '../tools/trace/defaults';
+import { withCurveCreation } from '../tools/trace/creation';
 import { useTraceStateOut } from '../embed/stateOut';
-import { WorkbenchLayout } from '../workbench/WorkbenchLayout';
+import { WorkbenchLayout, type WorkbenchPaneWrapper } from '../workbench/WorkbenchLayout';
 import { useContextMenuWriters } from '../workbench/contextMenu/context';
 import { TraceCursorContext, traceMenuWriters, type TraceMenuInput } from '../tools/trace/menu';
 import { createSelectionStore, type SelectionStore } from '../workbench/selection';
@@ -86,6 +99,8 @@ import {
   type TraceActionsOptions,
 } from '../tools/trace/actions';
 import { useTraceCapabilities } from '../tools/trace/capabilities';
+import { addPvCurves, moleUnitLookup } from '../tools/trace/outline';
+import { traceHeading } from '../tools/trace/header';
 import { PV_CURVE_ITEM_KIND, UnitLookups, plotHoldingCurve } from '../tools/trace/schema/curve';
 import { FORMULA_CURVE_ITEM_KIND } from '../tools/trace/schema/formula';
 import {
@@ -221,18 +236,44 @@ function DetachedRoot({
   );
 }
 
+// Data Insight's close, minimize and reattach buttons are inside the tool, so
+// its error fallback (docked or detached) adds a way to close it; the actions
+// bar's Data Insight action only opens it.
+function DataInsightFallback({
+  error,
+  reset,
+  onClose,
+}: {
+  error: Error;
+  reset: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="insight-fallback">
+      <ErrorFallback error={error} reset={reset} />
+      <Button kind="ghost" size="sm" onClick={onClose}>
+        Close Data Insight
+      </Button>
+    </div>
+  );
+}
+
 export function TraceApp() {
   // Opening state comes from the page query (the CANOPY workspace names PVs
   // and a range); without one Trace opens a single empty plot.
   const [initial] = useState(() => {
-    // A fresh tab (no `plot=`) opens in the legacy per-user palette when it
-    // names a valid one; the key is only read, never written.
-    const seeded = buildInitialPlots(
-      window.location.search,
-      getPalette(readLegacyPaletteId() ?? DEFAULT_PALETTE_ID)
-    );
+    // A fresh tab or link (no `plot=`) opens with the site defaults, in the
+    // user's remembered palette when it names a valid one (`rememberPaletteId`
+    // writes it on a pick), else the site's.
+    const seeded = initialTracePlots(window.location.search);
     return { plots: seeded, selection: openingSelection(seeded) };
   });
+  // A config-store link (`?config=<slug>`): the stored workspace the effect
+  // below loads at startup, and the link's plot keys it ignores. Read once.
+  const [configLink] = useState(() => ({
+    slug: configLinkSlug(window.location.search),
+    ignores: configLinkIgnores(window.location.search),
+  }));
   // The plots and the active plot are one record: the workbench's single
   // writer (`update`) transforms both at once.
   const [tool, setTool] = useState<TraceAppState>(() => ({
@@ -331,9 +372,10 @@ export function TraceApp() {
     getSelectedAnnotation,
     getSelectedAnnotation
   );
-  // A drawing clicked in a plot that is not the active one (a grid cell, the
-  // fullscreen or a detached mount) activates that plot and is queued:
-  // activation resets the selection (`useResetOnChange` in
+  // An item selected in a plot that is not the active one (a drawing clicked
+  // in a grid cell, the fullscreen or a detached mount; the last curve the
+  // Search PVs dialog added to another plot) activates that plot and is
+  // queued: activation resets the selection (`useResetOnChange` in
   // `useTraceDefinition`), so the select is applied by an effect declared after
   // it. The comparison reads the committed active plot, not any
   // activation already requested in this event: a grid cell activates in its
@@ -342,20 +384,25 @@ export function TraceApp() {
   useEffect(() => {
     committedActivePlotId.current = activePlotId;
   }, [activePlotId]);
-  const pendingSelection = useRef<{ plotId: string; id: string } | null>(null);
-  const onSelectAnnotation = useCallback(
-    (plotId: string, id: string | null) => {
-      if (id !== null && plotId !== committedActivePlotId.current) {
-        pendingSelection.current = { plotId, id };
+  const pendingSelection = useRef<{ plotId: string; kind: string; id: string } | null>(null);
+  const selectOnPlot = useCallback(
+    (plotId: string, item: { kind: string; id: string } | null) => {
+      if (item !== null && plotId !== committedActivePlotId.current) {
+        pendingSelection.current = { plotId, ...item };
         setActivePlotId(plotId);
         return;
       }
       // A select (or `null`, back to the tool level) on the active plot
       // supersedes any queued one.
       pendingSelection.current = null;
-      selection.select(id === null ? null : { level: 'item', kind: DRAWING_ITEM_KIND, id }, 'user');
+      selection.select(item === null ? null : { level: 'item', ...item }, 'user');
     },
     [selection, setActivePlotId]
+  );
+  const onSelectAnnotation = useCallback(
+    (plotId: string, id: string | null) =>
+      selectOnPlot(plotId, id === null ? null : { kind: DRAWING_ITEM_KIND, id }),
+    [selectOnPlot]
   );
   const [viewMode, setViewMode] = useState<'tabs' | 'grid'>('tabs');
   const [poppedOutPlot, setPoppedOutPlot] = useState<string | null>(null);
@@ -373,7 +420,7 @@ export function TraceApp() {
     detached: boolean;
     pv?: string;
   }>({ open: false, minimized: false, detached: false });
-  const { colorMode, setColorMode } = useColorMode();
+  const { colorMode } = useColorMode();
   // The automatic palette: the host theme's series colours in the current
   // mode, else the built-in default. When it changes (the host's colours
   // arrive, the mode flips) the automatic curves of every plot follow it by
@@ -401,12 +448,40 @@ export function TraceApp() {
     open: false,
     captured: [],
   });
-  // Success/error toast shown after an E-Log post attempt.
-  const [elogToast, setElogToast] = useState<{
+  // The Search PVs dialog (#43) and the plot it opens for. `openCount` keys the
+  // dialog, so each open mounts a fresh one with an empty pattern and selection.
+  const [pvSearch, setPvSearch] = useState({
+    open: false,
+    plotId: INITIAL_PLOT_ID,
+    openCount: 0,
+  });
+  const openPvSearch = useCallback(
+    (plotId: string) =>
+      setPvSearch((prev) => ({ open: true, plotId, openCount: prev.openCount + 1 })),
+    []
+  );
+  const closePvSearch = useCallback(() => setPvSearch((prev) => ({ ...prev, open: false })), []);
+  // The config store dialog (save, open and manage stored workspaces).
+  const [configStoreOpen, setConfigStoreOpen] = useState(false);
+  // Shared success/error toast (E-Log posts, the config store's save and load,
+  // a `?config=` link). `seq` keys the ToastNotification: Carbon arms
+  // its auto-dismiss timer in an effect keyed on `timeout`, so two same-kind
+  // toasts in a row would reuse one instance and the first toast's timer would
+  // dismiss the second early.
+  const [toast, setToast] = useState<{
     kind: 'success' | 'error';
     title: string;
     subtitle?: string;
+    timeout?: number;
+    seq: number;
   } | null>(null);
+  const toastSeq = useRef(0);
+  const showToast = useCallback(
+    (t: { kind: 'success' | 'error'; title: string; subtitle?: string; timeout?: number }) => {
+      setToast({ ...t, seq: ++toastSeq.current });
+    },
+    []
+  );
   // The visible window each plot's gestures wrote (the view window owns the
   // visible range). The chart shows it at once; a plot absent from
   // it shows its relative range against "now".
@@ -433,6 +508,10 @@ export function TraceApp() {
       fetchTimerRef.current = null;
     };
   }, [viewWindowByPlot]);
+  // Bumped on every workspace load. It keys the plot subtree (and the error
+  // boundaries' resets), so a loaded workspace that reuses a plot id remounts
+  // its charts instead of inheriting the outgoing workspace's chart state.
+  const [workspaceGeneration, setWorkspaceGeneration] = useState(0);
 
   // Per-plot "now". A following plot's anchor advances once per its refresh
   // interval; any other plot's anchor holds, which freezes its window. While
@@ -703,18 +782,27 @@ export function TraceApp() {
   );
 
   // Live ECharts instances per plot, for capturing PNGs to post to the e-log.
-  // A plot can be mounted twice (e.g. grid cell + fullscreen overlay); we keep
-  // whichever instance most recently registered and only clear on a matching
-  // unregister so a stale unmount can't wipe a live instance.
-  const chartInstancesRef = useRef(new Map<string, PngSource>());
+  // A plot can be mounted twice (its tab or grid cell plus the fullscreen
+  // overlay), so the registry keeps every mounted copy: closing the overlay
+  // falls back to the in-window copy, and while popped out the fullscreen copy
+  // is captured, as print and PNG export do.
+  const chartInstancesRef = useRef(createChartRegistry());
   const handleChartInstance = useCallback(
-    (plotId: string, instance: PngSource, active: boolean) => {
-      const map = chartInstancesRef.current;
-      if (active) {
-        map.set(plotId, instance);
-      } else if (map.get(plotId) === instance) {
-        map.delete(plotId);
-      }
+    (plotId: string, instance: PngSource, active: boolean, fullscreen = false) => {
+      const registry = chartInstancesRef.current;
+      if (active) registry.register(plotId, instance, fullscreen);
+      else registry.unregister(plotId, instance);
+    },
+    []
+  );
+
+  // The Y range each plot's chart last drew, per axis (its `finished` event):
+  // what Auto-scale off seeds Min and Max from, as main did. A ref, not state:
+  // nothing renders from it.
+  const axisRangesRef = useRef(new Map<string, Map<string, [number, number]>>());
+  const handleAxisRangesChange = useCallback(
+    (plotId: string, ranges: Map<string, [number, number]>) => {
+      axisRangesRef.current.set(plotId, ranges);
     },
     []
   );
@@ -723,7 +811,9 @@ export function TraceApp() {
 
   const addPlot = () => {
     const id = makeId('plot');
-    const plot = newPlot(id, plots.length);
+    // A new plot opens with the site defaults, in the user's remembered
+    // palette, as on main, else the site's.
+    const plot = newSitePlot(id, plots.length);
     setTool((s) => ({ ...s, plots: [...s.plots, plot], activePlotId: id }));
   };
 
@@ -755,6 +845,8 @@ export function TraceApp() {
   // keydown reaches after document: a Carbon modal opened on top (e.g. Post to
   // E-Log) handles Escape on document and calls preventDefault, and so does a
   // plot's keymap when Escape cancels a drawing, so that keypress does only that.
+  // Deliberate (decision C8): with a drawing tool armed, the first Escape
+  // disarms it and the next leaves fullscreen (TraceApp.escapeLayers.test.tsx).
   useEffect(() => {
     if (!poppedOutPlot) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -786,6 +878,11 @@ export function TraceApp() {
     );
   };
 
+  // A plot renamed from its tab: the same title as Display's Title field.
+  const renamePlot = (plotId: string, title: string) => {
+    setPlots((prev) => prev.map((p) => (p.id === plotId ? { ...p, title } : p)));
+  };
+
   // A plot's view settings from the strip (tooltip, drag mode), routed by plot
   // id like the axis writes above.
   const setPlotView = (plotId: string, patch: Partial<PlotView>) => {
@@ -810,7 +907,7 @@ export function TraceApp() {
     const source = plot?.traces.find((t) => t.id === sourceTraceId);
     if (!plot || !source) return;
     const id = makeId('formula');
-    const formula: PVTrace = {
+    const base: PVTrace = {
       id,
       kind: 'formula',
       pvName: '',
@@ -830,10 +927,26 @@ export function TraceApp() {
       symbolSize: 10,
       data: [],
     };
+    const formula = withCurveCreation(base, traceCreation().trace);
     setPlots((prev) =>
       prev.map((p) => (p.id === plot.id ? { ...p, traces: [...p.traces, formula] } : p))
     );
     selection.select({ level: 'item', kind: FORMULA_CURVE_ITEM_KIND, id }, 'user');
+  };
+
+  // The Search PVs dialog's Add: the curves land on the target plot in one
+  // write and take the add row's unit lookup, registered with the others so
+  // a workspace load aborts them. The last one is selected; a target that is
+  // not the active plot is activated first, since the Signals pane shows only
+  // the active plot.
+  const addSearchedPvs = (plotId: string, pvNames: string[]) => {
+    const ids = addPvCurves<TraceState>(
+      { getState: () => tool, update, lookups: unitLookups, lookupUnit: moleUnitLookup },
+      plotId,
+      pvNames
+    );
+    const last = ids[ids.length - 1];
+    if (last !== undefined) selectOnPlot(plotId, { kind: PV_CURVE_ITEM_KIND, id: last });
   };
 
   // ── Action handlers ─────────────────────────────────────────────────────────
@@ -843,6 +956,117 @@ export function TraceApp() {
     // Same local-time YYYYMMDD_HHMMSS stamp as the PNG export.
     downloadBlob(`trace-${timestamp()}.trc.json`, 'application/json', json);
   };
+
+  // Apply a deserialized workspace to app state: the one code path for "set
+  // plots + active plot + theme", shared by file import, the config store's
+  // Load and `?config=` links.
+  const applyWorkspace = (result: DeserializeResult) => {
+    // A workspace with no plots would leave `activePlot` undefined, which the
+    // render body dereferences: refuse it rather than blank the app. This
+    // throws before any state changes, so the open workspace and its unit
+    // lookups stay as they were.
+    if (result.plots.length === 0) {
+      throw new Error('Workspace contains no plots');
+    }
+    unitLookups.abortAll();
+    // A `.trc.json` plot opens in the palette it states, else the one its curve
+    // colours imply; a legacy `.trc` states none. Either way the automatic
+    // colours are brought to the automatic palette in force.
+    const loadedPlots =
+      result.source === 'native'
+        ? result.plots.map(withFilePalette)
+        : result.plots.map((p) => withAutomaticColours(p));
+    // A newly opened workspace starts with empty undo rings.
+    setTool({
+      plots: loadedPlots,
+      activePlotId: loadedPlots[0].id,
+      history: new Map(),
+      annotationMark: null,
+    });
+    setWorkspaceGeneration((generation) => generation + 1);
+    if (result.theme) setColorMode(result.theme);
+    // Everything below is keyed by plot id, and ids collide across workspaces
+    // (the default plot is `plot-1`, native saves keep ids verbatim, and the
+    // legacy .trc converter hardcodes `plot-1`). Carrying it over would let the
+    // outgoing workspace's viewport, detach state, hidden drawings or selection
+    // attach itself to the incoming plots, so reset it all as part of "apply a
+    // workspace". The clock needs no reset here: every loaded plot carries a
+    // new `xAxis`, which the `lastSeen` effect re-anchors at the current time.
+    if (fetchTimerRef.current !== null) {
+      clearTimeout(fetchTimerRef.current);
+      fetchTimerRef.current = null;
+    }
+    setViewWindowByPlot(new Map());
+    setFetchWindowByPlot(new Map());
+    axisRangesRef.current.clear();
+    setDetachedPlotIds([]);
+    setPoppedOutPlot(null);
+    setAnnotationsHiddenSet(new Set());
+    lastRelativeSpan.current.clear();
+    pendingSelection.current = null;
+    selection.reset();
+    setInsight((prev) => ({ ...prev, pv: undefined }));
+  };
+
+  // A `?config=<slug>` link loads that stored workspace at startup. The
+  // link's plot keys were ignored (`buildInitialPlots`); say so once, also
+  // under StrictMode's second mount. Standalone, the slug then leaves the URL,
+  // so a reload doesn't fetch it again and a later edit isn't replaced by the
+  // stale link. Embedded, the host owns this page's URL and Trace leaves it
+  // alone. The fetch aborts on unmount.
+  const configLinkNoted = useRef(false);
+  useEffect(() => {
+    const { slug, ignores } = configLink;
+    if (slug === null) return;
+    if (ignores.length > 0 && !configLinkNoted.current) {
+      configLinkNoted.current = true;
+      console.info(
+        `Trace: the link opens config ${slug} from the config store; its ${ignores.join(', ')} ${
+          ignores.length === 1 ? 'key is' : 'keys are'
+        } ignored.`
+      );
+    }
+    let cancelled = false;
+    const abort = new AbortController();
+    void (async () => {
+      try {
+        const dto = await getConfig(slug, abort.signal);
+        if (cancelled) return;
+        const result = deserializeConfigData(dto.data);
+        applyWorkspace(result);
+        showToast({
+          kind: 'success',
+          title: 'Workspace loaded',
+          subtitle: [
+            dto.name ? `Loaded "${dto.name}"` : `Loaded config ${slug}`,
+            ...result.warnings,
+          ].join('\n'),
+          timeout: result.warnings.length > 0 ? 0 : undefined,
+        });
+      } catch (err) {
+        if (cancelled) return;
+        showToast({
+          kind: 'error',
+          title: 'Could not load shared workspace',
+          subtitle: errorInfo(err).detail,
+        });
+      } finally {
+        // Not after unmount: the URL may belong to a later route.
+        if (!cancelled && !isEmbedded()) {
+          const url = new URL(window.location.href);
+          url.searchParams.delete(CONFIG_LINK_KEY);
+          window.history.replaceState(window.history.state, '', url);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      abort.abort();
+    };
+    // Mount-only: the launch URL is read once. applyWorkspace and showToast
+    // close over setters and refs only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleImport = async () => {
     const file = await pickFile('.trc,.trc.json,.json,.xml,.stp');
@@ -854,31 +1078,16 @@ export function TraceApp() {
     }
     const text = await file.text();
     let result;
+    // A file that fails to parse, or holds no plots, leaves the open workspace,
+    // and its lookups, alone. Formula curves import intact in every mode:
+    // embedded, the host relays the Formula Engine's validate and evaluate POSTs.
     try {
       result = deserializeWorkspace(text);
+      applyWorkspace(result);
     } catch (err) {
       alert(`Failed to import: ${(err as Error).message}`);
       return;
     }
-    // A file that fails to parse leaves the open workspace, and its lookups, alone.
-    unitLookups.abortAll();
-    // Formula curves import intact in every mode: embedded, the host relays
-    // the Formula Engine's validate and evaluate POSTs.
-    // A `.trc.json` plot opens in the palette it states, else the one its curve
-    // colours imply; a legacy `.trc` states none. Either way the automatic
-    // colours are brought to the automatic palette in force.
-    const importedPlots =
-      result.source === 'native'
-        ? result.plots.map(withFilePalette)
-        : result.plots.map((p) => withAutomaticColours(p));
-    // A newly opened workspace starts with empty undo rings.
-    setTool((s) => ({
-      plots: importedPlots,
-      activePlotId: importedPlots.length > 0 ? importedPlots[0].id : s.activePlotId,
-      history: new Map(),
-      annotationMark: null,
-    }));
-    if (result.theme) setColorMode(result.theme);
     if (result.warnings.length > 0) {
       console.warn('Import warnings:', result.warnings);
       alert(`Imported with ${result.warnings.length} warning(s):\n\n${result.warnings.join('\n')}`);
@@ -1041,15 +1250,57 @@ export function TraceApp() {
     inspect: (traceId) => openInsight(traceId),
     createFormula: (traceId) => createFormulaFromTrace(traceId),
     unitLookups,
+    shownAxisRange: (plotId, axisId) => axisRangesRef.current.get(plotId)?.get(axisId),
   };
-  const definition = useTraceDefinition({ state: tool, model, update, selection });
+  // The add rows' PV search: the active plot's archiver, and a glob typed as
+  // main's PV name field read it (`toSearchRegex`), as the curve's PV name
+  // field does.
+  const activeArchiver = activePlot.archiver;
+  const addRowSearch = useMemo(
+    () => moleSearch({ archiver: activeArchiver, toPattern: toSearchRegex }),
+    [activeArchiver]
+  );
+  const definition = useTraceDefinition({
+    state: tool,
+    model,
+    update,
+    selection,
+    search: addRowSearch,
+    // The add rows' Search PVs: the Signals pane shows the active plot.
+    searchPvs: () => openPvSearch(activePlotId),
+    // A curve dropped on another plot's tab or grid cell: the source plot
+    // stays active, so say where it went.
+    onMovedToPlot: (label, plot) =>
+      showToast({ kind: 'success', title: `Moved ${label} to ${plot.title}` }),
+  });
+  // An error boundary around each pane of the properties panel, with main's
+  // default fallback (the message, "Try again", "Reload"). Signals resets like
+  // main's Layers panel (the active plot, the view mode, a workspace load)
+  // and, since the open curve card renders in it, on a new selection;
+  // Properties like main's right panel (the active plot, the selection, a
+  // workspace load). Rebuilt only when a key changes: the layout memoizes the
+  // panel on it.
+  const wrapPane = useCallback<WorkbenchPaneWrapper>(
+    (pane, content, selectionKey) => (
+      <ErrorBoundary
+        resetKeys={
+          pane === 'signals'
+            ? [activePlotId, viewMode, workspaceGeneration, selectionKey]
+            : [activePlotId, selectionKey, workspaceGeneration]
+        }
+      >
+        {content}
+      </ErrorBoundary>
+    ),
+    [activePlotId, viewMode, workspaceGeneration]
+  );
   // The queued drawing select, applied once its plot is active. Declared after
   // `useTraceDefinition`, whose activation reset runs first in the same commit.
   useEffect(() => {
     const pending = pendingSelection.current;
     if (pending === null || pending.plotId !== activePlotId) return;
     pendingSelection.current = null;
-    selection.select({ level: 'item', kind: DRAWING_ITEM_KIND, id: pending.id }, 'user');
+    selection.select({ level: 'item', kind: pending.kind, id: pending.id }, 'user');
   }, [activePlotId, selection]);
 
   // Trace's actions bar: every former toolbar button and shortcut, each
@@ -1057,10 +1308,12 @@ export function TraceApp() {
   const standardOptions = useStandardActionsOptions(colorMode);
   const actionOptions: TraceActionsOptions = {
     handlers: {
+      searchPvs: () => openPvSearch(activePlotId),
       refreshArchive: handleRefreshArchive,
       dataInsight: () => openInsight(),
       postElog: () => void openElogPost(),
       save: handleSave,
+      configStore: () => setConfigStoreOpen(true),
       print: () => void handlePrint(),
       import: () => void handleImport(),
       exportCsv: handleExport,
@@ -1104,6 +1357,8 @@ export function TraceApp() {
         archiver={activePlot.archiver}
         toolId="trace"
         hostState={traceHostState(plots)}
+        heading={traceHeading(activePlot, standardOptions.embedded)}
+        wrapPane={wrapPane}
       >
         <TraceCanvasActions options={actionOptions} />
         <TraceMenu
@@ -1113,14 +1368,17 @@ export function TraceApp() {
             liveResultsByPlot,
             formulaResultsByPlot,
             cursorOf: (id) => cursorTimes.get(id),
+            // Move to plot runs the same move as a drop on a tab or cell.
+            moveToPlot: (id, plotId) => definition.binding.ops.drop?.(id, plotId),
           }}
         />
         <UndoKeyListener onUndo={() => undoAnnotations(poppedOutPlot ?? activePlotId)} />
         <div className="plot-and-insight">
           <div className="plot-and-insight__plot">
             <TraceCursorContext.Provider value={recordCursor}>
-              <ErrorBoundary resetKeys={[activePlotId, viewMode]}>
+              <ErrorBoundary resetKeys={[activePlotId, viewMode, workspaceGeneration]}>
                 <PlotArea
+                  key={workspaceGeneration}
                   plots={plots}
                   activePlotId={activePlotId}
                   viewMode={viewMode}
@@ -1130,6 +1388,7 @@ export function TraceApp() {
                   onSetActivePlot={setActivePlotId}
                   onAddPlot={addPlot}
                   onRemovePlot={removePlot}
+                  onRenamePlot={renamePlot}
                   onSetViewMode={setViewMode}
                   onPopOutPlot={setPoppedOutPlot}
                   detachedPlotIds={detachedPlotIds}
@@ -1143,6 +1402,7 @@ export function TraceApp() {
                   onApplyXAxis={handleApplyXAxis}
                   lastRelativeSpanFor={lastRelativeSpanFor}
                   onChartInstance={handleChartInstance}
+                  onAxisRangesChange={handleAxisRangesChange}
                   statsWindowByPlotId={statsWindowByPlotId}
                   hostBar={standardOptions.hostBar}
                   {...annotationChannel}
@@ -1171,7 +1431,16 @@ export function TraceApp() {
           )}
           {insight.open && !insight.detached && !insight.minimized && (
             <div className="insight-dock">
-              <ErrorBoundary resetKeys={[insightPv]}>
+              <ErrorBoundary
+                resetKeys={[insightPv, workspaceGeneration]}
+                fallback={(error, reset) => (
+                  <DataInsightFallback
+                    error={error}
+                    reset={reset}
+                    onClose={() => setInsight((p) => ({ ...p, open: false }))}
+                  />
+                )}
+              >
                 <InsightTool
                   plots={insightPlots}
                   windowByPlotId={statsWindowByPlotId}
@@ -1253,25 +1522,36 @@ export function TraceApp() {
                   </div>
                 </div>
                 <div style={{ flex: 1, overflow: 'hidden' }}>
-                  <PlotWithStatistics
-                    plot={plot}
-                    fullscreen
-                    archiveResults={archiveResultsByPlot.get(plot.id) ?? new Map()}
-                    liveResults={liveResultsByPlot.get(plot.id) ?? new Map()}
-                    formulaResults={formulaResultsByPlot.get(plot.id) ?? new Map()}
-                    // Wired like the detached mount: fullscreen gestures go through
-                    // the one window-write path.
-                    onViewWindowChange={(w, opts) => handleViewWindowChange(plot.id, w, opts)}
-                    viewWindowNs={displayWindowByPlotId.get(plot.id)}
-                    endMs={axisEndFor(plot.id)}
-                    following={followingFor(plot.id)}
-                    statsWindowNs={statsWindowByPlotId.get(plot.id)}
-                    onUpdateAxis={(id, u) => updateAxisInPlot(plot.id, id, u)}
-                    onApplyXAxis={(x) => handleApplyXAxis(plot.id, x)}
-                    // eslint-disable-next-line react-hooks/refs -- ref is written on mount/unmount, not during render
-                    onChartInstance={(inst, active) => handleChartInstance(plot.id, inst, active)}
-                    {...annotationMountProps(plot.id, annotationChannel)}
-                  />
+                  {/* The close button above stays outside, so a chart error
+                      can be dismissed. */}
+                  <ErrorBoundary>
+                    <PlotWithStatistics
+                      plot={plot}
+                      plotIndex={plots.indexOf(plot)}
+                      fullscreen
+                      archiveResults={archiveResultsByPlot.get(plot.id) ?? new Map()}
+                      liveResults={liveResultsByPlot.get(plot.id) ?? new Map()}
+                      formulaResults={formulaResultsByPlot.get(plot.id) ?? new Map()}
+                      // Wired like the detached mount: fullscreen gestures go through
+                      // the one window-write path.
+                      onViewWindowChange={(w, opts) => handleViewWindowChange(plot.id, w, opts)}
+                      viewWindowNs={displayWindowByPlotId.get(plot.id)}
+                      endMs={axisEndFor(plot.id)}
+                      following={followingFor(plot.id)}
+                      statsWindowNs={statsWindowByPlotId.get(plot.id)}
+                      onUpdateAxis={(id, u) => updateAxisInPlot(plot.id, id, u)}
+                      // eslint-disable-next-line react-hooks/refs -- ref is written on the chart's finished event, not during render
+                      onAxisRangesChange={(r) => handleAxisRangesChange(plot.id, r)}
+                      onApplyXAxis={(x) => handleApplyXAxis(plot.id, x)}
+                      // Registered as the fullscreen copy, which e-log capture
+                      // prefers while it is mounted (see createChartRegistry).
+                      onChartInstance={(inst, active) =>
+                        // eslint-disable-next-line react-hooks/refs -- ref is written on mount/unmount, not during render
+                        handleChartInstance(plot.id, inst, active, true)
+                      }
+                      {...annotationMountProps(plot.id, annotationChannel)}
+                    />
+                  </ErrorBoundary>
                 </div>
               </div>
             </div>
@@ -1362,21 +1642,27 @@ export function TraceApp() {
                 </div>
               </div>
               <div style={{ flex: 1, minHeight: 0 }}>
-                <PlotWithStatistics
-                  plot={plot}
-                  archiveResults={archiveResultsByPlot.get(plot.id) ?? new Map()}
-                  liveResults={liveResultsByPlot.get(plot.id) ?? new Map()}
-                  formulaResults={formulaResultsByPlot.get(plot.id) ?? new Map()}
-                  onViewWindowChange={(w, opts) => handleViewWindowChange(plot.id, w, opts)}
-                  viewWindowNs={displayWindowByPlotId.get(plot.id)}
-                  endMs={axisEndFor(plot.id)}
-                  following={followingFor(plot.id)}
-                  statsWindowNs={statsWindowByPlotId.get(plot.id)}
-                  onUpdateAxis={(id, u) => updateAxisInPlot(plot.id, id, u)}
-                  onApplyXAxis={(x) => handleApplyXAxis(plot.id, x)}
-                  onChartInstance={(inst, active) => handleChartInstance(plot.id, inst, active)}
-                  {...annotationMountProps(plot.id, annotationChannel)}
-                />
+                {/* The portal shares this React tree: without a boundary a chart
+                    error here would unmount the whole app. Reattach stays outside. */}
+                <ErrorBoundary>
+                  <PlotWithStatistics
+                    plot={plot}
+                    plotIndex={plots.indexOf(plot)}
+                    archiveResults={archiveResultsByPlot.get(plot.id) ?? new Map()}
+                    liveResults={liveResultsByPlot.get(plot.id) ?? new Map()}
+                    formulaResults={formulaResultsByPlot.get(plot.id) ?? new Map()}
+                    onViewWindowChange={(w, opts) => handleViewWindowChange(plot.id, w, opts)}
+                    viewWindowNs={displayWindowByPlotId.get(plot.id)}
+                    endMs={axisEndFor(plot.id)}
+                    following={followingFor(plot.id)}
+                    statsWindowNs={statsWindowByPlotId.get(plot.id)}
+                    onUpdateAxis={(id, u) => updateAxisInPlot(plot.id, id, u)}
+                    onAxisRangesChange={(r) => handleAxisRangesChange(plot.id, r)}
+                    onApplyXAxis={(x) => handleApplyXAxis(plot.id, x)}
+                    onChartInstance={(inst, active) => handleChartInstance(plot.id, inst, active)}
+                    {...annotationMountProps(plot.id, annotationChannel)}
+                  />
+                </ErrorBoundary>
               </div>
             </DetachedRoot>
           </DetachedWindow>
@@ -1400,15 +1686,26 @@ export function TraceApp() {
               color: 'var(--cds-text-primary)',
             }}
           >
-            <InsightTool
-              plots={insightPlots}
-              windowByPlotId={statsWindowByPlotId}
-              selectedPv={insightPv}
-              detached
-              onSelectPv={(id) => setInsight((p) => ({ ...p, pv: id }))}
-              onClose={() => setInsight((p) => ({ ...p, open: false, detached: false }))}
-              onReattach={() => setInsight((p) => ({ ...p, detached: false }))}
-            />
+            <ErrorBoundary
+              resetKeys={[insightPv, workspaceGeneration]}
+              fallback={(error, reset) => (
+                <DataInsightFallback
+                  error={error}
+                  reset={reset}
+                  onClose={() => setInsight((p) => ({ ...p, open: false, detached: false }))}
+                />
+              )}
+            >
+              <InsightTool
+                plots={insightPlots}
+                windowByPlotId={statsWindowByPlotId}
+                selectedPv={insightPv}
+                detached
+                onSelectPv={(id) => setInsight((p) => ({ ...p, pv: id }))}
+                onClose={() => setInsight((p) => ({ ...p, open: false, detached: false }))}
+                onReattach={() => setInsight((p) => ({ ...p, detached: false }))}
+              />
+            </ErrorBoundary>
           </DetachedRoot>
         </DetachedWindow>
       )}
@@ -1441,6 +1738,29 @@ export function TraceApp() {
           document.body
         )}
 
+      <PVSearchModal
+        key={pvSearch.openCount}
+        open={pvSearch.open}
+        plots={plots}
+        initialPlotId={pvSearch.plotId}
+        onAdd={(plotId, pvNames) => {
+          addSearchedPvs(plotId, pvNames);
+          closePvSearch();
+        }}
+        onClose={closePvSearch}
+      />
+
+      {configStoreOpen && (
+        <ConfigStoreModal
+          open={configStoreOpen}
+          plots={plots}
+          theme={colorMode}
+          onClose={() => setConfigStoreOpen(false)}
+          onLoaded={applyWorkspace}
+          onToast={showToast}
+        />
+      )}
+
       {elogConfig?.enabled && (
         <PostToElogModal
           open={elogModal.open}
@@ -1449,19 +1769,19 @@ export function TraceApp() {
           buildConfigFile={buildElogConfigFile}
           onClose={() => setElogModal((p) => ({ ...p, open: false }))}
           onPosted={(entry) =>
-            setElogToast({
+            showToast({
               kind: 'success',
               title: 'Posted to E-Log',
               subtitle: `Entry ${entry.id} created`,
             })
           }
           onPostFailed={(message) =>
-            setElogToast({ kind: 'error', title: 'E-Log post failed', subtitle: message })
+            showToast({ kind: 'error', title: 'E-Log post failed', subtitle: message })
           }
         />
       )}
 
-      {elogToast &&
+      {toast &&
         createPortal(
           <div
             style={{ position: 'fixed', top: 56, right: 16, zIndex: 9999 }}
@@ -1469,12 +1789,13 @@ export function TraceApp() {
             aria-live="polite"
           >
             <ToastNotification
-              kind={elogToast.kind}
-              title={elogToast.title}
-              subtitle={elogToast.subtitle}
-              timeout={elogToast.kind === 'success' ? 5000 : 0}
+              key={toast.seq}
+              kind={toast.kind}
+              title={toast.title}
+              subtitle={toast.subtitle}
+              timeout={toast.timeout ?? (toast.kind === 'success' ? 5000 : 0)}
               onClose={() => {
-                setElogToast(null);
+                setToast(null);
                 return true;
               }}
             />

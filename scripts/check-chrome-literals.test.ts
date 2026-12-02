@@ -8,12 +8,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   DEFAULT_FILES,
   GUARDED_TREES,
+  NAMED_COLOURS,
   REASONS,
   ROOT,
   check,
   defaultFiles,
   isLiteral,
   keyOf,
+  kindOf,
   parseAllow,
   scan,
   stripComments,
@@ -113,13 +115,19 @@ describe('parseAllow', () => {
     expect(() => parseAllow('src/App.css document background\n')).toThrow(/malformed/);
   });
 
-  it('keeps the vocabulary closed to the four reasons', () => {
+  it('keeps the vocabulary closed to the five reasons', () => {
     expect(REASONS).toEqual([
       'document background',
       '@media print',
       'widget prop default',
       'Carbon danger pair',
+      'not a style literal',
     ]);
+  });
+
+  it('accepts "not a style literal" as an allow-file reason', () => {
+    const allow = parseAllow('src/workbench/Example.tsx: not a style literal: 1\n');
+    expect([...allow]).toEqual([['src/workbench/Example.tsx: not a style literal', 1]]);
   });
 });
 
@@ -393,5 +401,382 @@ describe('command line', () => {
     const result = cli(path.join(ROOT, 'scripts', 'chrome-literals.allow'));
     expect(result.status).toBe(0);
     expect(result.stdout).toBe('0 exempt\n');
+  });
+});
+
+// Ordinary TypeScript and CSS must not be mistaken for a style literal; a real
+// one must still be found. `scan` is given the syntax of the file, as `check`
+// does from its extension.
+const lit = (text: string, kind: string, fontSize = false) =>
+  scan(text, { kind, fontSize }).hits.map((hit: { line: number }) => hit.line);
+
+describe('kindOf', () => {
+  it('reads the syntax from the extension', () => {
+    expect(kindOf('a/App.css')).toBe('css');
+    expect(kindOf('a/Panel.tsx')).toBe('tsx');
+    expect(kindOf('a/Panel.jsx')).toBe('tsx');
+    expect(kindOf('a/model.ts')).toBe('ts');
+    expect(kindOf('a/script.mjs')).toBe('ts');
+    expect(kindOf('scripts/chrome-literals.allow')).toBeUndefined();
+  });
+});
+
+describe('TypeScript: only string literals and style objects are scanned', () => {
+  it.each([
+    ['a type annotation', 'interface X { font: string; fontFamily: string }'],
+    ['a font size type', 'interface X { fontSize: number }'],
+    ['a ternary', 'const f = bold ? font : other;'],
+    ['a chart option number', 'const o = { textStyle: { fontSize: 12 } };'],
+    ['an object key named like a font', "const label = { fontSize: 'inherit' };"],
+    ['a string that only names a property', "const label = 'fontSize: 12';"],
+    ['a fragment link', 'const a = <a href="#a11">top</a>;'],
+    ['an aria reference', 'const a = <div aria-controls="#feed" id="#abc" />;'],
+    ['a selector lookup', "document.querySelector('#abc');"],
+    ['a selector list', "el.closest('#add, #bad');"],
+    ['an element lookup', "document.getElementById('#fade');"],
+    ['an id selector in matches', "el.matches('#dad');"],
+    ['a private field', 'class A { #bad = 1; get() { return this.#bad; } }'],
+    ['an issue number in an error', "throw new Error('see issue #123');"],
+    ['an issue number in prose', "const note = 'see issue #123 for details';"],
+    ['a hex-like object key', "const m = { '#fed': 1 };"],
+    ['a hex-like lookup key', "const v = m['#fed'];"],
+    ['a string literal type', "type Id = '#abc' | '#fed';"],
+    ['an import path', "import x from './pages/#abc';"],
+    ['a character entity', 'const s = <span>&#160;</span>;'],
+    ['a console message', "console.warn('colour #fff is not allowed');"],
+    ['JSX text', 'const p = <p>use #fff or #000</p>;'],
+  ])('passes %s', (_name, code) => {
+    expect(lit(code, 'tsx', true)).toEqual([]);
+  });
+
+  it('ignores a comment after an apostrophe in JSX text', () => {
+    expect(lit("const p = <p>Don't</p>; /* was #fff */\n", 'tsx')).toEqual([]);
+  });
+
+  it('ignores a comment after a backtick inside a regular expression', () => {
+    expect(lit('const r = /`/;\n// colour was #fff\nconst z = 1;\n', 'ts')).toEqual([]);
+  });
+
+  it('ignores a hex colour in a comment', () => {
+    expect(lit('// #fff\n/* #000 */\nconst a = 1;\n', 'ts')).toEqual([]);
+  });
+
+  it.each([
+    ['a colour string', "const c = '#ff0000';"],
+    ['a colour key', "const o = { color: '#fff' };"],
+    ['a JSX colour attribute', 'const a = <rect fill="#fff" />;'],
+    ['a style object', "const a = <i style={{ borderColor: '#da1e28' }} />;"],
+    ['a colour in a value', "const o = { border: '1px solid #525252' };"],
+    ['a colour inside a template', 'const o = `1px solid #525252 ${x}`;'],
+    ['a var fallback', "const o = { color: 'var(--cds-layer, #262626)' };"],
+    ['a colour in a JSON string', 'const j = \'{"color":"#fff"}\';'],
+    ['a CSS declaration in a string', "const css = 'color: #fff; margin: 0';"],
+    ['a font family', "const o = { fontFamily: 'IBM Plex Sans' };"],
+    ['a font shorthand', "const o = { font: '12px sans-serif' };"],
+    ['a font family in a CSS string', "const css = 'font-family: Arial';"],
+  ])('flags %s', (_name, code) => {
+    expect(lit(code, 'tsx')).toEqual([1]);
+  });
+
+  it('flags a font size or font family that is not a contract value, in a style object', () => {
+    expect(lit('const a = <i style={{ fontSize: 12 }} />;', 'tsx', true)).toEqual([1]);
+    expect(lit('const a = <i style={{ fontFamily: FONT }} />;', 'tsx')).toEqual([1]);
+    expect(lit("const o = { fontSize: '12px' };", 'ts', true)).toEqual([1]);
+    expect(lit("const o = { fontSize: '12px' };", 'ts')).toEqual([]);
+  });
+
+  it('passes the contract fonts and sizes, and inherit', () => {
+    const code = [
+      "const a = <i style={{ fontFamily: 'var(--canopy-font-mono)', fontSize: 'var(--canopy-text-sm)' }} />;",
+      "const b = { font: 'inherit', fontFamily: `var(--canopy-font-sans), ${x}` };",
+    ].join('\n');
+    expect(lit(code, 'tsx', true)).toEqual([]);
+  });
+
+  it('reports the line of a literal inside a multi-line template', () => {
+    expect(lit('const css = `\n  a {\n    color: #fff;\n  }\n`;\n', 'ts')).toEqual([3]);
+  });
+
+  it('honours the marker on the line before', () => {
+    const code = "// canopy-allow-literal: Carbon danger pair\nconst c = '#da1e28';\n";
+    expect(scan(code, { kind: 'ts' })).toEqual({
+      hits: [],
+      exempt: [{ line: 2, reason: 'Carbon danger pair' }],
+    });
+  });
+});
+
+describe('CSS: only declaration values are scanned', () => {
+  it.each([
+    ['an id selector', '#feed {\n  margin: 0;\n}\n'],
+    ['an id selector with a pseudo-class', 'a#add:hover,\n#bad > .x {\n  margin: 0;\n}\n'],
+    ['a fragment reference', '.m {\n  mask: url(#fade);\n  filter: url(#dad);\n}\n'],
+    ['a quoted string', '.m::after {\n  content: "#fed";\n}\n'],
+    ['a contract colour', '.m {\n  color: var(--canopy-text-primary);\n}\n'],
+  ])('passes %s', (_name, css) => {
+    expect(lit(css, 'css')).toEqual([]);
+  });
+
+  it('flags a hex colour in a declaration, and in a one-line rule', () => {
+    expect(lit('.a {\n  color: #da1e28;\n}\n', 'css')).toEqual([2]);
+    expect(lit('#feed { color: #fff }\n', 'css')).toEqual([1]);
+    expect(lit('.a {\n  --accent: #0f62fe;\n}\n', 'css')).toEqual([2]);
+  });
+
+  it('flags a hex colour fallback and a value that spans lines', () => {
+    expect(lit('.a {\n  color: var(--cds-text, #262626);\n}\n', 'css')).toEqual([2]);
+    expect(
+      lit('.a {\n  box-shadow:\n    0 0 1px var(--x),\n    0 0 2px #000;\n}\n', 'css')
+    ).toEqual([4]);
+  });
+
+  it('flags a non-contract font, and a font size only where it is gated', () => {
+    expect(lit('.a {\n  font-family: Arial;\n}\n', 'css')).toEqual([2]);
+    expect(lit('.a {\n  font-size: 12px;\n}\n', 'css')).toEqual([]);
+    expect(lit('.a {\n  font-size: 12px;\n}\n', 'css', true)).toEqual([2]);
+    expect(
+      lit('.a {\n  font: inherit;\n  font-family: var(--canopy-font-mono);\n}\n', 'css', true)
+    ).toEqual([]);
+  });
+
+  it('ignores a comment', () => {
+    expect(lit('/* color: #fff */\n.a { margin: 0; } /* #000 */\n', 'css')).toEqual([]);
+  });
+});
+
+describe('check reads the syntax from the extension', () => {
+  const files: Record<string, string> = {
+    'Link.tsx': 'export const A = () => <a href="#a11">top</a>;\n',
+    'Dot.tsx': "export const c = '#ff0000';\n",
+    'ids.css': '#feed {\n  margin: 0;\n}\n',
+  };
+  const go = (name: string) =>
+    check([fixture(name)], {
+      full: false,
+      allowText: '',
+      read: (file: string) => files[path.basename(file)],
+    });
+
+  it('passes a fragment link and an id selector', () => {
+    expect(go('Link.tsx').errors).toEqual([]);
+    expect(go('ids.css').errors).toEqual([]);
+  });
+
+  it('fails a colour string', () => {
+    expect(go('Dot.tsx').errors).toEqual(["fixtures/Dot.tsx:1: export const c = '#ff0000';"]);
+  });
+});
+
+describe('command line, by file type', () => {
+  let dir: string;
+  beforeAll(() => {
+    dir = mkdtempSync(path.join(os.tmpdir(), 'chrome-literals-cli-'));
+    writeFileSync(path.join(dir, 'ok.tsx'), 'export const A = () => <a href="#a11">top</a>;\n');
+    writeFileSync(path.join(dir, 'bad.tsx'), "export const c = '#ff0000';\n");
+    writeFileSync(path.join(dir, 'ids.css'), '#feed {\n  margin: 0;\n}\n');
+    writeFileSync(path.join(dir, 'bad.css'), '.a {\n  color: #da1e28;\n}\n');
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const cli = (name: string) =>
+    spawnSync(process.execPath, [SCRIPT, path.join(dir, name)], { encoding: 'utf8', cwd: '/' });
+
+  it('exits 0 for an id fragment and an id selector', () => {
+    expect(cli('ok.tsx').status).toBe(0);
+    expect(cli('ids.css').status).toBe(0);
+  });
+
+  it('exits 1 for a hex colour in a string and in a declaration', () => {
+    expect(cli('bad.tsx').status).toBe(1);
+    expect(cli('bad.css').status).toBe(1);
+  });
+});
+
+describe('colour functions and colour names', () => {
+  it.each([
+    'rgb(255, 0, 0)',
+    'rgb(255 0 0 / 50%)',
+    'RGB(1,2,3)',
+    'rgba(0, 0, 0, 0.5)',
+    'hsl(0 100% 50%)',
+    'hsla(0, 0%, 0%, 1)',
+    'hwb(0 0% 0%)',
+    'lab(50% 40 59)',
+    'lch(50% 80 30)',
+    'oklab(60% 0.1 0.1)',
+    'oklch(60% 0.2 30)',
+    'color(display-p3 1 0 0)',
+    'color(srgb 1 0 0)',
+  ])('flags %s in a stylesheet and in a string', (fn) => {
+    expect(lit(`.a {\n  color: ${fn};\n}\n`, 'css')).toEqual([2]);
+    expect(lit(`.a {\n  border: 1px solid ${fn};\n}\n`, 'css')).toEqual([2]);
+    expect(lit(`const o = { color: '${fn}' };`, 'ts')).toEqual([1]);
+    expect(lit(`const css = 'background: ${fn}';`, 'ts')).toEqual([1]);
+    expect(lit(`const c = <i style={{ background: \`${fn}\` }} />;`, 'tsx')).toEqual([1]);
+  });
+
+  it('flags a colour function on any line of raw text', () => {
+    expect(isLiteral('color: rgb(255, 0, 0);')).toBe(true);
+    expect(isLiteral("fill: 'hsl(0 100% 50%)',")).toBe(true);
+  });
+
+  it('flags a colour function that has no declaration around it', () => {
+    expect(lit("const c = 'rgba(0, 0, 0, 0.5)';", 'ts')).toEqual([1]);
+    expect(lit('const g = `linear-gradient(rgb(0 0 0), #fff)`;', 'ts')).toEqual([1]);
+  });
+
+  it('passes a colour function that takes a variable, and similar names', () => {
+    const css = [
+      '.a {',
+      '  color: rgb(var(--canopy-rgb) / 50%);',
+      '  background: color-mix(in srgb, var(--canopy-surface) 50%, transparent);',
+      '  border-color: currentcolor;',
+      '  fill: transparent;',
+      '}',
+    ].join('\n');
+    expect(lit(css, 'css')).toEqual([]);
+    expect(lit("const f = rgbToHex('x') + getRgb(1) + colour(2);", 'ts')).toEqual([]);
+  });
+
+  const NAMES = NAMED_COLOURS as string[];
+
+  it('knows all 148 CSS colour names', () => {
+    expect(NAMES).toHaveLength(148);
+    expect(new Set(NAMES).size).toBe(148);
+    expect(NAMES).toEqual(expect.arrayContaining(['red', 'rebeccapurple', 'lightgoldenrodyellow']));
+    expect(NAMES.every((name) => /^[a-z]+$/.test(name))).toBe(true);
+  });
+
+  it('flags every colour name as a colour, in a stylesheet and in a string', () => {
+    for (const name of NAMES) {
+      expect(lit(`.a {\n  color: ${name};\n}\n`, 'css'), `css ${name}`).toEqual([2]);
+      expect(lit(`const o = { backgroundColor: '${name}' };`, 'ts'), `ts ${name}`).toEqual([1]);
+    }
+  });
+
+  it.each([
+    ['a colour in a shorthand', '.a {\n  border: 1px solid red;\n}\n'],
+    ['a second colour on the line', '.a {\n  color: var(--x); background: white;\n}\n'],
+    ['a gradient', '.a {\n  background: linear-gradient(to right, navy, tan);\n}\n'],
+    ['a custom property', '.a {\n  --accent: orange;\n}\n'],
+    [
+      'a shadow over several lines',
+      '.a {\n  box-shadow:\n    0 0 1px var(--x),\n    0 0 2px black;\n}\n',
+    ],
+    ['a capitalised name', '.a {\n  COLOR: RED;\n}\n'],
+    ['a name with a fallback', '.a {\n  color: var(--x, red);\n}\n'],
+    ['!important', '.a {\n  color: red !important;\n}\n'],
+  ])('flags %s', (_name, css) => {
+    expect(lit(css, 'css').length).toBe(1);
+  });
+
+  it.each([
+    ['white-space', '.a {\n  white-space: nowrap;\n}\n'],
+    [
+      'a name inside a custom property name',
+      '.a {\n  color: var(--x-red);\n  border: 1px solid var(--red-border);\n}\n',
+    ],
+    ['a class selector', '.redirect,\n.red,\n.a.tan:hover {\n  margin: 0;\n}\n'],
+    ['a selector with a colon', 'a:red,\n.b:not(.red) {\n  margin: 0;\n}\n'],
+    ['a name in a url', '.a {\n  background: url(red.png) no-repeat;\n}\n'],
+    ['a name in quoted text', '.a::after {\n  content: "red";\n}\n'],
+    [
+      'a keyword that merely starts with a name',
+      '.a {\n  animation: tangent 1s;\n  border-style: solid;\n}\n',
+    ],
+    [
+      'a name in a property that has no colour',
+      '.a {\n  animation-name: red;\n  grid-area: tan;\n}\n',
+    ],
+    ['a name in a comment', '.a {\n  /* color: red */\n  margin: 0; /* white */\n}\n'],
+    ['inherit and none', '.a {\n  color: inherit;\n  border: none;\n  background: none;\n}\n'],
+  ])('passes %s', (_name, css) => {
+    expect(lit(css, 'css')).toEqual([]);
+  });
+
+  it.each([
+    ['a variant prop', 'const a = <Tag type="red">x</Tag>;'],
+    ['a kind prop', "const a = <Tag kind='red' />;"],
+    ['a class name', 'const a = <i className="red tan" />;'],
+    ['a data attribute', 'const a = <i data-colour="red" />;'],
+    ['an identifier', 'const red = 1; const white = red + 1;'],
+    ['a variant key', "const o = { variant: 'red', tone: 'white' };"],
+    ['a union type', "type Tone = 'red' | 'white';"],
+    ['a union type on a colour key', "interface S { color: 'red' | 'white' }"],
+    ['a lookup key', "const v = tones['red'];"],
+    ['a selector', "document.querySelector('.red');"],
+    ['an error message', "throw new Error('color red is not allowed');"],
+    ['a comment', '// color: red\nconst a = 1;'],
+    ['JSX text', 'const a = <p>colour: red</p>;'],
+    ['a name inside a longer word', "const o = { color: 'redirect', fill: 'tangent' };"],
+    ['a variable colour', 'const o = { color: red, fill: white };'],
+    [
+      'a contract colour',
+      "const o = { color: 'var(--canopy-text-primary)', fill: 'currentColor' };",
+    ],
+    ['a url fragment', "const o = { fill: 'url(#a11)' };"],
+  ])('passes %s in TypeScript', (_name, code) => {
+    expect(lit(code, 'tsx')).toEqual([]);
+  });
+
+  it.each([
+    ['a colour attribute', 'const a = <rect fill="red" />;'],
+    ['an expression attribute', "const a = <rect stroke={'white'} />;"],
+    ['a stop colour', 'const a = <stop stopColor="gold" />;'],
+    ['a colour key', "const o = { color: 'red' };"],
+    ['a quoted colour key', "const o = { 'background-color': 'white' };"],
+    ['a style object', "const a = <i style={{ borderColor: 'tan' }} />;"],
+    ['a conditional value', "const o = { color: dark ? 'white' : 'black' };"],
+    ['a value in a shorthand', "const o = { border: '1px solid red' };"],
+    ['a canvas assignment', "ctx.fillStyle = 'red';"],
+    ['an element style assignment', "el.style.backgroundColor = 'white';"],
+    ['a template value', 'const o = { color: `${x}, red` };'],
+    ['a CSS declaration in a string', "const css = 'color: red; margin: 0';"],
+  ])('flags %s in TypeScript', (_name, code) => {
+    expect(lit(code, 'tsx')).toEqual([1]);
+  });
+
+  it('flags a colour name only where the syntax is known', () => {
+    expect(scan('.a { color: red; }\n').hits).toEqual([]);
+    expect(scan('.a { color: red; }\n', { kind: 'css' }).hits).toEqual([
+      { line: 1, text: '.a { color: red; }' },
+    ]);
+  });
+
+  it('honours the marker on a colour function and a colour name', () => {
+    const css =
+      '/* canopy-allow-literal: @media print */\n.a { color: black; }\n.b { color: rgb(0 0 0); }\n';
+    expect(scan(css, { kind: 'css' })).toEqual({
+      hits: [{ line: 3, text: '.b { color: rgb(0 0 0); }' }],
+      exempt: [{ line: 2, reason: '@media print' }],
+    });
+  });
+
+  it('fails check() and the command line for them', () => {
+    const files: Record<string, string> = {
+      'Name.css': '.a {\n  color: red;\n}\n',
+      'Fn.tsx': "export const o = { color: 'rgb(1, 2, 3)' };\n",
+    };
+    const result = check([fixture('Name.css'), fixture('Fn.tsx')], {
+      full: false,
+      allowText: '',
+      read: (file: string) => files[path.basename(file)],
+    });
+    expect(result.errors).toEqual([
+      'fixtures/Name.css:2: color: red;',
+      "fixtures/Fn.tsx:1: export const o = { color: 'rgb(1, 2, 3)' };",
+    ]);
+
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'chrome-literals-colour-'));
+    try {
+      writeFileSync(path.join(dir, 'a.css'), files['Name.css']);
+      const run = spawnSync(process.execPath, [SCRIPT, path.join(dir, 'a.css')], {
+        encoding: 'utf8',
+        cwd: '/',
+      });
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain('a.css:2: color: red;');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

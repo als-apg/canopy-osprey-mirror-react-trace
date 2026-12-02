@@ -103,8 +103,7 @@ function rectOf(cmp: unknown): GridRect | null {
     const r = (
       cmp as { coordinateSystem?: { getRect?(): unknown } } | undefined
     )?.coordinateSystem?.getRect?.() as
-      | { x?: unknown; y?: unknown; width?: unknown; height?: unknown }
-      | undefined;
+      { x?: unknown; y?: unknown; width?: unknown; height?: unknown } | undefined;
     if (
       r &&
       typeof r.x === 'number' &&

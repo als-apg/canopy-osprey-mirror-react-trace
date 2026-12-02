@@ -114,7 +114,7 @@ describe('the grid inset under a wrapped legend', () => {
     const plot = base();
     const layout = layoutAt(plot, 4000);
     expect(layout).toBe(ONE_ROW_LEGEND);
-    expect(plotLayout([], undefined, layout).gridBottom).toBe(GRID_BOTTOM);
+    expect(plotLayout([], 0, undefined, layout).gridBottom).toBe(GRID_BOTTOM);
     expect(optionOf(plot, layout).grid.bottom).toBe(GRID_BOTTOM);
   });
 
@@ -143,7 +143,7 @@ describe('the grid inset under a wrapped legend', () => {
       seen.add(layout.rows);
       const inset = GRID_BOTTOM + 22 * (layout.rows - 1);
       expect(optionOf(plot, layout).grid.bottom).toBe(inset);
-      expect(plotLayout([], undefined, layout).gridBottom).toBe(inset);
+      expect(plotLayout([], 0, undefined, layout).gridBottom).toBe(inset);
     }
     expect(seen.size).toBeGreaterThanOrEqual(4);
   });

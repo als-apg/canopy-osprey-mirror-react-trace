@@ -25,13 +25,7 @@ export type TraceQueryKey = 'pv' | 'range';
 
 /** A slot of annotations/config.ts's `DrawingTuple`, by its label. */
 export type DrawingSlot =
-  | 'kindCode'
-  | 'points'
-  | 'axisIndex'
-  | 'traceIndex'
-  | 'color'
-  | 'text'
-  | 'flags';
+  'kindCode' | 'points' | 'axisIndex' | 'traceIndex' | 'color' | 'text' | 'flags';
 
 export type FieldClass =
   | { class: 'plot'; scope: PlotConfigScope; key: string }
@@ -46,6 +40,7 @@ const drawing = (slot: DrawingSlot): FieldClass => ({ class: 'drawing', slot });
 const SESSION_STATE = 'session state: not serialized, every opening tracks now';
 const FILE_ONLY = 'file-only in .trc.json';
 const NO_SETTING = 'holds no setting';
+const HIDE_ALL = "session state: the plot's hide-all, never serialized";
 
 /** Every Trace schema field id → what it rides in. Keyed by id: shared fields appear once. */
 export const TRACE_FIELD_TABLE: Readonly<Record<string, FieldClass>> = {
@@ -63,9 +58,12 @@ export const TRACE_FIELD_TABLE: Readonly<Record<string, FieldClass>> = {
   'tidy-rulers': plot('plot', 'tidyRulers'),
   'show-legend-value': plot('plot', 'showLegendValue'),
   'pin-data-window': plot('plot', 'pinDataWindow'),
+  'dock-readout': plot('plot', 'dockReadout'),
   'show-status-line': plot('plot', 'showStatusLine'),
   'show-tooltip': plot('plot', 'showTooltip'),
   'drag-mode': plot('plot', 'dragMode'),
+  'show-drawing-tools': plot('plot', 'showDrawingTools'),
+  'show-drawings': session(HIDE_ALL),
   'show-x-gridlines': plot('plot', 'showXGridlines'),
   'show-y-gridlines': plot('plot', 'showYGridlines'),
   'grid-style': plot('plot', 'gridStyle'),
@@ -102,14 +100,20 @@ export const TRACE_FIELD_TABLE: Readonly<Record<string, FieldClass>> = {
   'trace-color': plot('trace', 'color'),
   'use-live': plot('trace', 'useLive'),
   'use-archive': plot('trace', 'useArchive'),
+  'data-points': session(NO_SETTING),
   'live-status': session(NO_SETTING),
+  'live-severity': session(NO_SETTING),
+  'live-error': session(NO_SETTING),
   'archive-status': session(NO_SETTING),
+  'archive-source': session(NO_SETTING),
+  'archive-error': session(NO_SETTING),
   'inspect-data': session(NO_SETTING),
   'create-formula': session(NO_SETTING),
   'live-retention': session(FILE_ONLY),
   'curve-archiver': plot('trace', 'archiver'),
   'show-archive-band': plot('trace', 'showArchiveBand'),
   'optimized-bins': plot('trace', 'optimizedDataBins'),
+  'break-on-gaps': session(FILE_ONLY),
   'line-type': plot('trace', 'lineType'),
   'line-width': plot('trace', 'lineWidth'),
   'line-style': plot('trace', 'lineStyle'),

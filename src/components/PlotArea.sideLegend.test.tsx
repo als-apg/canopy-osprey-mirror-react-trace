@@ -4,7 +4,7 @@
 // it in a wide panel and below it in a narrow one; a row puts its curve in
 // focus, which moves the ruler when Rulers is on "Focused curve", and in that
 // mode so does an entry of the legend below the plot (in any other mode that
-// click is left to the chart); and an image of the plot shows the chart's own
+// click does nothing); and an image of the plot shows the chart's own
 // legend. Mounts SinglePlot over the fake-instance pattern of
 // PlotArea.focus.test.tsx.
 import { useState } from 'react';
@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
 import { fireEvent } from '@testing-library/dom';
 import type { PngSource } from '../io/exportPlotImage';
+import { chartStub, fireChartEvent } from '../test/chartStub';
 import type { Axis, Plot, PVTrace } from '../types';
 import { SinglePlot } from './PlotArea';
 
@@ -20,8 +21,6 @@ const PNG = 'data:image/png;base64,iVBORw0KGgo=';
 const { fakeInstance, chart } = vi.hoisted(() => {
   const isX = (f: unknown) => typeof f === 'object' && f !== null && 'xAxisIndex' in f;
   const chart = {
-    // The handlers SinglePlot gives the chart (`onEvents`).
-    events: {} as Record<string, (params: unknown) => void>,
     // The chart legend's `show`, as the plot's option leaves it and as a
     // capture changes it; `captured` is what it was whenever an image was taken.
     legendShown: false,
@@ -51,23 +50,14 @@ const { fakeInstance, chart } = vi.hoisted(() => {
   return { fakeInstance, chart };
 });
 
-vi.mock('echarts-for-react', async () => {
-  const React = await import('react');
-  class MockECharts extends React.Component<{
-    onEvents?: Record<string, (params: unknown) => void>;
-    option?: { legend?: { show?: boolean } };
-  }> {
-    getEchartsInstance() {
-      return fakeInstance;
-    }
-    render() {
-      chart.events = this.props.onEvents ?? {};
-      chart.legendShown = this.props.option?.legend?.show === true;
-      return React.createElement('div', { 'data-mock-echarts': '' });
-    }
-  }
-  return { default: MockECharts };
-});
+vi.mock('@slaclab/canopy-charts', async (importOriginal) =>
+  (await import('../test/chartStub')).mockCanopyCharts(importOriginal)
+);
+chartStub.instance = fakeInstance;
+// Each render sets the plot's option: the chart legend is shown as it says.
+chartStub.onRender = (props) => {
+  chart.legendShown = (props.option as { legend?: { show?: boolean } }).legend?.show === true;
+};
 
 // jsdom decodes no image, so composing the drawing overlay onto the chart's
 // PNG would never finish: the chart's image stands for the composed one.
@@ -193,7 +183,7 @@ function mountPlot(plot: Plot) {
       [...container.querySelectorAll<HTMLElement>('[data-axis-badge]')].map(
         (b) => b.dataset.axisBadge
       ),
-    chartEl: container.querySelector('[data-mock-echarts]') as HTMLElement,
+    chartEl: container.querySelector('[data-testid="chart"]') as HTMLElement,
     onFocusTrace,
     source: () => sources[sources.length - 1],
   };
@@ -201,7 +191,6 @@ function mountPlot(plot: Plot) {
 
 beforeEach(() => {
   observed.clear();
-  chart.events = {};
   chart.legendShown = false;
   chart.captured = [];
   chart.setOptionCalls = 0;
@@ -371,7 +360,7 @@ describe('a click on an entry of the legend below the plot', () => {
     );
     const reachedChart = vi.fn();
     chartEl.addEventListener('click', reachedChart);
-    act(() => chart.events.mouseover(entry('PV:t2')));
+    act(() => fireChartEvent('mouseover', entry('PV:t2')));
     fireEvent.click(chartEl);
     expect(onFocusTrace).toHaveBeenCalledTimes(1);
     expect(onFocusTrace).toHaveBeenLastCalledWith('t2');
@@ -383,15 +372,17 @@ describe('a click on an entry of the legend below the plot', () => {
   it.each([
     ['unset', undefined],
     ['all axes', 'all' as const],
-  ])('with rulers %s is left to the chart and moves no focus', (_n, mode) => {
+  ])('with rulers %s does nothing: no focus moves, and no curve is toggled', (_n, mode) => {
     const { chartEl, onFocusTrace, rulers } = mountPlot(
       makePlot({ legendPlacement: undefined, rulers: mode })
     );
     const reachedChart = vi.fn();
     chartEl.addEventListener('click', reachedChart);
-    act(() => chart.events.mouseover(entry('PV:t2')));
+    act(() => fireChartEvent('mouseover', entry('PV:t2')));
     fireEvent.click(chartEl);
-    expect(reachedChart).toHaveBeenCalledTimes(1);
+    // The chart never sees a click on an entry, in any mode
+    // (PlotArea.legendClick.test.tsx).
+    expect(reachedChart).not.toHaveBeenCalled();
     expect(onFocusTrace).not.toHaveBeenCalled();
     expect(rulers()).toEqual(['ax1', 'ax2']);
   });
@@ -403,8 +394,8 @@ describe('a click on an entry of the legend below the plot', () => {
     const reachedChart = vi.fn();
     chartEl.addEventListener('click', reachedChart);
     fireEvent.click(chartEl);
-    act(() => chart.events.mouseover(entry('PV:t2')));
-    act(() => chart.events.mouseout(entry('PV:t2')));
+    act(() => fireChartEvent('mouseover', entry('PV:t2')));
+    act(() => fireChartEvent('mouseout', entry('PV:t2')));
     fireEvent.click(chartEl);
     expect(reachedChart).toHaveBeenCalledTimes(2);
     expect(onFocusTrace).not.toHaveBeenCalled();

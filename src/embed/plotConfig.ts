@@ -115,15 +115,19 @@ export interface PlotConfig {
   showLegendValue?: boolean;
   /** ✚ Pinned hover readout; written only when on. */
   pinDataWindow?: boolean;
+  /** ✚ Hover readout docked in a corner; off (following the cursor) by default, written only when on. */
+  dockReadout?: boolean;
   /** ✚ Status line; on by default, written only when off. */
   showStatusLine?: boolean;
   /** Hover read-out; on by default, written only when off. */
   showTooltip?: boolean;
+  /** ✚ Drawing tools (the drawing rail); on by default, written only when off. */
+  showDrawingTools?: boolean;
   /** Left-drag in the plot; zoom by default, written only as "pan" ("zoom" still reads). */
   dragMode?: DragMode;
   showXGridlines?: boolean;
   showYGridlines?: boolean;
-  /** Off by default, written only when on (a written `false` still reads). */
+  /** On by default, as on main; written only when off (a written `true` still reads). */
   showCrosshair?: boolean;
   gridStyle?: Plot['gridStyle'];
   gridOpacity?: number;
@@ -152,7 +156,7 @@ export const PLOT_DEFAULTS = {
   showLegend: true,
   showXGridlines: true,
   showYGridlines: true,
-  showCrosshair: false,
+  showCrosshair: true,
   gridStyle: 'solid',
   gridOpacity: 1,
   tickFontSize: 11,
@@ -290,8 +294,10 @@ export interface PlotConfigSource {
   tidyRulers?: boolean;
   showLegendValue?: boolean;
   pinDataWindow?: boolean;
+  dockReadout?: boolean;
   showStatusLine?: boolean;
   showTooltip?: boolean;
+  showDrawingTools?: boolean;
   dragMode?: DragMode;
   showXGridlines?: boolean;
   showYGridlines?: boolean;
@@ -425,8 +431,10 @@ export function plotConfigOf(
   if (plot.tidyRulers === true) config.tidyRulers = true;
   if (plot.showLegendValue === true) config.showLegendValue = true;
   if (plot.pinDataWindow === true) config.pinDataWindow = true;
+  if (plot.dockReadout === true) config.dockReadout = true;
   if (plot.showStatusLine === false) config.showStatusLine = false;
   if (plot.showTooltip === false) config.showTooltip = false;
+  if (plot.showDrawingTools === false) config.showDrawingTools = false;
   if (plot.dragMode !== undefined && plot.dragMode !== TRACE_DEFAULT_DRAG) {
     config.dragMode = plot.dragMode;
   }
@@ -547,8 +555,10 @@ const PLOT_CHECKS: Record<string, Check> = {
   tidyRulers: bool,
   showLegendValue: bool,
   pinDataWindow: bool,
+  dockReadout: bool,
   showStatusLine: bool,
   showTooltip: bool,
+  showDrawingTools: bool,
   dragMode: oneOf(DRAG_MODES),
   showXGridlines: bool,
   showYGridlines: bool,
@@ -602,6 +612,21 @@ const TRACE_CHECKS: Record<string, Check> = {
   symbolShape: oneOf(SYMBOL_SHAPES),
   symbolSize: between(1, 50),
 };
+
+/**
+ * Whether `value` is a valid `plot=` value of plot field `key`: the link's own
+ * check, which the site defaults (src/site) apply to the keys they share.
+ */
+export function isPlotFieldValue(key: keyof PlotConfig, value: unknown): boolean {
+  const check = PLOT_CHECKS[key];
+  return check !== undefined && check(value);
+}
+
+/** Whether `value` is a valid `plot=` value of trace field `key` (as {@link isPlotFieldValue}). */
+export function isTraceFieldValue(key: keyof TraceConfig, value: unknown): boolean {
+  const check = TRACE_CHECKS[key];
+  return check !== undefined && check(value);
+}
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -732,6 +757,10 @@ export function applyPlotConfig(
   for (const trace of out.traces) if (trace.description === '') delete trace.description;
   // The drag mode is stored only off Trace's default.
   if (out.dragMode === TRACE_DEFAULT_DRAG) delete out.dragMode;
+  // Drawing tools are stored only off.
+  if (out.showDrawingTools !== false) delete out.showDrawingTools;
+  // The docked readout is stored only on.
+  if (out.dockReadout !== true) delete out.dockReadout;
   // Raw tuples never reach the Plot: decoded against the rebuilt axes and traces.
   if (drawings !== undefined) {
     out = withAnnotations(

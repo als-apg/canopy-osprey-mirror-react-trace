@@ -265,9 +265,13 @@ describe('placement contract (scene 7)', () => {
     hide: [true, false],
     remove: [true, false],
     'move-to-axis': [true, false],
+    'move-to-plot': [true, false],
     'reset-zoom': [false, true],
     rulers: [false, true],
     legend: [false, true],
+    'edit-drawing': [false, false],
+    'lock-drawing': [false, false],
+    'delete-drawing': [false, false],
   };
 
   it('every action is placed, and only where the table puts it', () => {

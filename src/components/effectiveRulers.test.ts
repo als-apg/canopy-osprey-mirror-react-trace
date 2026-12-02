@@ -125,7 +125,7 @@ describe('the curve in focus', () => {
 describe('the layout in focus mode', () => {
   const plot: Plot = { ...rulerRangePlot(), rulers: 'focus' };
   const visibleAxes = plot.axes.filter((a) => a.visible);
-  const layoutFor = (traceId: string) => plotLayout(visibleAxes, rulerSettings(plot, traceId));
+  const layoutFor = (traceId: string) => plotLayout(visibleAxes, 0, rulerSettings(plot, traceId));
 
   it('has axes on both sides to begin with', () => {
     expect(new Set(visibleAxes.map((a) => a.orientation))).toEqual(new Set(['left', 'right']));
@@ -162,7 +162,7 @@ describe('the layout in focus mode', () => {
   });
 
   it('gives all eleven axes a ruler again without the setting', () => {
-    const all = plotLayout(visibleAxes, rulerSettings({ ...plot, rulers: undefined }));
+    const all = plotLayout(visibleAxes, 0, rulerSettings({ ...plot, rulers: undefined }));
     expect(all.sideMap.size).toBe(visibleAxes.length);
     expect(all).toEqual(plotLayout(visibleAxes));
   });
@@ -191,7 +191,7 @@ describe('hit zones', () => {
   });
 
   it('follow the axis in focus: its band is the left margin, its slot in the option its own', () => {
-    const layout = plotLayout(axes, { mode: 'focus', focusAxisId: 'r1' });
+    const layout = plotLayout(axes, 0, { mode: 'focus', focusAxisId: 'r1' });
     const zones = axisHitZonesOf(axes, layout);
     expect(zones).toEqual([
       { axisId: 'r1', yAxisIndex: 1, logScale: true, autoScale: false, side: 'left', sideIndex: 0 },
@@ -203,7 +203,7 @@ describe('hit zones', () => {
   });
 
   it('reach an axis that hides its ruler once it is in focus', () => {
-    const zones = axisHitZonesOf(axes, plotLayout(axes, { mode: 'focus', focusAxisId: 'n1' }));
+    const zones = axisHitZonesOf(axes, plotLayout(axes, 0, { mode: 'focus', focusAxisId: 'n1' }));
     expect(zones.map((z) => z.axisId)).toEqual(['n1']);
   });
 });

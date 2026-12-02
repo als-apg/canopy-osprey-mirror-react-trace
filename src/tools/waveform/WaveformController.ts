@@ -21,6 +21,22 @@
 // that bypasses `hz` and Pause (paused, the live frames stay frozen), so the
 // Snapshot click re-zeroes Δ at once.
 //
+// Memory: a live curve's ring keeps max(persistence, average) frames, within
+// an equal share of `RING_SAMPLE_BUDGET` samples among the live curves
+// (`budgetedRingCapacity`). The cap follows each ring's frame length, so it is
+// re-applied when a frame of a new length arrives and on every state change;
+// a trimmed curve carries `historyLimit` in its summary, and the model says so.
+//
+// Metadata: each live and reference PV has its own window
+// (`WAVEFORM_META_TIMEOUT_MS`), armed when it joins the state and ended by
+// its metadata, by a disconnected report without metadata, or by the timer.
+// The axis unit waits only for PVs still inside their window (model.ts), so
+// one PV that never answers holds the others for at most one window. Windows
+// are tracked per PV, not per PV list, so `dispose()` (StrictMode's double
+// mount) clears the timers and the next `setState` re-arms them. A hidden PV
+// has no listener; its window still runs so it cannot hold the axis forever,
+// and when it is listened to again without metadata it gets a new window.
+//
 // Frames are published at full range and pre-Δ (the ring mean when Average >
 // 1): element range, Δ and decimation are applied downstream by the option
 // builder. `captureSnapshot` returns, for `edit.setSnapshot`, every visible
@@ -35,7 +51,15 @@
 import { HarePVService, type PVData, type PVListener } from '@slaclab/canopy-client';
 import { hareServiceOptions } from '../shared/canopyServices';
 import type { SnapshotInput } from './edit';
-import { CurveBuffers, FrameRing, RollingWindow, ringCapacity, type RollingFrame } from './frames';
+import {
+  CurveBuffers,
+  FrameRing,
+  RING_SAMPLE_BUDGET,
+  RollingWindow,
+  budgetedRingCapacity,
+  ringCapacity,
+  type RollingFrame,
+} from './frames';
 import {
   deriveWaveformModel,
   sameData,
@@ -46,7 +70,7 @@ import {
 import type { WaveformCurveFrames, WaveformPlotFrames } from './plotOption';
 import { MAX_HZ, defaultWaveformState, type WaveformState } from './query';
 
-/** No metadata within this window: the axis unit is decided with what arrived. */
+/** A PV's metadata window: past it, the PV counts as having no unit and gets a status. */
 export const WAVEFORM_META_TIMEOUT_MS = 3000;
 
 /** What the controller needs of a PV service: listeners and the meta cache. */
@@ -72,6 +96,8 @@ export interface WaveformControllerOptions {
   /** Timers, for the metadata timeout only. */
   setTimer?: (cb: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
+  /** Samples the live curves' rings may hold together (`RING_SAMPLE_BUDGET` by default). */
+  ringSampleBudget?: number;
   /** The page is visible at construction (default true). */
   visible?: boolean;
   /** The page is wanted at construction (default true). */
@@ -135,6 +161,7 @@ export class WaveformController {
   private readonly cancelFrame: (handle: number) => void;
   private readonly setTimer: (cb: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
+  private readonly ringSampleBudget: number;
 
   private state: WaveformState = defaultWaveformState();
   private pageWanted: boolean;
@@ -147,10 +174,10 @@ export class WaveformController {
   /** The averaging buffers' arrays: reused per publish, so a snapshot copies them. */
   private readonly averaged = new WeakSet<Float64Array>();
   private readonly meta: Record<string, WaveformPvMeta | undefined> = {};
-  private metaTimedOut = false;
-  private metaTimer: unknown = undefined;
-  /** The live and reference PVs the metadata decision last covered, in order. */
-  private metaKey = '';
+  /** Per PV in its metadata window, its timer. */
+  private readonly metaTimers = new Map<string, unknown>();
+  /** PVs whose metadata window ended without metadata. */
+  private readonly metaExpired: Record<string, boolean | undefined> = {};
 
   /** A frame was ingested since the last publish. */
   private dirty = false;
@@ -180,6 +207,7 @@ export class WaveformController {
     this.setTimer = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
     this.clearTimer =
       options.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
+    this.ringSampleBudget = options.ringSampleBudget ?? RING_SAMPLE_BUDGET;
     this.visible = options.visible ?? true;
     this.pageWanted = options.wanted ?? true;
     this.model = this.derive();
@@ -218,7 +246,6 @@ export class WaveformController {
     this.state = state;
     this.disposed = false;
     this.sync();
-    this.syncMetaTimer();
     this.updateModel();
     if (referenceChanged(prev.reference, state.reference)) this.forcePublish();
   }
@@ -274,7 +301,8 @@ export class WaveformController {
       state: { ...this.state, delta: false },
       rings: this.summaries(),
       meta: this.meta,
-      metaTimedOut: this.metaTimedOut,
+      metaTimedOut: false,
+      metaExpired: this.metaExpired,
       rolling: this.rollingCounts(),
     });
     const seconds = rollingSecondsOf(this.state);
@@ -308,42 +336,56 @@ export class WaveformController {
   dispose(): void {
     this.disposed = true;
     this.cancelScheduled();
-    if (this.metaTimer !== undefined) {
-      this.clearTimer(this.metaTimer);
-      this.metaTimer = undefined;
-    }
+    for (const timer of this.metaTimers.values()) this.clearTimer(timer);
+    this.metaTimers.clear();
     for (const [pv, entry] of this.entries) this.release(pv, entry);
     this.owned?.disconnect();
   }
 
   // ── Listeners ────────────────────────────────────────────────────────────
 
-  /** The PVs to listen to now, each with its ring capacity. */
+  /** The live PVs listened to (visible, page wanted): the curves that share the ring budget. */
+  private liveCurves(): Set<string> {
+    const out = new Set<string>();
+    if (!this.pageWanted || this.disposed) return out;
+    const s = this.state;
+    for (const pv of s.pvs) if (pv !== '' && s.hidden[pv] !== true) out.add(pv);
+    return out;
+  }
+
+  /** The PVs to listen to now, each with the ring capacity asked of it (before the budget). */
   private wantedPvs(): Map<string, number> {
     const out = new Map<string, number>();
     if (!this.pageWanted || this.disposed) return out;
     const s = this.state;
     const liveCap = ringCapacity(s.persist, s.avg);
-    for (const pv of s.pvs) if (pv !== '' && s.hidden[pv] !== true) out.set(pv, liveCap);
+    for (const pv of this.liveCurves()) out.set(pv, liveCap);
     const ref = refPvOf(s);
     if (ref !== '' && s.hidden[ref] !== true && !out.has(ref)) out.set(ref, 1);
     if (s.xs !== '' && !out.has(s.xs)) out.set(s.xs, 1);
     return out;
   }
 
+  /** `asked` within a live curve's share of the ring budget, for frames of `length`. */
+  private budgeted(asked: number, length: number | null, curves: number): number {
+    return budgetedRingCapacity(asked, length, curves, this.ringSampleBudget);
+  }
+
   private sync(): void {
     const wanted = this.wantedPvs();
+    const curves = this.liveCurves().size;
     for (const [pv, entry] of this.entries) {
       if (!wanted.has(pv)) this.release(pv, entry);
     }
     if (wanted.size > 0) this.owned?.connect();
-    for (const [pv, cap] of wanted) {
+    for (const [pv, asked] of wanted) {
       const entry = this.entries.get(pv);
-      if (entry === undefined) this.listen(pv, cap);
-      else entry.ring.setCapacity(cap);
+      if (entry === undefined) this.listen(pv, asked);
+      else entry.ring.setCapacity(this.budgeted(asked, entry.ring.frameLength, curves));
     }
     for (const pv of [...this.buffers.keys()]) if (!wanted.has(pv)) this.buffers.delete(pv);
     this.syncRolling();
+    this.syncMetaTimers();
   }
 
   /** Live entries keep a rolling window exactly while the reference is rolling. */
@@ -387,6 +429,9 @@ export class WaveformController {
       everConnected: false,
       numeric: true,
     };
+    // Listened to without metadata: a window that ended unlistened (hidden)
+    // says nothing about it, so `syncMetaTimers` opens a new one.
+    if (this.meta[pv] === undefined) delete this.metaExpired[pv];
     // The SDK calls back synchronously with a cached snapshot, so the entry
     // exists before subscribing.
     this.entries.set(pv, entry);
@@ -409,6 +454,10 @@ export class WaveformController {
     if (meta !== undefined) {
       const egu = meta.units ?? '';
       if (this.meta[pv]?.egu !== egu) this.meta[pv] = { egu };
+      this.endMetaWindow(pv, false);
+    } else if (!data.connected && this.meta[pv] === undefined) {
+      // Reported disconnected before any metadata: it holds no one back.
+      this.endMetaWindow(pv, true);
     }
     if (!data.connected) {
       entry.connected = false;
@@ -422,7 +471,9 @@ export class WaveformController {
       const value = data.value;
       if (Array.isArray(value)) {
         entry.numeric = isNumericValue(value);
+        const length = entry.ring.frameLength;
         const frame = entry.ring.push(value, at);
+        if (entry.ring.frameLength !== length) this.fitRing(pv, entry);
         if (frame !== null) entry.rolling?.push(frame, at);
         this.dirty = true;
         this.schedule();
@@ -431,39 +482,74 @@ export class WaveformController {
     this.updateModel();
   }
 
-  // ── Metadata timeout ────────────────────────────────────────────────
+  /** A live curve's frames changed length: fit its ring to its share of the budget. */
+  private fitRing(pv: string, entry: Entry): void {
+    const curves = this.liveCurves();
+    if (!curves.has(pv)) return;
+    const asked = ringCapacity(this.state.persist, this.state.avg);
+    entry.ring.setCapacity(this.budgeted(asked, entry.ring.frameLength, curves.size));
+  }
 
-  private syncMetaTimer(): void {
+  // ── Metadata windows ────────────────────────────────────────────────
+
+  /**
+   * One window per live and reference PV without metadata, armed once: a PV
+   * that left the state forgets its window (re-adding it opens a new one),
+   * and a PV whose window ended keeps that until it leaves.
+   */
+  private syncMetaTimers(): void {
+    if (this.disposed) return;
     const s = this.state;
     const ref = refPvOf(s);
-    const order = ref === '' ? s.pvs : [...s.pvs, ref];
-    const key = order.join('\n');
-    if (key === this.metaKey) return;
-    this.metaKey = key;
-    if (order.every((pv) => this.meta[pv] !== undefined)) return;
-    // A PV whose metadata has not arrived: give it the window afresh.
-    if (this.metaTimer !== undefined) this.clearTimer(this.metaTimer);
-    this.metaTimedOut = false;
-    this.metaTimer = this.setTimer(() => {
-      this.metaTimer = undefined;
-      this.metaTimedOut = true;
-      this.updateModel();
-    }, WAVEFORM_META_TIMEOUT_MS);
+    const order = new Set(ref === '' ? s.pvs : [...s.pvs, ref]);
+    for (const [pv, timer] of this.metaTimers) {
+      if (order.has(pv)) continue;
+      this.clearTimer(timer);
+      this.metaTimers.delete(pv);
+    }
+    for (const pv of Object.keys(this.metaExpired)) {
+      if (!order.has(pv)) delete this.metaExpired[pv];
+    }
+    for (const pv of order) {
+      if (this.meta[pv] !== undefined || this.metaExpired[pv] === true) continue;
+      if (this.metaTimers.has(pv)) continue;
+      const timer = this.setTimer(() => {
+        if (this.metaTimers.get(pv) !== timer) return;
+        this.metaTimers.delete(pv);
+        this.metaExpired[pv] = true;
+        this.updateModel();
+      }, WAVEFORM_META_TIMEOUT_MS);
+      this.metaTimers.set(pv, timer);
+    }
+  }
+
+  /** End `pv`'s window: by its metadata, or (`expired`) without it. */
+  private endMetaWindow(pv: string, expired: boolean): void {
+    const timer = this.metaTimers.get(pv);
+    if (timer !== undefined) {
+      this.clearTimer(timer);
+      this.metaTimers.delete(pv);
+    }
+    if (expired) this.metaExpired[pv] = true;
   }
 
   // ── Model ────────────────────────────────────────────────────────────────
 
   private summaries(): Record<string, WaveformRingSummary> {
     const out: Record<string, WaveformRingSummary> = {};
+    const asked = ringCapacity(this.state.persist, this.state.avg);
+    const live = this.liveCurves();
     for (const [pv, entry] of this.entries) {
       if (!entry.reported) continue;
-      out[pv] = {
+      const summary: WaveformRingSummary = {
         connected: entry.connected,
         length: entry.ring.frameLength,
         resetEpoch: entry.ring.resetEpoch,
         arrival: entry.ring.latestArrival(),
         numeric: entry.numeric,
       };
+      if (live.has(pv) && entry.ring.capacity < asked) summary.historyLimit = entry.ring.capacity;
+      out[pv] = summary;
     }
     return out;
   }
@@ -474,7 +560,8 @@ export class WaveformController {
       state: this.state,
       rings: this.summaries(),
       meta: this.meta,
-      metaTimedOut: this.metaTimedOut,
+      metaTimedOut: false,
+      metaExpired: this.metaExpired,
       ...(rolling !== undefined ? { rolling } : {}),
     });
   }

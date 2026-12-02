@@ -328,10 +328,13 @@ describe('Waveform schema — plot-wide sections', () => {
     const store = mount(makeState());
     const input = byId('persistence')!;
     fireEvent.change(input, { target: { value: '8' } });
+    fireEvent.blur(input);
     expect(store.getState().persist).toBe(8);
     fireEvent.change(input, { target: { value: '17' } });
+    fireEvent.blur(input);
     expect(store.getState().persist).toBe(8);
     fireEvent.change(input, { target: { value: '0' } });
+    fireEvent.blur(input);
     expect(store.getState().persist).toBe(8);
     expect(screen.getByText(/Bars curves show only the latest frame/)).toBeTruthy();
     expect(dot('Persistence')).toBeNull();
@@ -340,8 +343,10 @@ describe('Waveform schema — plot-wide sections', () => {
   it('writes Average within 1–64', () => {
     const store = mount(makeState());
     fireEvent.change(byId('average')!, { target: { value: '64' } });
+    fireEvent.blur(byId('average')!);
     expect(store.getState().avg).toBe(64);
     fireEvent.change(byId('average')!, { target: { value: '65' } });
+    fireEvent.blur(byId('average')!);
     expect(store.getState().avg).toBe(64);
   });
 
@@ -405,12 +410,16 @@ describe('Waveform schema — plot-wide sections', () => {
     const store = mount(makeState());
     openMore();
     fireEvent.change(byId('decimation')!, { target: { value: '1000' } });
+    fireEvent.blur(byId('decimation')!);
     expect(store.getState().dec).toBe(1000);
     fireEvent.change(byId('decimation')!, { target: { value: '0' } });
+    fireEvent.blur(byId('decimation')!);
     expect(store.getState().dec).toBe(0);
     fireEvent.change(byId('update-rate')!, { target: { value: '2' } });
+    fireEvent.blur(byId('update-rate')!);
     expect(store.getState().hz).toBe(2);
     fireEvent.change(byId('update-rate')!, { target: { value: '11' } });
+    fireEvent.blur(byId('update-rate')!);
     expect(store.getState().hz).toBe(2);
   });
 
@@ -426,12 +435,14 @@ describe('Waveform schema — plot-wide sections', () => {
     fireEvent.click(byId('axis-autoscale')!);
     expect(store.getState().yScale).toEqual({ auto: false });
     fireEvent.change(byId('axis-min')!, { target: { value: '-2' } });
+    fireEvent.blur(byId('axis-min')!);
     expect(store.getState().yScale?.min).toBe(-2);
     expect(dot('Min')).not.toBeNull();
     reset('Min');
     expect(store.getState().yScale?.min).toBeUndefined();
 
     fireEvent.change(byId('axis-max')!, { target: { value: '7' } });
+    fireEvent.blur(byId('axis-max')!);
     fireEvent.click(byId('axis-autoscale')!);
     expect(store.getState().yScale).toEqual({ max: 7 });
     expect(byId('axis-max')).toBeNull();
@@ -460,12 +471,14 @@ describe('Waveform schema — plot-wide sections', () => {
     fireEvent.click(byId('x-axis-autoscale')!);
     expect(store.getState().xScale).toEqual({ auto: false });
     fireEvent.change(byId('x-axis-max')!, { target: { value: '40' } });
+    fireEvent.blur(byId('x-axis-max')!);
     expect(store.getState().xScale).toEqual({ auto: false, max: 40 });
     expect(dot('Max')).not.toBeNull();
   });
 
   it('Display: Legend, Grid, Crosshair, Data tooltip, Mouse drag — written without a dot', () => {
-    const store = mount(makeState());
+    // The rail off, so Data tooltip and Mouse drag are listed.
+    const store = mount(makeState({ drawingTools: false }));
     const display = document.querySelector('.wb-plot-section[data-section="display"]')!;
     expect(Array.from(display.querySelectorAll('[id]')).map((e) => e.id)).toEqual(
       expect.arrayContaining(['legend', 'grid', 'crosshair', 'tooltip', 'drag'])
@@ -629,7 +642,7 @@ describe('Waveform schema — Live cards', () => {
 
   it('Colour: automatic is the positional colour; picking it still pins it', () => {
     const store = mount(makeState(), item('live', B));
-    expect(dot('Colour')).toBeNull();
+    expect(dot('Color')).toBeNull();
     expect(screen.getByTestId('trace-color-swatch')).toBeTruthy();
     const colour = fieldOf('live', 'colour');
     if (colour.kind !== 'colour') throw new Error('no colour field');
@@ -641,8 +654,8 @@ describe('Waveform schema — Live cards', () => {
     expect(colour.get(ctx)).toBe(autoYColor(1));
     act(() => colour.set(ctx, autoYColor(1)));
     expect(store.getState().styles[B]).toEqual({ color: autoYColor(1) });
-    expect(dot('Colour')).not.toBeNull();
-    reset('Colour');
+    expect(dot('Color')).not.toBeNull();
+    reset('Color');
     expect(store.getState().styles[B]).toBeUndefined();
   });
 
@@ -721,6 +734,7 @@ describe('Waveform schema — Live cards', () => {
 
     fireEvent.change(type, { target: { value: 'bars' } });
     fireEvent.change(width, { target: { value: '3' } });
+    fireEvent.blur(width);
     fireEvent.change(style, { target: { value: 'dashDot' } });
     expect(store.getState().styles[A]).toEqual({
       lineType: 'bars',
@@ -735,8 +749,10 @@ describe('Waveform schema — Live cards', () => {
 
     // Width takes 0.5–20 px; outside it writes nothing.
     fireEvent.change(width, { target: { value: '20' } });
+    fireEvent.blur(width);
     expect(store.getState().styles[A]?.width).toBe(20);
     fireEvent.change(width, { target: { value: '50' } });
+    fireEvent.blur(width);
     expect(store.getState().styles[A]?.width).toBe(20);
   });
 });
@@ -753,6 +769,7 @@ describe('Waveform schema — Reference and X axis PV cards', () => {
     expect((byId('label') as HTMLInputElement).value).toBe(R);
 
     fireEvent.change(byId('line-width')!, { target: { value: '2' } });
+    fireEvent.blur(byId('line-width')!);
     expect(store.getState().styles[R]).toEqual({ width: 2 });
     expect(dot('Width')).not.toBeNull();
     const card = document.querySelector(`[data-card-id="${waveformItemId('reference', R)}"]`)!;

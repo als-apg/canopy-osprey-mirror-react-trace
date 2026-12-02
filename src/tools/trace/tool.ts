@@ -9,8 +9,9 @@
 // `createTraceSchema`.
 //
 // The binding half (`outline.ts`) is rebuilt by `useTraceDefinition` only when
-// its writer, selection, search or unit lookup change; ops read the latest
-// state and model through a holder updated after every render.
+// its writer, selection, search or unit lookup change, or Search PVs comes or
+// goes; ops (and Search PVs) read the latest inputs through a holder updated
+// after every render.
 //
 // Selection reset: when the active plot changes the selection goes back
 // to the tool level, without revealing Properties. `useTraceDefinition` does
@@ -21,6 +22,7 @@ import type { PvSearch } from '../../pvSearch';
 import { useResetOnChange, type SelectionStore } from '../../workbench/selection';
 import type { ToolDefinition, ToolSchema, ToolUi } from '../../workbench/types';
 import { useLatest } from '../../workbench/useLatest';
+import type { Plot } from '../../types';
 import type { TraceDotState } from './dots';
 import { traceBinding, type TraceBindingInput, type UnitLookup } from './outline';
 import { DRAWING_ITEM_KIND, DRAWINGS_SECTION_KIND } from '../../annotations/host/workbench';
@@ -94,12 +96,17 @@ export interface TraceDefinitionInputs {
   selection?: SelectionStore;
   search?: PvSearch;
   lookupUnit?: UnitLookup;
+  /** Opens the Search PVs dialog for the active plot (the add rows' button). */
+  searchPvs?(): void;
+  /** Told after a curve moved to another plot (`ops.drop`). */
+  onMovedToPlot?(label: string, plot: Plot): void;
 }
 
 /**
- * The definition for TraceApp: the binding reads the latest state and model,
- * and is rebuilt only when `update`, `selection`, `search` or `lookupUnit`
- * change. When the active plot changes, `selection` is reset.
+ * The definition for TraceApp: the binding reads the latest state, model and
+ * `searchPvs`, and is rebuilt only when `update`, `selection`, `search` or
+ * `lookupUnit` change, or `searchPvs` comes or goes. When the active plot
+ * changes, `selection` is reset.
  */
 export function useTraceDefinition(
   inputs: TraceDefinitionInputs
@@ -107,6 +114,7 @@ export function useTraceDefinition(
   // Ops read the latest state and model, after the render that built them.
   const latest = useLatest(inputs);
   const { update, selection, search, lookupUnit } = inputs;
+  const hasSearchPvs = inputs.searchPvs !== undefined;
 
   useResetOnChange(inputs.state.activePlotId, selection);
 
@@ -116,9 +124,14 @@ export function useTraceDefinition(
       getModel: () => latest.current.model,
       update,
     };
-    if (selection !== undefined) input.select = (s) => selection.select(s, 'user');
+    if (selection !== undefined) {
+      input.select = (s) => selection.select(s, 'user');
+      input.getSelection = () => selection.get().selection;
+    }
     if (search !== undefined) input.search = search;
     if (lookupUnit !== undefined) input.lookupUnit = lookupUnit;
+    if (hasSearchPvs) input.searchPvs = () => latest.current.searchPvs?.();
+    input.onMovedToPlot = (label, plot) => latest.current.onMovedToPlot?.(label, plot);
     return traceDefinition(input);
-  }, [latest, update, selection, search, lookupUnit]);
+  }, [latest, update, selection, search, lookupUnit, hasSearchPvs]);
 }

@@ -61,19 +61,6 @@ export function legendPlacementOf(
 }
 
 /**
- * Whether a left-click on a legend entry is the chart's own, which takes the
- * curve off the plot and brings it back: the legend is below the plot and
- * Rulers is on every axis. With Rulers on "Focused curve" that click puts the
- * curve in focus instead (PlotArea), and the side table and "off" have no
- * chart legend to click.
- */
-export function legendClickToggles(
-  plot: Pick<Plot, 'showLegend' | 'legendPlacement' | 'rulers'>
-): boolean {
-  return legendPlacementOf(plot) === 'bottom' && plot.rulers !== 'focus';
-}
-
-/**
  * `plot` with its legend at `placement`: the one writer of `showLegend` and
  * `legendPlacement`, so `showLegend === (placement !== "off")` always holds.
  * `stated` false is for a reader of the older `showLegend` key alone: the

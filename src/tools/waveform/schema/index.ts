@@ -8,7 +8,10 @@
 //                           off, Log scale; X axis: Plot against (Element # /
 //                           X axis PV), Auto-scale, Min / Max (in the drawn
 //                           X's units)
-//             Display     — Legend, Grid, Crosshair, Data tooltip, Mouse drag
+//             Display     — Legend, Grid, Crosshair, Drawing tools
+//                           (`rail=0`); with the rail off, also Data
+//                           tooltip, Mouse drag and Drawings (the `ui`
+//                           hide-all)
 //             Statistics  — the shared statistics fields
 //             Code        — the chart option without series
 //   Section   Live        — under Signals; no fields of its own (its axis is
@@ -92,7 +95,7 @@ export function waveformSchema<
   U extends WaveformUi = WaveformUi,
 >(options: WaveformSchemaOptions = {}): ToolSchema<S, M, U> {
   return {
-    tool: toolSchema<M, U>(),
+    tool: toolSchema<M, U>(options),
     sections: {
       live: liveSection<M, U>(),
       reference: referenceSection<M, U>(),

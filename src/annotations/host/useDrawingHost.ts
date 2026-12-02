@@ -17,10 +17,18 @@
 // inputs through a ref. A frame bump therefore commits nothing here or in the
 // overlay.
 //
+// Drawing tools off (`options.toolsOff`, the plot's Display › Drawing tools):
+// the rail is not rendered (`DrawingRailFor` renders nothing), an armed tool
+// goes back to the cursor, and an arm command (Alt+<letter>) is not consumed.
+// Existing drawings stay: they render, select, edit, delete (Esc, Delete) and
+// open their menus as before.
+//
 // `useDrawingPlotMenu(host, own)` is the plot context menu: the workbench's
 // point menu, joined by one "Add … here" entry per catalog tool with a
 // `menuAdd`, placed at the clicked point on the axis `ownerAxisAt` names
-// (snapped through `config.snap` when the magnet is on).
+// (snapped through `config.snap` when the magnet is on). A right-click on a
+// drawing opens its drawing menu instead (Edit, Lock / Unlock, Delete),
+// written through the document, so every change is one undo step.
 // `useDrawingWrapperListeners(wrapRef, host)` is for plots without a listener
 // of their own.
 //
@@ -38,7 +46,11 @@ import { makeAnnotationId } from '../ids';
 import type { AnnotationLayerProps, AnnotationLayerTheme, OverlayHandle } from '../AnnotationLayer';
 import type { HostConfig, SnapHit } from '../catalog/types';
 import { useContextMenu } from '../../workbench/contextMenu/context';
-import type { ContextMenuWriters, MenuSignal } from '../../workbench/contextMenu/registry';
+import type {
+  ContextMenuWriters,
+  DrawingOffer,
+  MenuSignal,
+} from '../../workbench/contextMenu/registry';
 import {
   createCursorStore,
   isPlotChrome,
@@ -46,7 +58,7 @@ import {
   type ProjectionStore,
 } from '../../plot/geometry';
 import type { DrawingCommand } from '../keys';
-import { quantizePointIn, type Annotation } from '../model';
+import { objNameIn, quantizePointIn, type Annotation } from '../model';
 import { appendCommitIn, seedDrawingIn, type Anchor } from '../tools';
 import { routeDrawingKey } from './hostKeys';
 import type { ShedSnapshot } from './shedStore';
@@ -65,6 +77,8 @@ export interface PlotMenuAt {
   clientY: number;
   /** Portal target: the wrapper's `ownerDocument.body`; the global document's body when absent. */
   target?: Element;
+  /** The element the right-click hit: a drawing's opens the drawing menu. */
+  hit?: EventTarget | null;
 }
 
 /** What the plot hands its drawing parts. */
@@ -99,6 +113,8 @@ export interface DrawingHost extends DrawingHandle {
   /** Forwards the pointer to the chart's tooltip (wrapper-local px). */
   showTip(x: number, y: number): void;
   menu: PlotMenuStore;
+  /** The plot's drawing tools are off: no rail, no arming. */
+  toolsOff: boolean;
 }
 
 export interface DrawingHostOptions {
@@ -109,6 +125,12 @@ export interface DrawingHostOptions {
   chart?: () => ChartTipTarget | null | undefined;
   /** The plot's cursor store (the status line's readout); the host makes one when absent. */
   cursorStore?: CursorStore;
+  /**
+   * The plot's drawing tools are off (Display › Drawing tools): the rail is
+   * not rendered, an armed tool is disarmed, and arm keys are not consumed.
+   * Absent means on.
+   */
+  toolsOff?: boolean;
 }
 
 function createPlotMenuStore(): PlotMenuStore {
@@ -147,6 +169,7 @@ export function useDrawingHost(
   options: DrawingHostOptions
 ): DrawingHost {
   const { axes, theme, chart, cursorStore: cursorProp } = options;
+  const toolsOff = options.toolsOff === true;
   const overlayRef = useRef<OverlayHandle | null>(null);
   // The hook's own cursor store, made on first need: never while the plot
   // passes one (Trace does), and the same one should the prop come and go.
@@ -155,17 +178,23 @@ export function useDrawingHost(
   const cursorStore = cursorProp ?? ownCursor();
   // The latest inputs for the handle's methods; mirrored after each commit,
   // before any event can reach them.
-  const latest = useRef({ config, document, chart });
+  const latest = useRef({ config, document, chart, toolsOff });
   useLayoutEffect(() => {
-    latest.current = { config, document, chart };
+    latest.current = { config, document, chart, toolsOff };
   });
+  // Tools off: an armed tool goes back to the cursor.
+  const armed = document.prefs.tool !== 'cursor';
+  const { setPrefs } = document;
+  useEffect(() => {
+    if (toolsOff && armed) setPrefs({ tool: 'cursor' });
+  }, [toolsOff, armed, setPrefs]);
 
   const handle = useMemo<DrawingHandle & Pick<DrawingHost, 'showTip'>>(
     () => ({
       handleDrawingKey(cmd) {
         if (cmd.kind === 'arm') {
-          const { config: cfg, document: doc } = latest.current;
-          if (!cfg.catalog.byKind(cmd.tool)) return false;
+          const { config: cfg, document: doc, toolsOff: off } = latest.current;
+          if (off || !cfg.catalog.byKind(cmd.tool)) return false;
           doc.setPrefs({ tool: cmd.tool });
           return true;
         }
@@ -200,8 +229,9 @@ export function useDrawingHost(
       theme,
       overlayRef,
       menu,
+      toolsOff,
     }),
-    [handle, config, document, projectionStore, cursorStore, axes, theme, menu]
+    [handle, config, document, projectionStore, cursorStore, axes, theme, menu, toolsOff]
   );
 }
 
@@ -228,7 +258,7 @@ export interface DrawingMenuEntry {
   label: string;
   /** True when the clicked point places nothing (no grid, no owner axis, off-scale). */
   disabled: boolean;
-  /** Adds the drawing at the clicked point and selects it. */
+  /** Adds the drawing at the clicked point and selects it; a note opens its text box. */
   select(): void;
 }
 
@@ -308,10 +338,61 @@ export function drawingMenuEntriesAt(host: DrawingHost, x: number, y: number): D
           const commit = appendCommitIn(config.catalog, drawing);
           host.document.commit(commit.fn, commit.label);
           host.document.select(drawing.id);
+          // A new note opens its text box, as placing one with the tool does.
+          if (tool.inlineText === true) host.overlayRef.current?.editText?.(drawing.id);
         },
       },
     ];
   });
+}
+
+/** The id of the drawing `target` belongs to (never the draft), or null. */
+export function drawingIdAt(
+  host: DrawingHost,
+  target: EventTarget | null | undefined
+): string | null {
+  const el = target as Element | null | undefined;
+  if (!el || typeof el.closest !== 'function') return null;
+  const g = el.closest('[data-annotation-id]');
+  if (!g || g.getAttribute('data-annotation-draft') === 'true') return null;
+  const id = g.getAttribute('data-annotation-id');
+  return host.document.annotations.some((a) => a.id === id) ? id : null;
+}
+
+/**
+ * The drawing menu's offer for drawing `id` of the plot: named as its card
+ * is; Edit selects it (which opens its card); Lock / Unlock and Delete are
+ * one commit each. Null when the plot holds no such drawing.
+ */
+export function drawingOfferOf(host: DrawingHost, id: string): DrawingOffer | null {
+  const { config, document: doc } = host;
+  const a = doc.annotations.find((d) => d.id === id);
+  if (a === undefined) return null;
+  const noun = config.catalog.byKind(a.kind)?.label.short ?? a.kind;
+  const axes = host.axes.map((ax) => ({
+    id: ax.id,
+    name: ax.name ?? '',
+    units: ax.units,
+    unitLabel: ax.unitLabel,
+  }));
+  return {
+    name: objNameIn(config.catalog, config.xAxis, a, axes),
+    locked: a.locked === true,
+    edit: () => doc.select(id),
+    setLocked: (locked) =>
+      doc.commit(
+        (list) =>
+          list.map((d) => {
+            if (d.id !== id || (d.locked === true) === locked) return d;
+            const next = { ...d };
+            if (locked) next.locked = true;
+            else delete next.locked;
+            return next;
+          }),
+        `${locked ? 'Lock' : 'Unlock'} ${noun}`
+      ),
+    remove: () => doc.commit((list) => list.filter((d) => d.id !== id), `Delete ${noun}`),
+  };
 }
 
 /** A right-click in the plot, as the plot's `point` reads it. */
@@ -360,6 +441,15 @@ export function useDrawingPlotMenu(host: DrawingHost, own: DrawingPlotMenuOption
     if (at === null) return;
     menu.set(null);
     if (menus === null) return;
+    const drawingId = drawingIdAt(host, at.hit);
+    if (drawingId !== null) {
+      menus.open(
+        { scope: 'drawing', signals: [], drawing: drawingId },
+        { x: at.clientX, y: at.clientY, target: at.target },
+        { drawing: (id) => drawingOfferOf(host, id) }
+      );
+      return;
+    }
     const entries = drawingMenuEntriesAt(host, at.localX, at.localY);
     const p = pointAt(host, at);
     const spec = pointRef.current?.(p) ?? { signals: [] };
@@ -433,6 +523,7 @@ export function useDrawingWrapperListeners(
         clientX: e.clientX,
         clientY: e.clientY,
         target: wrap.ownerDocument.body,
+        hit: e.target,
       });
     };
     const onMouseMove = (e: MouseEvent) => hostRef.current.cursorStore.set(toLocal(e));

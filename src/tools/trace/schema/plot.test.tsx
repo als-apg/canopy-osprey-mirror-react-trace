@@ -237,8 +237,8 @@ describe('plot schema — sections, levels, summaries', () => {
     expect(headings).toEqual(['X axis']);
   });
 
-  it('orders Display: Title, Legend … Data tooltip at L1, then Mouse drag, Status line, Pin data window and the ruler fields', () => {
-    mount();
+  it('orders Display: Title, Legend … Crosshair at L1, then Status line … Drawing tools and the ruler fields', () => {
+    const store = mount();
     const main = [
       'plot-title',
       'show-legend',
@@ -246,19 +246,36 @@ describe('plot schema — sections, levels, summaries', () => {
       'show-x-gridlines',
       'show-y-gridlines',
       'show-crosshair',
-      'show-tooltip',
     ];
     const second = [
-      'drag-mode',
       'show-status-line',
       'pin-data-window',
-      'rulers',
-      'color-rulers',
-      'tidy-rulers',
+      // C7: docking the data tooltip is a Display setting.
+      'dock-readout',
+      'show-drawing-tools',
     ];
-    expect(fieldsIn('display')).toEqual([...main, ...second]);
+    // The ruler fields close the level, after the rail's own fields.
+    const rulers = ['rulers', 'color-rulers', 'tidy-rulers'];
+    expect(fieldsIn('display')).toEqual([...main, ...second, ...rulers]);
     for (const id of main) expect(fieldEl(id)?.getAttribute('data-level')).toBe('L1');
-    for (const id of second) expect(fieldEl(id)?.getAttribute('data-level')).toBe('L2');
+    for (const id of [...second, ...rulers]) {
+      expect(fieldEl(id)?.getAttribute('data-level')).toBe('L2');
+    }
+
+    // The rail's Data tooltip, Mouse drag and Drawings follow it once it is off.
+    fireEvent.click(byId('show-drawing-tools') as HTMLElement);
+    expect(plotOf(store, 'p1').showDrawingTools).toBe(false);
+    expect(fieldsIn('display')).toEqual([
+      ...main,
+      ...second,
+      'show-tooltip',
+      'drag-mode',
+      'show-drawings',
+      ...rulers,
+    ]);
+    for (const id of ['show-tooltip', 'drag-mode', 'show-drawings']) {
+      expect(fieldEl(id)?.getAttribute('data-level')).toBe('L2');
+    }
     expect(fieldEl('show-tooltip')?.textContent).toContain('Data tooltip');
     expect(fieldEl('drag-mode')?.textContent).toContain('Mouse drag');
   });
@@ -419,10 +436,12 @@ describe('plot schema — Acquisition', () => {
     expect(input.value).toBe('5');
     expect(dot('Refresh interval')).toBeNull();
     typeInto('refresh-interval', '12');
+    fireEvent.blur(byId('refresh-interval')!);
     expect(plotOf(store, 'p1').refreshIntervalS).toBe(12);
     expect(dot('Refresh interval')).not.toBeNull();
     expect(summaryOf('acquisition')).toBe('refresh 12 s');
     typeInto('refresh-interval', '600');
+    fireEvent.blur(byId('refresh-interval')!);
     expect(plotOf(store, 'p1').refreshIntervalS).toBe(12);
     fireEvent.click(screen.getByRole('button', { name: 'Reset Refresh interval' }));
     expect(plotOf(store, 'p1').refreshIntervalS).toBeUndefined();
@@ -517,7 +536,8 @@ describe('plot schema — Display', () => {
   });
 
   it('Mouse drag is a Zoom box / Pan choice: zoom by default, only pan is stored', () => {
-    const store = mount();
+    // Listed with the rail off; with it on, the rail's own button sets it.
+    const store = mount([plot('p1', 0, { showDrawingTools: false }), plot('p2', 1)]);
     const group = byId('drag-mode') as HTMLElement;
     expect(group.getAttribute('role')).toBe('radiogroup');
     const option = (name: string) => within(group).getByRole('radio', { name });
@@ -532,7 +552,7 @@ describe('plot schema — Display', () => {
   });
 
   it('reads a stored zoom as the default choice', () => {
-    mount([plot('p1', 0, { dragMode: 'zoom' })]);
+    mount([plot('p1', 0, { dragMode: 'zoom', showDrawingTools: false })]);
     const group = byId('drag-mode') as HTMLElement;
     expect(
       within(group).getByRole('radio', { name: 'Zoom box' }).getAttribute('aria-checked')
@@ -546,6 +566,7 @@ describe('plot schema — Display', () => {
     expect(plotOf(store, 'p1').gridStyle).toBe('dashed');
     expect((byId('grid-opacity') as HTMLInputElement).value).toBe('100');
     typeInto('grid-opacity', '40');
+    fireEvent.blur(byId('grid-opacity')!);
     expect(plotOf(store, 'p1').gridOpacity).toBeCloseTo(0.4);
     expect(dot('Grid style')).toBeNull();
     expect(dot('Grid opacity')).toBeNull();
@@ -555,8 +576,10 @@ describe('plot schema — Display', () => {
     const store = mount();
     openMore('display');
     typeInto('tick-font-size', '14');
+    fireEvent.blur(byId('tick-font-size')!);
     expect(plotOf(store, 'p1').tickFontSize).toBe(14);
     typeInto('tick-font-size', '99');
+    fireEvent.blur(byId('tick-font-size')!);
     expect(plotOf(store, 'p1').tickFontSize).toBe(14);
     expect(dot('Tick font size')).toBeNull();
     await act(async () => {});

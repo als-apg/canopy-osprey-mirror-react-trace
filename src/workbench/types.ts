@@ -174,7 +174,11 @@ export type TextField<S, M, U extends ToolUi = ToolUi> = ValueField<S, M, U, 'te
   row?: never;
 };
 
-/** `null` is an empty input (the tool decides whether that means automatic). */
+/**
+ * `null` is an empty input (the tool decides whether that means automatic).
+ * The control writes on blur or Enter (and per arrow-key step), never per
+ * keystroke; Escape reverts an uncommitted draft.
+ */
 export type NumberField<S, M, U extends ToolUi = ToolUi> = ValueField<
   S,
   M,
@@ -246,6 +250,11 @@ export interface CustomFieldRenderProps<S, M, U extends ToolUi, V> {
   onChange(value: V): void;
   /** The control's `#id`, on the Properties rendering only. */
   id?: string;
+  /**
+   * The id of the field's note (its disabled reason or help line), when one
+   * is shown: set it as the control's `aria-describedby`.
+   */
+  describedBy?: string;
 }
 
 /** A tool-supplied renderer (Trace's formula editor, archiver picker, time range…). */
@@ -375,12 +384,25 @@ export interface OutlineRow {
   refusal?: string;
 }
 
+/**
+ * A button beside an add row's field that opens a fuller picker (Trace: the
+ * Search PVs dialog). An icon button named by `label`. Compared by identity,
+ * so a tool keeps one object for as long as it holds the same handler.
+ */
+export interface OutlineAddBrowse {
+  label: string;
+  icon: ComponentType<{ size?: number | string }>;
+  onClick(): void;
+}
+
 /** A section's add row; `search` replaces the default PV search. */
 export interface OutlineAdd {
   placeholder: string;
   /** `false`, or why nothing can be added right now. */
   disabled?: false | string;
   search?: PvSearch;
+  /** A picker button beside the field; none when absent. */
+  browse?: OutlineAddBrowse;
 }
 
 export interface OutlineSection {
@@ -413,6 +435,12 @@ export interface ToolOps {
   add(sectionId: string, pv: string): Promise<AddRefusal | void>;
   remove(itemId: string): void;
   move(itemId: string, sectionId: string): void;
+  /**
+   * Optional: a card dropped outside the Outline on an element marked
+   * `[data-workbench-drop="<targetId>"]` (a plot's tab, say). Without it,
+   * such elements are no targets. Asked first through `dropRefusal`.
+   */
+  drop?(itemId: string, targetId: string): void;
 }
 
 /** The per-render half, read through a latest-ref (rate rule). */
@@ -421,6 +449,8 @@ export interface ToolBinding<S, M> {
   ops: ToolOps;
   /** Why `itemId` cannot move to `sectionId`, or `null`; the same rule the Plot on options use. */
   moveRefusal(itemId: string, sectionId: string): string | null;
+  /** Why `itemId` cannot be dropped on the target `targetId` (`ops.drop`), or `null`. */
+  dropRefusal?(itemId: string, targetId: string): string | null;
   footer?: Action[];
 }
 

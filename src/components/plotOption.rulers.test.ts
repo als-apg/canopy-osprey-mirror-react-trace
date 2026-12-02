@@ -14,20 +14,41 @@ import {
 } from '../test/rulerRanges';
 import type { Plot } from '../types';
 import { AXIS_OFFSET } from './axisHitTest';
-import { TIDY_TICK_CHARS, UNFOCUSED_OPACITY, buildPlotOption, formatTidyTick } from './plotOption';
+import {
+  TIDY_TICK_CHARS,
+  UNFOCUSED_OPACITY,
+  buildPlotOption,
+  formatTidyTick,
+  plotLayout,
+} from './plotOption';
 
 const theme = drawingThemeFor('dark');
 const END_MS = Date.parse('2026-06-05T12:00:00Z');
 
+type Built = ReturnType<typeof buildPlotOption>;
+/**
+ * A y axis of a plot with visible axes. The option's other y axis, the hidden
+ * one a plot with no visible axis keeps, has none of a ruler's keys; every
+ * plot here has visible axes.
+ */
+type Ruler = Extract<Built['yAxis'][number], { name: string }>;
+
+/** `option` with its y axes read as rulers. */
+function withRulers(option: Built) {
+  return { ...option, yAxis: option.yAxis as Ruler[] };
+}
+
 function optionOf(plot: Plot) {
-  return buildPlotOption({
-    plot,
-    archiveResults: new Map(),
-    liveResults: new Map(),
-    formulaResults: new Map(),
-    theme,
-    endMs: END_MS,
-  });
+  return withRulers(
+    buildPlotOption({
+      plot,
+      archiveResults: new Map(),
+      liveResults: new Map(),
+      formulaResults: new Map(),
+      theme,
+      endMs: END_MS,
+    })
+  );
 }
 
 /** The y axis of `axisId` in `option`, built from `plot`. */
@@ -43,6 +64,23 @@ function rulerOf(plot: Plot, axisId: string) {
 
 /** The option with every function dropped, for comparing two builds. */
 const plain = (option: unknown): unknown => JSON.parse(JSON.stringify(option));
+
+/** Values a tick formatter is read at: small, plain and large. */
+const TICK_SAMPLES = [0.00123456, 1.386, 109.64, 123456.789];
+
+/**
+ * The rulers with each tick formatter as the text it prints. An axis with a
+ * fixed range gets a formatter of its own on every build, so two builds are
+ * compared by what the ticks read, not by the function.
+ */
+const rulersOf = (option: { yAxis: Ruler[] }) =>
+  option.yAxis.map((ruler) => ({
+    ...ruler,
+    axisLabel: {
+      ...ruler.axisLabel,
+      formatter: TICK_SAMPLES.map((v) => ruler.axisLabel.formatter(v)),
+    },
+  }));
 
 /** The tick labels ECharts prints per y axis of `plot`, in axis order. */
 function printedTicks(plot: Plot): string[][] {
@@ -209,18 +247,20 @@ describe('tidy rulers', () => {
 
 describe('rulers on the focused curve', () => {
   const base: Plot = { ...rulerRangePlot(), rulers: 'focus' };
-  const seriesOf = (option: ReturnType<typeof optionOf>, id: string) =>
+  const seriesOf = (option: Pick<Built, 'series'>, id: string) =>
     (option.series as { id: string; [key: string]: unknown }[]).find((s) => s.id === id)!;
   const focusOn = (plot: Plot, focusedTraceId?: string) =>
-    buildPlotOption({
-      plot,
-      archiveResults: new Map(),
-      liveResults: new Map(),
-      formulaResults: new Map(),
-      theme,
-      endMs: END_MS,
-      focusedTraceId,
-    });
+    withRulers(
+      buildPlotOption({
+        plot,
+        archiveResults: new Map(),
+        liveResults: new Map(),
+        formulaResults: new Map(),
+        theme,
+        endMs: END_MS,
+        focusedTraceId,
+      })
+    );
 
   it('draws only the ruler of the curve in focus, on the left with no offset', () => {
     for (const trace of base.traces) {
@@ -240,7 +280,14 @@ describe('rulers on the focused curve', () => {
   it('keeps the grid where it is whichever curve is in focus', () => {
     const grids = base.traces.map((t) => focusOn(base, t.id).grid);
     for (const grid of grids) expect(grid).toEqual(grids[0]);
-    expect(grids[0]).toEqual({ top: 40, bottom: 60, left: 70, right: 20 });
+    // One left ruler and no drawing rail: the margins of a single-axis plot.
+    expect(grids[0]).toEqual({
+      top: 40,
+      bottom: 60,
+      left: plotLayout([base.axes[0]]).gridLeft,
+      right: 20,
+      outerBoundsMode: 'none',
+    });
   });
 
   it('focuses the first drawn curve when none is named (the Code tab)', () => {
@@ -357,7 +404,7 @@ describe('rulers on the focused curve', () => {
     const plot = rulerRangePlot();
     const a = focusOn(plot, plot.traces[0].id);
     const b = focusOn(plot, plot.traces[5].id);
-    expect(a.yAxis).toStrictEqual(b.yAxis);
+    expect(rulersOf(a)).toStrictEqual(rulersOf(b));
     expect(plain(a)).toStrictEqual(plain(b));
     expect(plain(a)).toStrictEqual(plain(optionOf(plot)));
   });
@@ -388,7 +435,8 @@ describe('both ruler settings off', () => {
           ...axisStyle.axisLabel,
           fontFamily: undefined,
           fontSize: plot.tickFontSize,
-          formatter: formatAxisTick,
+          // A fixed range prints its ticks to the precision of its span.
+          formatter: axis.autoScale ? formatAxisTick : expect.any(Function),
         },
         axisLine: { ...axisStyle.axisLine, show: true },
         splitLine: {
@@ -410,7 +458,7 @@ describe('both ruler settings off', () => {
     const base = rulerRangePlot();
     const withFlags = optionOf({ ...base, ...flags });
     const without = optionOf(base);
-    expect(withFlags.yAxis).toStrictEqual(without.yAxis);
+    expect(rulersOf(withFlags)).toStrictEqual(rulersOf(without));
     expect(plain(withFlags)).toStrictEqual(plain(without));
   });
 });
