@@ -14,8 +14,9 @@
 //                auto-scaled.
 //   Zoom box     zooms both axes to the box on release. A box thinner than
 //                THIN_BOX_PX in one direction zooms the other axis only; a
-//                box thin both ways is a click and writes nothing.
-//   Wheel        over the plot area zooms about the cursor what the
+//                box thin both ways is a click and writes nothing (the
+//                surface's `click` hears it).
+//   Wheel       over the plot area zooms about the cursor what the
 //                surface's `wheel` says: the X axis and every Y axis of the
 //                grid (`xy`; Alt: the grid's primary Y alone), or the X axis
 //                alone (`x`; Alt: X and every Y). Over an axis band it zooms
@@ -132,6 +133,12 @@ export interface PlotGestureSurface {
   claimsPointer(e: MouseEvent): boolean;
   /** The X band's drag when the surface owns it; null for none (the press is ignored). */
   xBandDrag?(grid: GestureGrid, x: number): XBandDrag | null;
+  /**
+   * A click in the plot area: a press the layer took, released at the
+   * wrapper-local pixel without a drag (a zoom box thin both ways, a pan that
+   * never started). The layer writes nothing for it.
+   */
+  click?(grid: GestureGrid, x: number, y: number): void;
   /** The gesture choices; each one absent is the layer's own (DEFAULT_GESTURE_PREFS). */
   prefs?(): Partial<GesturePrefs>;
 }
@@ -421,10 +428,14 @@ export function installPlotGestures(
       }
     }
   });
-  const endPan = (commit: boolean) => {
+  // `released`: the mouse button came up (not a blur or a lost release), so a
+  // press that dragged nothing is a click.
+  const endPan = (commit: boolean, released = false) => {
     if (commit) panFrames.flush();
     else panFrames.cancel();
+    const p = pan;
     pan = null;
+    if (p && commit && released && !p.active) getSurface().click?.(p.grid, p.startX, p.startY);
   };
 
   // Zoom box: drawn while dragging, applied on release.
@@ -465,16 +476,19 @@ export function installPlotGestures(
       height: `${bottom - top}px`,
     });
   };
-  const endBox = (commit: boolean) => {
+  const endBox = (commit: boolean, released = false) => {
     const b = box;
     box = null;
     if (!b) return;
     b.el?.remove();
-    if (!commit || !b.active) return;
+    if (!commit) return;
     const s = getSurface();
     const thinX = Math.abs(b.x - b.startX) < THIN_BOX_PX;
     const thinY = Math.abs(b.y - b.startY) < THIN_BOX_PX;
-    if (thinX && thinY) return;
+    if (!b.active || (thinX && thinY)) {
+      if (released) s.click?.(b.grid, b.x, b.y);
+      return;
+    }
     if (!thinX && !b.grid.x.fixed) {
       const next = boxExtent(s, b.grid.x, b.grid, b.startX, b.x);
       if (next) write(b.grid.x, next, b.grid.x.auto);
@@ -488,11 +502,11 @@ export function installPlotGestures(
     }
   };
 
-  const endAll = (commit: boolean) => {
-    endPan(commit);
+  const endAll = (commit: boolean, released = false) => {
+    endPan(commit, released);
     endStretch(commit);
     endXDrag(commit);
-    endBox(commit);
+    endBox(commit, released);
   };
 
   // ── Cancel (Escape, blur) ─────────────────────────────────────────────────
@@ -653,7 +667,8 @@ export function installPlotGestures(
     }
   };
 
-  const onWindowMouseUp = () => endAll(true);
+  // The button came up: a press that dragged nothing is a click.
+  const onWindowMouseUp = () => endAll(true, true);
   // Focus leaving the plot's window drops the release with it: cancel, so a
   // half-drawn box or drag is never applied where the pointer happened to be.
   const onWindowBlur = () => void cancelAll();

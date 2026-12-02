@@ -10,11 +10,13 @@
 //   Axes        X axis: Time range (custom, `#time-range`, `range=`) ·
 //               Autoscroll (session state; relative ranges only); the
 //               Y axes follow as the axis sections' sub-blocks
-//   Display     Title (stamped dot) · Legend · Live value in legend · X/Y
-//               gridlines · Crosshair (L1); Status line · Pin data window ·
-//               Dock data tooltip · Drawing tools, then, with the rail off,
-//               Data tooltip · Mouse drag · Drawings
-//               (session: the plot's hide-all) (L2); More: Grid style ·
+//   Display     Title (stamped dot) · Legend (Bottom / Side / Off) · Live value
+//               in legend · X/Y gridlines · Crosshair (L1); Status line · Pin
+//               data window · Dock data tooltip · Drawing tools, then, with
+//               the rail off, Data tooltip · Mouse drag · Drawings
+//               (session: the plot's hide-all), then Rulers (All axes /
+//               Focused curve) · Colour rulers · Tidy rulers (L2); More:
+//               Grid style ·
 //               Grid opacity · Tick font size · Background colour · Palette
 //               (custom, `plot.palette`)
 //   Statistics  Show statistics · Metrics · Reset metrics — the shared fields
@@ -45,9 +47,25 @@ import {
 import { ArchiverControl } from '../fields/archiver';
 import { PaletteControl } from '../fields/palette';
 import { TimeRangeControl, type TimeRangeValue } from '../fields/timeRange';
-import { TRACE_DEFAULT_DRAG } from '../plotView';
-import { DEFAULT_PALETTE_ID, colorForIndex, paletteOf, withPalette } from '../../../palettes';
-import { rememberPaletteId } from '../../../state/paletteStore';
+import {
+  LEGEND_LABEL,
+  LEGEND_PLACEMENTS,
+  RULER_LABEL,
+  RULER_MODES,
+  TRACE_DEFAULT_DRAG,
+  isLegendPlacement,
+  legendPlacementOf,
+  withPlotLayout,
+} from '../plotView';
+import {
+  DEFAULT_PALETTE_ID,
+  THEME_PALETTE_ID,
+  colorForIndex,
+  hostPalette,
+  paletteOf,
+  withPalette,
+} from '../../../palettes';
+import { forgetPaletteId, rememberPaletteId } from '../../../state/paletteStore';
 import { effectiveBackground } from '../../../plotBackground';
 import { createElement } from 'react';
 import { statisticsFields } from '../../../statistics/fields';
@@ -73,6 +91,15 @@ import type {
   ToolContext,
   ToolUi,
 } from '../../../workbench/types';
+
+/**
+ * The id the Palette field shows for `plot`: the palette it states, else the
+ * automatic one, which is the host theme's ("Theme") while the host supplies
+ * series colours and the default otherwise.
+ */
+function shownPaletteId(plot: Pick<Plot, 'palette'>): string {
+  return plot.palette ?? (hostPalette() ? THEME_PALETTE_ID : DEFAULT_PALETTE_ID);
+}
 
 /**
  * `plot` with every curve back at its own palette's colour by position (the
@@ -117,6 +144,18 @@ export const GRID_STYLE_OPTIONS: FieldOption[] = [
   { value: 'dashed', label: 'Dashed' },
   { value: 'dotted', label: 'Dotted' },
 ];
+
+/** Where the legend sits, as the Legend field lists it. */
+export const LEGEND_OPTIONS: FieldOption[] = LEGEND_PLACEMENTS.map((value) => ({
+  value,
+  label: LEGEND_LABEL[value],
+}));
+
+/** Which y-axes draw a ruler, as the Rulers field lists it. */
+export const RULER_OPTIONS: FieldOption[] = RULER_MODES.map((value) => ({
+  value,
+  label: RULER_LABEL[value],
+}));
 
 /** Tick font size bounds, as `plotConfig`'s PLOT_CHECKS. */
 export const TICK_FONT_MIN = 6;
@@ -193,7 +232,7 @@ export function createPlotSchema<
   const flag = (
     id: string,
     label: string,
-    key: 'showLegend' | 'showXGridlines' | 'showYGridlines' | 'showCrosshair'
+    key: 'showXGridlines' | 'showYGridlines' | 'showCrosshair'
   ): Field => ({
     id,
     label,
@@ -304,7 +343,26 @@ export function createPlotSchema<
       set: (ctx, title) => patch(ctx, { title }),
       ...plotTitleDot<S, M, U>(),
     },
-    flag('show-legend', LABELS.legend, 'showLegend'),
+    {
+      // The legend's place: under the plot, beside it as a table, or off. One
+      // field writes both `showLegend` and the placement (`withPlotLayout`, the
+      // writer the plot's own controls share), so the two never disagree. No
+      // automatic rule, so no dot.
+      id: 'show-legend',
+      label: LABELS.legend,
+      kind: 'segmented',
+      tab: PLOT_TABS.display,
+      level: 'L1',
+      options: () => LEGEND_OPTIONS,
+      get: (ctx) => read(ctx, legendPlacementOf, 'bottom'),
+      set: (ctx, value) => {
+        if (!isLegendPlacement(value)) return;
+        const target = ctx.target;
+        ctx.update((state) =>
+          updateBoundPlot(state, target, (p) => withPlotLayout(p, { legend: value }))
+        );
+      },
+    },
     {
       // ✚ Live value in the legend. Undefined is off; only "on" is
       // stored, so the dot means "on". The value itself follows the live
@@ -437,6 +495,52 @@ export function createPlotSchema<
       },
     },
     {
+      // Which y-axes draw a ruler. Every axis by default (each axis's own
+      // Ruler field decides); only "focus" is stored: one ruler on the left,
+      // the focused curve's, so many ranges leave the width to the curves.
+      // Written by `withPlotLayout`, as the plot's own controls write it.
+      id: 'rulers',
+      label: 'Rulers',
+      kind: 'segmented',
+      tab: PLOT_TABS.display,
+      level: 'L2',
+      options: () => RULER_OPTIONS,
+      help: 'Focused curve draws one ruler, for the curve picked in the legend or on the plot.',
+      get: (ctx) => read(ctx, (p) => p.rulers ?? 'all', 'all'),
+      set: (ctx, value) => {
+        if (value !== 'all' && value !== 'focus') return;
+        const target = ctx.target;
+        ctx.update((state) =>
+          updateBoundPlot(state, target, (p) => withPlotLayout(p, { rulers: value }))
+        );
+      },
+      ...plotOptional<S, M, U>('rulers'),
+    },
+    {
+      // Off by default: every ruler is the neutral axis grey. On, a ruler that
+      // carries one drawn curve takes that curve's colour.
+      id: 'color-rulers',
+      label: 'Colour rulers',
+      kind: 'toggle',
+      tab: PLOT_TABS.display,
+      level: 'L2',
+      get: (ctx) => read(ctx, (p) => p.colorRulers === true, false),
+      set: (ctx, on) => patch(ctx, { colorRulers: on ? true : undefined }),
+      ...plotOptional<S, M, U>('colorRulers'),
+    },
+    {
+      // Off by default. On: short tick labels, no overlapping end labels, and
+      // the unit on top in place of the rotated name.
+      id: 'tidy-rulers',
+      label: 'Tidy rulers',
+      kind: 'toggle',
+      tab: PLOT_TABS.display,
+      level: 'L2',
+      get: (ctx) => read(ctx, (p) => p.tidyRulers === true, false),
+      set: (ctx, on) => patch(ctx, { tidyRulers: on ? true : undefined }),
+      ...plotOptional<S, M, U>('tidyRulers'),
+    },
+    {
       id: 'grid-style',
       label: 'Grid style',
       kind: 'select',
@@ -511,20 +615,25 @@ export function createPlotSchema<
       // The plot's own palette. A pick recolours, by slot, every curve
       // still at a colour of the old palette; user-set colours stay. A
       // re-pick of the current palette (the control's swatch strip) puts
-      // every curve back at its palette colour, user-set ones included. A
-      // pick is also remembered as the user's palette, which added plots and
-      // a fresh tab open in (`rememberPaletteId`).
-      get: (ctx): string => read(ctx, (p) => p.palette ?? DEFAULT_PALETTE_ID, DEFAULT_PALETTE_ID),
+      // every curve back at its palette colour, user-set ones included.
+      // A plot that states none follows the automatic palette: the host
+      // theme's ("Theme") while the host supplies series colours, else the
+      // default. Picking "Theme" states none; picking any other, the default
+      // included, states it. A pick is also remembered as the user's
+      // palette, which added plots and a fresh tab open in
+      // (`rememberPaletteId`); picking "Theme" forgets it, so they follow the
+      // automatic palette again.
+      get: (ctx): string => read(ctx, shownPaletteId, DEFAULT_PALETTE_ID),
       set: (ctx, paletteId: string) => {
         const target = ctx.target;
+        const next = paletteId === THEME_PALETTE_ID ? undefined : paletteId;
         ctx.update((state) =>
           updateBoundPlot(state, target, (p) =>
-            (p.palette ?? DEFAULT_PALETTE_ID) === paletteId
-              ? withPaletteColours(p)
-              : withPalette(p, paletteId)
+            shownPaletteId(p) === paletteId ? withPaletteColours(p) : withPalette(p, next)
           )
         );
-        rememberPaletteId(paletteId);
+        if (next === undefined) forgetPaletteId();
+        else rememberPaletteId(next);
       },
       ...plotPaletteDot<S, M, U>(),
       render: ({ value, onChange, id }) =>

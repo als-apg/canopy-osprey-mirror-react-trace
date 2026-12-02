@@ -25,7 +25,7 @@
 import { relativeRangeMs, resolveTimeWindow } from '../api/time';
 import { encodeJsonParam, encodeJsonText, MAX_DRAWINGS } from '../annotations/config';
 import { PAGE_KEYS } from './pageKeys';
-import { axesOnly, parsePlotConfig, type PlotConfig } from './plotConfig';
+import { axesOnly, parsePlotConfig, withoutDescriptions, type PlotConfig } from './plotConfig';
 
 export const MAX_QUERY_BYTES = 4096;
 
@@ -191,17 +191,25 @@ function encode(pvs: string[], xAxis: TraceQueryXAxis, plot?: PlotConfig): strin
   return parts.join('&');
 }
 
+// A config with its drawings capped at MAX_DRAWINGS.
+function capped(plot: PlotConfig | undefined): PlotConfig | undefined {
+  const drawings = plot?.drawings;
+  if (plot === undefined || drawings === undefined || drawings.length <= MAX_DRAWINGS) return plot;
+  return { ...plot, drawings: drawings.slice(0, MAX_DRAWINGS) };
+}
+
 // Serialize PV names (or a plot's traces), an x-axis and optionally the plot
 // config into the grammar. Formula traces and blank names are skipped; an
 // invalid range is written as `-1h` (one warning). The drawings are capped at
-// MAX_DRAWINGS; over 4 KB trailing drawings are dropped first ("kept k of n
-// drawings"); if not even one fits, the config shrinks to its axes (which
-// carry no drawings), then goes, then trailing PVs are dropped, with one
-// warning per step taken, until it fits.
+// MAX_DRAWINGS; over 4 KB the curve descriptions go first, then trailing
+// drawings ("kept k of n drawings"); if not even one fits, the config shrinks
+// to its axes and its ruler and legend layout (which carry no drawings), then
+// goes, then trailing PVs are dropped, with one warning per step taken, until
+// it fits.
 export function serializeTraceQuery(
   traces: readonly (string | TraceQueryTrace)[],
   xAxis: TraceQueryXAxis,
-  plot?: PlotConfig
+  fullPlot?: PlotConfig
 ): string {
   const pvs: string[] = [];
   for (const t of traces) {
@@ -216,12 +224,18 @@ export function serializeTraceQuery(
     range = defaultXAxis();
   }
 
+  // The descriptions are the first to go: the whole config if it fits, else
+  // everything below works on the config without them.
+  let plot = fullPlot;
+  const bare = fullPlot === undefined ? undefined : withoutDescriptions(fullPlot);
+  if (bare !== undefined && byteLength(encode(pvs, range, capped(fullPlot))) > MAX_QUERY_BYTES) {
+    console.warn(`Trace query over ${MAX_QUERY_BYTES} bytes; dropped the curve descriptions.`);
+    plot = bare;
+  }
+
   const drawings = plot?.drawings ?? [];
   const n = drawings.length;
-  const config =
-    plot !== undefined && n > MAX_DRAWINGS
-      ? { ...plot, drawings: drawings.slice(0, MAX_DRAWINGS) }
-      : plot;
+  const config = capped(plot);
   const keptDrawings = (k: number) => console.warn(`Trace query: kept ${k} of ${n} drawings.`);
 
   let out = encode(pvs, range, config);
@@ -247,7 +261,7 @@ export function serializeTraceQuery(
       out = encode(pvs, range, axes);
       if (byteLength(out) <= MAX_QUERY_BYTES) {
         console.warn(
-          `Trace query over ${MAX_QUERY_BYTES} bytes; kept only the axes of the plot config.`
+          `Trace query over ${MAX_QUERY_BYTES} bytes; kept only the axes and layout of the plot config.`
         );
         return out;
       }

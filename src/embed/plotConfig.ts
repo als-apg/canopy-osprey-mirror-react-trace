@@ -5,7 +5,7 @@
 //
 //   plot={"v":1,"axes":[{"name":"Current","min":0,"max":5}, ...],
 //         "traces":[{"axis":1,"color":"#B80058"}, {}, ...],
-//         "showLegend":false, ...}
+//         "legend":"side", ...}
 //
 // Sparse: a field equal to what Trace opens with is left out, and so is the
 // whole key when nothing differs, so an untouched plot still reports the bare
@@ -16,6 +16,11 @@
 // explicitly, so an older reader, which drops `palette`, still draws the
 // right colors. Live-window state (auto-scroll, panning) and formula curves
 // are not part of it.
+//
+// The legend's place is `legend` ("side", "bottom" or "off"; absent is the
+// bottom). `showLegend` is the key older readers know: "off" is written with
+// `showLegend: false` beside it so they hide the legend too, `showLegend:
+// false` alone still reads as off, and `legend` wins when both are present.
 //
 // Drawings ride as `drawings`, one tuple each (annotations/
 // config.ts); a derived key, never spread onto the Plot.
@@ -39,9 +44,18 @@ import { isColorLiteral } from '../annotationTheme';
 import { type Annotation } from '../annotations/model';
 import { DRAG_MODES, type DragMode } from '../plot/plotToggles';
 import { withAnnotations } from '../tools/trace/drawing/plotDrawings';
-import { TRACE_DEFAULT_DRAG } from '../tools/trace/plotView';
-import type { Axis, Plot, PVTrace } from '../types';
-import { colorForIndex, isPaletteId, paletteOf, storedPaletteId, type Palette } from '../palettes';
+import { TRACE_DEFAULT_DRAG, withLegendPlacement } from '../tools/trace/plotView';
+import type { Axis, LegendPlacement, Plot, PVTrace, RulerMode } from '../types';
+import {
+  DEFAULT_PALETTE_ID,
+  automaticWireColour,
+  colorForIndex,
+  getPalette,
+  isPaletteId,
+  storedPaletteId,
+  withAutomaticColours,
+  type Palette,
+} from '../palettes';
 
 export const PLOT_CONFIG_VERSION = 1;
 
@@ -65,6 +79,8 @@ export interface TraceConfig {
   axis?: number;
   color?: string;
   displayName?: string;
+  /** The side legend's second line; readers before it drop the key. */
+  description?: string;
   visible?: boolean;
   useLive?: boolean;
   useArchive?: boolean;
@@ -85,7 +101,16 @@ export interface TraceConfig {
 export interface PlotConfig {
   v: number;
   title?: string;
+  /** The key older readers know; `legend` wins when both are present. */
   showLegend?: boolean;
+  /** Where the legend sits; absent means under the plot. Readers before it drop the key. */
+  legend?: LegendPlacement;
+  /** Which axes draw a ruler; written only as "focus" ("all" still reads). */
+  rulers?: RulerMode;
+  /** Single-curve rulers in the curve's colour; written only when on. */
+  colorRulers?: boolean;
+  /** Short tick labels and the unit on top; written only when on. */
+  tidyRulers?: boolean;
   /** ✚ Live value in the legend; written only when on. */
   showLegendValue?: boolean;
   /** ✚ Pinned hover readout; written only when on. */
@@ -109,7 +134,7 @@ export interface PlotConfig {
   tickFontSize?: number;
   refreshIntervalS?: number;
   archiver?: string;
-  /** The plot's palette id; absent means the default palette. */
+  /** The plot's palette id; absent means the automatic palette (the host theme's, else the default). */
   palette?: string;
   /** Show statistics; written only when on. */
   showStats?: boolean;
@@ -184,14 +209,21 @@ export function axisUnitText(axis: Pick<Axis, 'units' | 'unitLabel'>): string | 
   return axis.unitLabel ?? axis.units;
 }
 
+// The Label `axisDefaults` gives an axis (the automatic rule of
+// tools/trace/dots.ts reads the same shape).
+const DEFAULT_AXIS_NAME = /^Y-Axis [1-9]\d*$/;
+
 /**
- * The y-axis title. An axis still titled by its stamped EGU (the automatic
- * Label) shows its unit text instead, so a ✚ Unit override reaches the
- * chart; a Label the user set is shown as written.
+ * The y-axis title. An axis whose Label is automatic shows its unit text when
+ * it has one: one still titled by its stamped EGU, so a ✚ Unit override
+ * reaches the chart, and one left at `Y-Axis <n>` while it states units (a
+ * `plot=` entry with `units` and no `name`). `Y-Axis <n>` is printed only for
+ * an axis with neither a Label nor units; a Label the user set is shown as
+ * written.
  */
 export function axisTitle(axis: Axis): string {
-  if (axis.units && axis.name === axis.units) return axisUnitText(axis) ?? axis.name;
-  return axis.name;
+  const automatic = DEFAULT_AXIS_NAME.test(axis.name) || (!!axis.units && axis.name === axis.units);
+  return (automatic ? axisUnitText(axis) : undefined) ?? axis.name;
 }
 
 /** A new axis at `index` for a PV's engineering units, named for them. */
@@ -256,6 +288,10 @@ export interface PlotConfigSource {
   axes?: readonly Axis[];
   title?: string;
   showLegend?: boolean;
+  legendPlacement?: Plot['legendPlacement'];
+  rulers?: RulerMode;
+  colorRulers?: boolean;
+  tidyRulers?: boolean;
   showLegendValue?: boolean;
   pinDataWindow?: boolean;
   dockReadout?: boolean;
@@ -318,19 +354,16 @@ function traceConfig(
   trace: PlotConfigSource['traces'][number],
   index: number,
   axes: readonly Axis[] | undefined,
-  palette: Palette,
-  explicitColor: boolean
+  wireColour: (colour: string, index: number) => string | undefined
 ): TraceConfig {
   const out: TraceConfig = {};
   if (axes && axes.length > 0 && trace.axisId !== undefined) {
     const at = axes.findIndex((a) => a.id === trace.axisId);
     if (at > 0) out.axis = at;
   }
-  if (
-    trace.color !== undefined &&
-    (explicitColor || trace.color !== colorForIndex(palette, index))
-  ) {
-    out.color = trace.color;
+  if (trace.color !== undefined) {
+    const color = wireColour(trace.color, index);
+    if (color !== undefined) out.color = color;
   }
   for (const field of TRACE_FIELDS) {
     const value = trace[field];
@@ -343,13 +376,37 @@ function traceConfig(
   if (trace.alarmColoring === true) out.alarmColoring = true;
   if (trace.optimizedDataBins !== undefined) out.optimizedDataBins = trace.optimizedDataBins;
   if (trace.archiver !== undefined) out.archiver = trace.archiver;
+  if (trace.description) out.description = trace.description;
   return out;
+}
+
+/**
+ * Which curve colours a plot of palette `paletteId` writes, and as what:
+ *
+ *   - no palette stated (automatic): `automaticWireColour`, so an automatic
+ *     colour is left out at its own index and written theme-independent at
+ *     another slot, and what is written does not change with the host's theme
+ *     or the colour mode;
+ *   - the default stated: a colour equal to the built-in default's at its
+ *     index is left out;
+ *   - any other palette: every colour, so a reader without the palette key
+ *     still draws them.
+ */
+function wireColourOf(paletteId: string | undefined) {
+  if (paletteId === undefined) return automaticWireColour;
+  if (paletteId === DEFAULT_PALETTE_ID) {
+    const builtIn = getPalette(DEFAULT_PALETTE_ID);
+    return (colour: string, index: number) =>
+      colour === colorForIndex(builtIn, index) ? undefined : colour;
+  }
+  return (colour: string) => colour;
 }
 
 /**
  * The config of `plot`, or undefined when everything is as Trace opens it.
  * Colors are judged against the plot's own palette (`plot.palette`, else the
- * default); `_legacyPalette` is ignored and only kept for older call sites.
+ * automatic one, see `wireColourOf`); `_legacyPalette` is ignored and only
+ * kept for older call sites.
  */
 export function plotConfigOf(
   plot: PlotConfigSource,
@@ -357,7 +414,7 @@ export function plotConfigOf(
 ): PlotConfig | undefined {
   void _legacyPalette;
   const paletteId = storedPaletteId(plot.palette);
-  const palette = paletteOf({ palette: paletteId });
+  const wireColour = wireColourOf(paletteId);
   const config: PlotConfig = { v: PLOT_CONFIG_VERSION };
   for (const field of PLOT_FIELDS) {
     const value = plot[field];
@@ -365,6 +422,13 @@ export function plotConfigOf(
       (config as unknown as Record<string, unknown>)[field] = value;
     }
   }
+  // A plot read from `showLegend` alone states no placement and writes that
+  // key back alone (the loop above).
+  if (plot.legendPlacement === 'side' && plot.showLegend !== false) config.legend = 'side';
+  if (plot.legendPlacement === 'off' && plot.showLegend === false) config.legend = 'off';
+  if (plot.rulers === 'focus') config.rulers = 'focus';
+  if (plot.colorRulers === true) config.colorRulers = true;
+  if (plot.tidyRulers === true) config.tidyRulers = true;
   if (plot.showLegendValue === true) config.showLegendValue = true;
   if (plot.pinDataWindow === true) config.pinDataWindow = true;
   if (plot.dockReadout === true) config.dockReadout = true;
@@ -384,13 +448,7 @@ export function plotConfigOf(
     config.axes = (plot.axes ?? []).map((a, i) => axisConfig(a, i));
   }
   const traces = queryTraces(plot.traces).map((t, i) =>
-    traceConfig(
-      t,
-      i,
-      isDefaultAxisList(plot.axes) ? undefined : plot.axes,
-      palette,
-      paletteId !== undefined
-    )
+    traceConfig(t, i, isDefaultAxisList(plot.axes) ? undefined : plot.axes, wireColour)
   );
   while (traces.length > 0 && Object.keys(traces[traces.length - 1]).length === 0) traces.pop();
   if (traces.length > 0) config.traces = traces;
@@ -399,13 +457,42 @@ export function plotConfigOf(
   return Object.keys(config).length === 1 ? undefined : config;
 }
 
+/** The plot keys the shrunk config keeps beside the axes: a few bytes that decide how the axes read. */
+const LAYOUT_KEYS = ['rulers', 'legend', 'colorRulers', 'tidyRulers'] as const;
+
 /**
- * The same config with only the axes and each trace's axis: what a query
- * keeps when the whole config does not fit beside the PVs.
+ * The same config without the curve descriptions, the first thing a query
+ * gives up when it does not fit; undefined when it carries none.
+ */
+export function withoutDescriptions(config: PlotConfig): PlotConfig | undefined {
+  if (!config.traces?.some((t) => t.description !== undefined)) return undefined;
+  const traces = config.traces.map((t) => {
+    const rest = { ...t };
+    delete rest.description;
+    return rest;
+  });
+  while (traces.length > 0 && Object.keys(traces[traces.length - 1]).length === 0) traces.pop();
+  const out = { ...config, traces };
+  if (traces.length === 0) delete (out as PlotConfig).traces;
+  return out;
+}
+
+/**
+ * The same config with only the axes, each trace's axis, and how the rulers
+ * and the legend are laid out: what a query keeps when the whole config does
+ * not fit beside the PVs. Undefined when the config has none of them.
  */
 export function axesOnly(config: PlotConfig): PlotConfig | undefined {
-  if (config.axes === undefined) return undefined;
-  const out: PlotConfig = { v: config.v, axes: config.axes };
+  const out: PlotConfig = { v: config.v };
+  for (const key of LAYOUT_KEYS) {
+    if (config[key] !== undefined) (out as unknown as Record<string, unknown>)[key] = config[key];
+  }
+  // The older readers' key rides with the placement it restates.
+  if (out.legend !== undefined && config.showLegend !== undefined) {
+    out.showLegend = config.showLegend;
+  }
+  if (config.axes === undefined) return Object.keys(out).length === 1 ? undefined : out;
+  out.axes = config.axes;
   // The palette is a few bytes and keeps untouched curves in their colors.
   if (config.palette !== undefined) out.palette = config.palette;
   const traces = (config.traces ?? []).map((t) => (t.axis === undefined ? {} : { axis: t.axis }));
@@ -437,6 +524,8 @@ const SYMBOL_SHAPES = [
   'plus',
 ];
 const GRID_STYLES = ['solid', 'dashed', 'dotted'];
+const LEGEND_PLACEMENTS = ['side', 'bottom', 'off'];
+const RULER_MODES = ['all', 'focus'];
 const MAX_AXES = 16;
 
 type Check = (v: unknown) => boolean;
@@ -460,6 +549,10 @@ const intBetween =
 const PLOT_CHECKS: Record<string, Check> = {
   title: text,
   showLegend: bool,
+  legend: oneOf(LEGEND_PLACEMENTS),
+  rulers: oneOf(RULER_MODES),
+  colorRulers: bool,
+  tidyRulers: bool,
   showLegendValue: bool,
   pinDataWindow: bool,
   dockReadout: bool,
@@ -503,6 +596,7 @@ const TRACE_CHECKS: Record<string, Check> = {
   axis: intBetween(0, MAX_AXES - 1),
   color: isColorLiteral,
   displayName: text,
+  description: text,
   visible: bool,
   useLive: bool,
   useArchive: bool,
@@ -632,6 +726,8 @@ export function applyPlotConfig(
     palette,
     metrics: metricTokens,
     drawings,
+    legend,
+    showLegend,
     ...fields
   } = config;
   void _v;
@@ -649,6 +745,16 @@ export function applyPlotConfig(
     return { ...trace, ...look, axisId: axes[axis ?? 0]?.id ?? axes[0].id };
   });
   let out: Plot = { ...plot, ...fields, axes, traces };
+  // `legend` wins over the older `showLegend`, which alone states no placement.
+  if (legend !== undefined) out = withLegendPlacement(out, legend);
+  else if (showLegend !== undefined) {
+    out = withLegendPlacement(out, showLegend ? 'bottom' : 'off', false);
+  }
+  // Stored only off their defaults: "focus", and the two flags when on.
+  if (out.rulers !== 'focus') delete out.rulers;
+  if (out.colorRulers !== true) delete out.colorRulers;
+  if (out.tidyRulers !== true) delete out.tidyRulers;
+  for (const trace of out.traces) if (trace.description === '') delete trace.description;
   // The drag mode is stored only off Trace's default.
   if (out.dragMode === TRACE_DEFAULT_DRAG) delete out.dragMode;
   // Drawing tools are stored only off.
@@ -672,9 +778,11 @@ export function applyPlotConfig(
     if (stored === undefined) delete out.metrics;
     else out.metrics = stored;
   }
-  // The default palette is stored as absent.
+  // No palette stated is the automatic one; a stated default stays stated.
   const stored = storedPaletteId(palette ?? plot.palette);
   if (stored === undefined) delete out.palette;
   else out.palette = stored;
-  return out;
+  // Under the automatic palette a colour the config states may be an automatic
+  // one at another slot: it follows the automatic palette in force.
+  return withAutomaticColours(out);
 }

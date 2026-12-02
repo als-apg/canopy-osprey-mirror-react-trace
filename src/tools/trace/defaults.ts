@@ -32,9 +32,12 @@ export function traceCreation(): TraceCreation {
 /**
  * The palette a new plot and a fresh tab open in: the user's own last pick
  * (`rememberPaletteId`), else the site's; undefined is the default palette.
+ * The default itself is stated by no new plot: it follows the automatic
+ * palette, which is the default unless a host theme supplies series colours.
  */
 export function newPlotPaletteId(): string | undefined {
-  return readLegacyPaletteId() ?? siteDefaults().trace.plot.palette;
+  const id = readLegacyPaletteId() ?? siteDefaults().trace.plot.palette;
+  return id === DEFAULT_PALETTE_ID ? undefined : id;
 }
 
 /** The plots a page with query `search` opens with (a fresh one: the site defaults). */

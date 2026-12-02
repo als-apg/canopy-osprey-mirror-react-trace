@@ -20,6 +20,20 @@ export function readLegacyPaletteId(): string | undefined {
   return isPaletteId(stored) ? stored : undefined;
 }
 
+/**
+ * Forget the user's palette: a pick of the automatic palette (the host
+ * theme's), which no id names. A fresh tab and every added plot then follow
+ * the automatic palette again, or the site's.
+ */
+export function forgetPaletteId(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(LEGACY_PALETTE_KEY);
+  } catch {
+    // Storage blocked: nothing was remembered.
+  }
+}
+
 /** Remember `id` as the user's palette; an unknown id, or no storage, is ignored. */
 export function rememberPaletteId(id: string): void {
   if (typeof window === 'undefined' || !isPaletteId(id)) return;

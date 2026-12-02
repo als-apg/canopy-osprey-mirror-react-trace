@@ -3,7 +3,7 @@
 //   Signal  PV name (custom on PvCombo, `#pv-name`; commits on Enter, a pick
 //           or blur; a changed PV re-assigns the curve to its unit's axis) ·
 //           Label (`#display-name`) · Plot on (`#y-axis`) · Visible (the
-//           card's eye)
+//           card's eye) · Description (L2; the side legend's second line)
 //   Style   Colour (the card's swatch, stamped dot) · Line · Width · Dash ·
 //           Markers (`#show-symbols`) · Marker · Marker size (L1; Marker and
 //           Marker size only while Markers is on) · Extend to now · Alarm
@@ -542,6 +542,19 @@ export function createPvCurveSchema<
     curveDisplayNameField<S, M, U>(),
     curveAxisField<S, M, U>(),
     curveVisibleField<S, M, U>(),
+    {
+      // The second line of the curve's row in the side legend. Blank is none:
+      // only a non-empty text is stored, so the dot means "has one".
+      id: 'curve-description',
+      label: 'Description',
+      kind: 'text',
+      tab: CURVE_TABS.signal,
+      level: 'L2',
+      placeholder: 'Shown in the side legend',
+      get: (ctx) => curve(ctx)?.description ?? '',
+      set: (ctx, text) => patch(ctx, { description: text.trim() === '' ? undefined : text }),
+      ...curveOptional<S, M, U>('description'),
+    },
   ];
 
   const data: Field[] = [

@@ -2,6 +2,12 @@ import type { Annotation } from './annotations/model';
 import type { DragMode } from './plot/plotToggles';
 import type { Metric } from './statistics/model';
 
+/** Which y-axes draw a ruler: every one that shows it, or only the focused curve's. */
+export type RulerMode = 'all' | 'focus';
+
+/** Where a plot's legend sits: beside the plot as a table, under it, or nowhere. */
+export type LegendPlacement = 'side' | 'bottom' | 'off';
+
 export interface PVTrace {
   id: string;
   // Curve data source. 'pv' (the default when undefined, for back-compat with
@@ -10,6 +16,9 @@ export interface PVTrace {
   kind?: 'pv' | 'formula';
   pvName: string;
   displayName: string;
+  // What the curve shows, in a sentence: the second line of its row in the
+  // side legend. Undefined = none; only a non-empty text is stored.
+  description?: string;
   color: string;
   visible: boolean;
   axisId: string;
@@ -105,6 +114,13 @@ export interface Plot {
   // back as read (src/io/serialize.ts). Never drawn.
   savedBackground?: string;
   showLegend: boolean;
+  // Where the legend sits, beside `showLegend`: "side" for the table beside
+  // the plot, "off" when the plot states it is off. Undefined follows
+  // `showLegend` (shown under the plot, or off as older plots state it).
+  // Read through `legendPlacementOf` and written only by
+  // `withLegendPlacement` (tools/trace/plotView.ts), which keeps
+  // `showLegend === (placement !== "off")`.
+  legendPlacement?: Exclude<LegendPlacement, 'bottom'>;
   // ✚ Live value in the legend: append each live curve's latest value,
   // at its precision and with its units, to its legend entry. Off when
   // undefined; only "on" is stored. Formula and archive-only curves, and a
@@ -142,6 +158,15 @@ export interface Plot {
   gridOpacity: number;
   // Axis tick label font size in px. Defaults to 11.
   tickFontSize: number;
+  // Which y-axes draw a ruler. Undefined = all (each axis's own `showRuler`
+  // decides); only "focus" is stored: one ruler, the focused curve's axis.
+  rulers?: RulerMode;
+  // A ruler that carries one drawn curve takes that curve's colour. Off when
+  // undefined; only "on" is stored.
+  colorRulers?: boolean;
+  // Short tick labels, no overlapping end labels, the unit on top in place of
+  // the rotated name. Off when undefined; only "on" is stored.
+  tidyRulers?: boolean;
   // Per-plot default archiver for this plot's traces; undefined means "use the
   // backend default". A trace's own `archiver` overrides this.
   archiver?: string;

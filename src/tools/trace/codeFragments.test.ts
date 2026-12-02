@@ -67,6 +67,8 @@ function input(plot: Plot): TraceFragmentInput {
     liveResults: new Map(),
     formulaResults: new Map(),
     theme: drawingThemeFor('light'),
+    // A fixed "now": two builds of one plot have the same time window.
+    endMs: Date.parse('2026-06-05T12:00:00Z'),
   };
 }
 
@@ -83,5 +85,25 @@ describe('plot fragment', () => {
     // Data never reaches the page; formatters are dropped.
     expect(text).toContain('data: /* 1 points */');
     expect(text).not.toContain('formatter');
+  });
+
+  it('prints focus mode for the first drawn curve, whichever one the chart has in focus', () => {
+    const plot: Plot = {
+      ...makePlot(
+        [
+          makeTrace({ id: 'hidden', visible: false }),
+          makeTrace({ id: 't2', axisId: 'ax2' }),
+          makeTrace({ id: 't3', axisId: 'ax3' }),
+        ],
+        [makeAxis(), makeAxis({ id: 'ax2' }), makeAxis({ id: 'ax3', orientation: 'right' })]
+      ),
+      rulers: 'focus',
+    };
+    // The first curve is hidden, so the first drawn one is t2, on ax2.
+    const rulers = [false, true, false];
+    expect(selectPlotFragment(input(plot)).yAxis.map((a) => a.show)).toEqual(rulers);
+    const focused = { ...input(plot), focusedTraceId: 't3' };
+    expect(selectPlotFragment(focused).yAxis.map((a) => a.show)).toEqual(rulers);
+    expect(plotCodeFragment(focused)).toBe(plotCodeFragment(input(plot)));
   });
 });

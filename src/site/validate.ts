@@ -9,7 +9,7 @@
 // Keys starting with `$` (`$comment`, `$schema`) are notes and are skipped.
 // A `version` other than 1 drops the whole source with one warning.
 import { relativeRangeMs, parseSpanMs } from '../api/time';
-import { isPaletteId, storedPaletteId } from '../palettes';
+import { DEFAULT_PALETTE_ID, isPaletteId } from '../palettes';
 import { isPlotFieldValue, isTraceFieldValue } from '../embed/plotConfig';
 import { DOUBLE_CLICKS, WHEEL_ZOOMS, Y_AXIS_DRAGS } from '../plot/gesturePrefs';
 import { decodeMetricTokens, MAX_METRICS, type MetricCatalog } from '../statistics/model';
@@ -67,8 +67,10 @@ const archiver: Rule = (v) => {
   return isPlotFieldValue('archiver', v.trim()) ? pass(v.trim()) : null;
 };
 
-// A palette id; the default palette is stored as none, as a plot stores it.
-const palette: Rule = (v) => (isPaletteId(v) ? pass(storedPaletteId(v)) : null);
+// A palette id; the default palette is stored as none: a new plot then states
+// no palette and follows the automatic one.
+const palette: Rule = (v) =>
+  isPaletteId(v) ? pass(v === DEFAULT_PALETTE_ID ? undefined : v) : null;
 
 // A span within Correlation's lookback range; whitespace removed, never clamped.
 const lookback: Rule = (v) => {

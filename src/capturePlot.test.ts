@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { capturePlotPng, registerPlotChart } from './capturePlot';
+import { capturePlotPng, composePlotCapture, registerPlotChart } from './capturePlot';
 import type { Plot } from './types';
 
 const PNG = 'data:image/png;base64,iVBORw0KGgo=';
@@ -119,5 +119,75 @@ describe('capturePlotPng', () => {
       throw new Error('ECharts failed');
     });
     expect(await capturePlotPng(plot(), 'dark')).toBeNull();
+  });
+});
+
+// A chart that keeps its legend's `show` as the plot's option leaves it (hidden
+// under a side legend) and notes what it was whenever an image is taken.
+function legendChart(getDataURL: () => string = () => PNG) {
+  const state = { show: false, duringCapture: [] as boolean[], setOptionCalls: 0 };
+  const chart = {
+    getDataURL: () => {
+      state.duringCapture.push(state.show);
+      return getDataURL();
+    },
+    getWidth: () => 800,
+    getHeight: () => 400,
+    setOption: (option: { legend: { show: boolean } }) => {
+      state.setOptionCalls++;
+      state.show = option.legend.show;
+    },
+  };
+  return { chart, state };
+}
+
+describe('a capture of a plot with a side legend', () => {
+  const root = document.createElement('div');
+
+  it('shows the chart legend while the image is taken and hides it again', async () => {
+    const { chart, state } = legendChart();
+    expect(await composePlotCapture(root, chart, '#161616', 2, false, true)).toBe(PNG);
+    expect(state.duringCapture).toEqual([true]);
+    expect(state.show).toBe(false);
+  });
+
+  it('hides it again when the chart throws', async () => {
+    const { chart, state } = legendChart(() => {
+      throw new Error('disposed');
+    });
+    expect(await composePlotCapture(root, chart, '#161616', 2, false, true)).toBe('');
+    expect(state.duringCapture).toEqual([true]);
+    expect(state.show).toBe(false);
+  });
+
+  it('control: any other plot is captured as it is, its option untouched', async () => {
+    const { chart, state } = legendChart();
+    await composePlotCapture(root, chart, '#161616');
+    expect(state.duringCapture).toEqual([false]);
+    expect(state.setOptionCalls).toBe(0);
+  });
+
+  it('is what capturePlotPng does for legend "side", and only for it', async () => {
+    const shown: boolean[] = [];
+    const wrap = document.createElement('div');
+    wrap.dataset.plotId = 'p1';
+    document.body.appendChild(wrap);
+    let show = false;
+    registerPlotChart(wrap, {
+      getDataURL: () => {
+        shown.push(show);
+        return PNG;
+      },
+      getWidth: () => 800,
+      getHeight: () => 400,
+      setOption: (option) => {
+        show = option.legend.show;
+      },
+    });
+    expect(await capturePlotPng({ ...plot(), legendPlacement: 'side' }, 'dark')).toBe(PNG);
+    await capturePlotPng(plot(), 'dark');
+    // Legend off wins over a stored placement: nothing to show.
+    await capturePlotPng({ ...plot(), showLegend: false, legendPlacement: 'side' }, 'dark');
+    expect(shown).toEqual([true, false, false]);
   });
 });

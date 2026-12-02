@@ -400,6 +400,52 @@ describe('SinglePlot contextmenu routing', () => {
     }
   });
 
+  it('the interior point menu sets Rulers and Legend through the plot layout writer', () => {
+    const onPlotLayout = vi.fn();
+    const plot = { ...makePlot(), showLegend: true, legendPlacement: 'side' as const };
+    const { container } = render(
+      <ContextMenuProvider schemaWriters={{}}>
+        <SinglePlot
+          plot={plot}
+          archiveResults={new Map()}
+          liveResults={new Map()}
+          formulaResults={new Map()}
+          onPlotLayout={onPlotLayout}
+        />
+      </ContextMenuProvider>
+    );
+    const wrap = container.querySelector('[data-plot-id]') as HTMLElement;
+    const choose = (submenu: string, label: string) => {
+      expect(contextmenu(wrap, 400, 200)).toBe(true);
+      const menu = document.body.querySelector('[data-plot-menu="context"]') as HTMLElement;
+      act(() => {
+        fireEvent.click(item(menu, submenu));
+      });
+      const choice = item(document.body, label);
+      const marked = choice.getAttribute('aria-checked') === 'true';
+      act(() => {
+        fireEvent.click(choice);
+      });
+      expect(document.body.querySelector('[data-plot-menu]')).toBeNull();
+      return marked;
+    };
+    // The current choices are marked; picking another writes it alone.
+    expect(choose('Rulers', 'All axes')).toBe(true);
+    expect(onPlotLayout).not.toHaveBeenCalled();
+    expect(choose('Rulers', 'Focused curve')).toBe(false);
+    expect(choose('Legend', 'Side')).toBe(true);
+    expect(choose('Legend', 'Off')).toBe(false);
+    expect(onPlotLayout.mock.calls).toEqual([[{ rulers: 'focus' }], [{ legend: 'off' }]]);
+  });
+
+  it('without a layout writer the point menu offers no Rulers or Legend', () => {
+    const { wrap } = mount(makePlot(), undefined, true);
+    expect(contextmenu(wrap, 400, 200)).toBe(true);
+    const menu = document.body.querySelector('[data-plot-menu="context"]') as HTMLElement;
+    expect(within(menu).queryByText('Rulers')).toBeNull();
+    expect(within(menu).queryByText('Legend')).toBeNull();
+  });
+
   it('the interior point menu Reset zoom writes through the plot writers', () => {
     const plot = makePlot([], [axis(), axis({ id: 'ax2', autoScale: false, min: 1, max: 2 })]);
     const { wrap, onUpdateAxis, onApplyXAxis } = mount(plot, undefined, true);

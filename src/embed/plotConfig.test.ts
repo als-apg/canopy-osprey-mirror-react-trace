@@ -1,8 +1,11 @@
+// @vitest-environment jsdom
 // The first plot's display configuration in the embed query: built sparse
 // from a plot, read back leniently, applied on open, and round-tripped.
 import { defaultMetrics } from '../statistics/model';
 import { TRACE_METRICS } from '../tools/trace/metrics';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setColorMode } from '@slaclab/canopy-shell/color-mode';
+import { setHostSeries, setupColorMode, type HostSeries } from '../state/colorMode';
 import type { Axis, Plot } from '../types';
 import { colorForIndex, getPalette, DEFAULT_PALETTE_ID } from '../palettes';
 import { buildInitialPlots } from './initialPlots';
@@ -13,6 +16,7 @@ import {
   applyPlotConfig,
   axesOnly,
   axisDefaults,
+  axisTitle,
   newAxis,
   newFormula,
   newPlot,
@@ -20,6 +24,7 @@ import {
   unitAxis,
   parsePlotConfig,
   plotConfigOf,
+  withoutDescriptions,
   type PlotConfig,
 } from './plotConfig';
 import { parseTraceQuery, serializeTraceQuery } from './query';
@@ -176,9 +181,132 @@ describe('palette', () => {
     });
   });
 
-  it('the default palette is never stated', () => {
-    const plot = { ...opened([A]), palette: DEFAULT_PALETTE_ID };
-    expect(plotConfigOf(plot)).toBeUndefined();
+  it('no palette (automatic) is never stated; a stated default is written and round-trips', () => {
+    expect(plotConfigOf(opened([A]))).toBeUndefined();
+    const plot = { ...opened([A, B]), palette: DEFAULT_PALETTE_ID };
+    // The default's own colours stay absent, as under no palette.
+    expect(plotConfigOf(plot)).toEqual({ v: 1, palette: DEFAULT_PALETTE_ID });
+    const query = serializeTraceQuery(plot.traces, plot.xAxis, plotConfigOf(plot));
+    const [after] = buildInitialPlots(`?${query}`);
+    expect(after.palette).toBe(DEFAULT_PALETTE_ID);
+    expect(after.traces.map((t) => t.color)).toEqual(plot.traces.map((t) => t.color));
+    expect(plotConfigOf(after)).toEqual(plotConfigOf(plot));
+  });
+
+  describe('under a host theme', () => {
+    // Eight slots per mode, none of them a default colour.
+    const SERIES: HostSeries = {
+      light: [
+        '#101010',
+        '#202020',
+        '#303030',
+        '#404040',
+        '#505050',
+        '#606060',
+        '#707070',
+        '#808080',
+      ],
+      dark: [
+        '#a1a1a1',
+        '#b2b2b2',
+        '#c3c3c3',
+        '#d4d4d4',
+        '#e5e5e5',
+        '#f6f6f6',
+        '#a7a7a7',
+        '#b8b8b8',
+      ],
+    };
+    const colours = (plot: Plot) => plot.traces.map((t) => t.color);
+    const reopened = (plot: Plot): Plot =>
+      buildInitialPlots(
+        `?${serializeTraceQuery(plot.traces, plot.xAxis, plotConfigOf(plot))}`,
+        palette
+      )[0];
+
+    beforeEach(() => {
+      setHostSeries(SERIES);
+      setColorMode('dark');
+    });
+    afterEach(() => {
+      setHostSeries(null);
+      window.localStorage.clear();
+      setupColorMode();
+    });
+
+    it('a plot opens in the theme colours of the mode and writes none of them', () => {
+      const plot = opened([A, B, C]);
+      expect(plot.palette).toBeUndefined();
+      expect(colours(plot)).toEqual(SERIES.dark.slice(0, 3));
+      expect(plotConfigOf(plot)).toBeUndefined();
+    });
+
+    it('the config is the same in light and in dark, and the same as without a host', () => {
+      const dark = { ...opened([A, B, C]), title: 'T' };
+      dark.traces[1] = { ...dark.traces[1], color: '#123456' };
+      const inDark = plotConfigOf(dark);
+      setColorMode('light');
+      const light = { ...opened([A, B, C]), title: 'T' };
+      light.traces[1] = { ...light.traces[1], color: '#123456' };
+      expect(colours(light)).toEqual([SERIES.light[0], '#123456', SERIES.light[2]]);
+      expect(plotConfigOf(light)).toEqual(inDark);
+      setHostSeries(null);
+      const plain = { ...opened([A, B, C]), title: 'T' };
+      plain.traces[1] = { ...plain.traces[1], color: '#123456' };
+      expect(plotConfigOf(plain)).toEqual(inDark);
+    });
+
+    it('a user-set colour round-trips and does not follow the mode', () => {
+      const plot = opened([A, B]);
+      plot.traces[0] = { ...plot.traces[0], color: '#123456' };
+      setColorMode('light');
+      expect(colours(reopened(plot))).toEqual(['#123456', SERIES.light[1]]);
+    });
+
+    it('delete a curve, save in dark, reopen in light: the rest is still automatic', () => {
+      const plot = opened([A, B, C]);
+      const left = { ...plot, traces: plot.traces.slice(1) };
+      // B and C keep their slots (1 and 2); on the wire they are the default's
+      // colours of those slots, whatever the theme and the mode.
+      expect(plotConfigOf(left)?.traces).toEqual([
+        { color: colorForIndex(palette, 1) },
+        { color: colorForIndex(palette, 2) },
+      ]);
+      setColorMode('light');
+      const after = reopened(left);
+      expect(after.palette).toBeUndefined();
+      expect(colours(after)).toEqual([SERIES.light[1], SERIES.light[2]]);
+      setColorMode('dark');
+      expect(colours(reopened(after))).toEqual([SERIES.dark[1], SERIES.dark[2]]);
+      // The same link opened without a host: the default's colours.
+      const link = `?${serializeTraceQuery(left.traces, left.xAxis, plotConfigOf(left))}`;
+      setHostSeries(null);
+      expect(colours(buildInitialPlots(link, palette)[0])).toEqual([
+        colorForIndex(palette, 1),
+        colorForIndex(palette, 2),
+      ]);
+    });
+
+    it('a stated default pins the built-in colours under the theme', () => {
+      const plot = {
+        ...opened([A, B]),
+        palette: DEFAULT_PALETTE_ID,
+      };
+      plot.traces = plot.traces.map((t, i) => ({ ...t, color: colorForIndex(palette, i) }));
+      expect(plotConfigOf(plot)).toEqual({ v: 1, palette: DEFAULT_PALETTE_ID });
+      const after = reopened(plot);
+      expect(after.palette).toBe(DEFAULT_PALETTE_ID);
+      expect(colours(after)).toEqual([colorForIndex(palette, 0), colorForIndex(palette, 1)]);
+    });
+
+    it('a stated palette writes and reads its colours as before', () => {
+      const plot = inMpl([A, B]);
+      expect(plotConfigOf(plot)?.traces).toEqual([
+        { color: colorForIndex(MPL, 0) },
+        { color: colorForIndex(MPL, 1) },
+      ]);
+      expect(colours(reopened(plot))).toEqual([colorForIndex(MPL, 0), colorForIndex(MPL, 1)]);
+    });
   });
 
   it('round-trips: the reopened plot has the palette and the colours', () => {
@@ -357,6 +485,36 @@ describe('applyPlotConfig', () => {
   });
 });
 
+describe('axisTitle', () => {
+  it('titles a plot= axis that states units and no name by its units', () => {
+    const plot = applyPlotConfig(opened([A]), {
+      v: 1,
+      axes: [{}, { units: 'mA', autoScale: false, min: 0, max: 500 }, { name: 'Lifetime' }],
+    });
+    // The Label itself stays the default, so the query writes no name back.
+    expect(plot.axes.map((a) => a.name)).toEqual(['Y-Axis 1', 'Y-Axis 2', 'Lifetime']);
+    expect(plot.axes.map(axisTitle)).toEqual(['Y-Axis 1', 'mA', 'Lifetime']);
+    expect(plotConfigOf(plot, palette)!.axes![1]).not.toHaveProperty('name');
+  });
+
+  it('prints Y-Axis n only with neither a label nor units', () => {
+    expect(axisTitle(axis('a', { name: 'Y-Axis 6' }))).toBe('Y-Axis 6');
+    expect(axisTitle(axis('a', { name: 'Y-Axis 6', units: '%/hour' }))).toBe('%/hour');
+    expect(axisTitle(axis('a', { name: 'Y-Axis 6', unitLabel: 'percent' }))).toBe('percent');
+  });
+
+  it('prefers the Unit override on an automatic label, as on a stamped one', () => {
+    expect(axisTitle(axis('a', { name: 'mA', units: 'mA' }))).toBe('mA');
+    expect(axisTitle(axis('a', { name: 'mA', units: 'mA', unitLabel: 'A' }))).toBe('A');
+    expect(axisTitle(axis('a', { name: 'Y-Axis 2', units: 'mA', unitLabel: 'A' }))).toBe('A');
+  });
+
+  it('shows a label the user set as written', () => {
+    expect(axisTitle(axis('a', { name: 'Beam current', units: 'mA' }))).toBe('Beam current');
+    expect(axisTitle(axis('a', { name: 'Y-Axis', units: 'mA' }))).toBe('Y-Axis');
+  });
+});
+
 describe('round trip through the query', () => {
   it('reopens a customized plot with the same configuration', () => {
     const before = customized();
@@ -475,7 +633,240 @@ describe('statistics', () => {
   });
 });
 
+describe('legend placement', () => {
+  const read = (raw: object) =>
+    applyPlotConfig(opened([A]), parsePlotConfig(JSON.stringify({ v: 1, ...raw }))!);
+  const written = (raw: object) => plotConfigOf(read(raw), palette);
+
+  // Every combination of the two keys: what the plot holds and what it writes back.
+  it.each([
+    ['neither key', {}, true, undefined, undefined],
+    ['legend side', { legend: 'side' }, true, 'side', { v: 1, legend: 'side' }],
+    ['legend bottom', { legend: 'bottom' }, true, undefined, undefined],
+    ['legend off', { legend: 'off' }, false, 'off', { v: 1, showLegend: false, legend: 'off' }],
+    [
+      'showLegend false alone',
+      { showLegend: false },
+      false,
+      undefined,
+      { v: 1, showLegend: false },
+    ],
+    ['showLegend true alone', { showLegend: true }, true, undefined, undefined],
+    [
+      'off, restated for older readers',
+      { legend: 'off', showLegend: false },
+      false,
+      'off',
+      { v: 1, showLegend: false, legend: 'off' },
+    ],
+    [
+      'legend wins: side over showLegend false',
+      { legend: 'side', showLegend: false },
+      true,
+      'side',
+      { v: 1, legend: 'side' },
+    ],
+    [
+      'legend wins: bottom over showLegend false',
+      { legend: 'bottom', showLegend: false },
+      true,
+      undefined,
+      undefined,
+    ],
+    [
+      'legend wins: off over showLegend true',
+      { legend: 'off', showLegend: true },
+      false,
+      'off',
+      { v: 1, showLegend: false, legend: 'off' },
+    ],
+    [
+      'side, restated',
+      { legend: 'side', showLegend: true },
+      true,
+      'side',
+      { v: 1, legend: 'side' },
+    ],
+  ] as const)('%s', (_name, raw, showLegend, placement, config) => {
+    const plot = read(raw);
+    expect(plot.showLegend).toBe(showLegend);
+    expect(plot.legendPlacement).toBe(placement);
+    expect(plotConfigOf(plot, palette)).toEqual(config);
+    // What is written reads back to the same plot and the same bytes.
+    if (config !== undefined) {
+      expect(JSON.stringify(written(config))).toBe(JSON.stringify(config));
+    }
+  });
+
+  it('an older reader, which drops `legend`, still hides an off legend', () => {
+    const config = written({ legend: 'off' })!;
+    const { legend: _dropped, ...older } = config;
+    void _dropped;
+    expect(older).toEqual({ v: 1, showLegend: false });
+    expect(applyPlotConfig(opened([A]), older).showLegend).toBe(false);
+  });
+
+  it('a plot that only states showLegend: false writes the key it always wrote', () => {
+    expect(plotConfigOf({ ...opened([A]), showLegend: false }, palette)).toEqual({
+      v: 1,
+      showLegend: false,
+    });
+  });
+
+  it('drops an unknown placement with a warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(parsePlotConfig('{"v":1,"legend":"top"}')).toEqual({ v: 1 });
+    expect(String(warn.mock.calls[0][0])).toContain('legend');
+  });
+});
+
+describe('rulers, colorRulers, tidyRulers', () => {
+  it('writes each key only off its default', () => {
+    const base = opened([A]);
+    expect(plotConfigOf({ ...base, rulers: 'all' }, palette)).toBeUndefined();
+    expect(
+      plotConfigOf({ ...base, colorRulers: false, tidyRulers: false }, palette)
+    ).toBeUndefined();
+    expect(plotConfigOf({ ...base, rulers: 'focus' }, palette)).toEqual({ v: 1, rulers: 'focus' });
+    expect(plotConfigOf({ ...base, colorRulers: true }, palette)).toEqual({
+      v: 1,
+      colorRulers: true,
+    });
+    expect(plotConfigOf({ ...base, tidyRulers: true }, palette)).toEqual({
+      v: 1,
+      tidyRulers: true,
+    });
+  });
+
+  it('reads the keys, storing only "focus" and "on"', () => {
+    const on = applyPlotConfig(
+      opened([A]),
+      parsePlotConfig('{"v":1,"rulers":"focus","colorRulers":true,"tidyRulers":true}')!
+    );
+    expect(on).toMatchObject({ rulers: 'focus', colorRulers: true, tidyRulers: true });
+    const off = applyPlotConfig(
+      opened([A]),
+      parsePlotConfig('{"v":1,"rulers":"all","colorRulers":false,"tidyRulers":false}')!
+    );
+    for (const key of ['rulers', 'colorRulers', 'tidyRulers']) expect(off).not.toHaveProperty(key);
+  });
+
+  it('drops a wrong type or an unknown mode with one warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(parsePlotConfig('{"v":1,"rulers":"one","colorRulers":"yes","tidyRulers":1}')).toEqual({
+      v: 1,
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+    for (const key of ['rulers', 'colorRulers', 'tidyRulers']) {
+      expect(String(warn.mock.calls[0][0])).toContain(key);
+    }
+  });
+
+  it('round-trips all three through the query, to the same bytes', () => {
+    const before: Plot = {
+      ...opened([A, B]),
+      rulers: 'focus',
+      colorRulers: true,
+      tidyRulers: true,
+    };
+    const query = serializeTraceQuery(before.traces, before.xAxis, plotConfigOf(before, palette));
+    const [after] = buildInitialPlots(`?${query}`, palette);
+    expect(after).toMatchObject({ rulers: 'focus', colorRulers: true, tidyRulers: true });
+    expect(serializeTraceQuery(after.traces, after.xAxis, plotConfigOf(after, palette))).toBe(
+      query
+    );
+  });
+});
+
+describe('curve description', () => {
+  it('is written only when non-empty and read back onto the curve', () => {
+    const before = opened([A, B]);
+    before.traces[1] = { ...before.traces[1], description: 'Quad current, "QF1" & spare' };
+    before.traces[0] = { ...before.traces[0], description: '' };
+    const config = plotConfigOf(before, palette)!;
+    expect(config).toEqual({
+      v: 1,
+      traces: [{}, { description: 'Quad current, "QF1" & spare' }],
+    });
+    const query = serializeTraceQuery(before.traces, before.xAxis, config);
+    const [after] = buildInitialPlots(`?${query}`, palette);
+    expect(after.traces.map((t) => t.description)).toEqual([
+      undefined,
+      'Quad current, "QF1" & spare',
+    ]);
+    expect(serializeTraceQuery(after.traces, after.xAxis, plotConfigOf(after, palette))).toBe(
+      query
+    );
+  });
+
+  it('drops a description over 200 characters or of the wrong type', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const config = parsePlotConfig(
+      JSON.stringify({ v: 1, traces: [{ description: 'x'.repeat(201) }, { description: 3 }] })
+    )!;
+    expect(config.traces).toEqual([{}, {}]);
+  });
+
+  it('withoutDescriptions strips them and trims the entries they emptied', () => {
+    expect(withoutDescriptions({ v: 1, traces: [{ axis: 1 }] })).toBeUndefined();
+    expect(
+      withoutDescriptions({
+        v: 1,
+        rulers: 'focus',
+        traces: [{ axis: 1, description: 'a' }, { description: 'b' }],
+      })
+    ).toEqual({ v: 1, rulers: 'focus', traces: [{ axis: 1 }] });
+    expect(withoutDescriptions({ v: 1, traces: [{ description: 'b' }] })).toEqual({ v: 1 });
+  });
+});
+
+describe('a config with none of the new keys', () => {
+  // The bytes a customized plot wrote before the ruler, legend and description keys existed.
+  const BEFORE =
+    '{"v":1,"title":"Test overview","showLegend":false,"gridOpacity":0.4,' +
+    '"axes":[{"name":"Position","units":"mm"},{"name":"Current","orientation":"right",' +
+    '"autoScale":false,"logScale":true,"min":0.001,"max":120,"units":"A"}],' +
+    '"traces":[{},{"axis":1},{"color":"#123456","useArchive":false,"lineWidth":3,"lineStyle":"dashed"}]}';
+
+  it('serializes to the same bytes as before', () => {
+    expect(JSON.stringify(plotConfigOf(customized(), palette))).toBe(BEFORE);
+  });
+
+  it('re-serializes to the same bytes after a round trip', () => {
+    const plot = applyPlotConfig(opened([A, B, C]), parsePlotConfig(BEFORE)!);
+    expect(JSON.stringify(plotConfigOf(plot, palette))).toBe(BEFORE);
+  });
+});
+
 describe('axesOnly', () => {
+  it('keeps the ruler and legend layout beside the axes', () => {
+    const config: PlotConfig = {
+      ...plotConfigOf(customized(), palette)!,
+      legend: 'off',
+      rulers: 'focus',
+      colorRulers: true,
+      tidyRulers: true,
+    };
+    expect(axesOnly(config)).toEqual({
+      v: 1,
+      rulers: 'focus',
+      legend: 'off',
+      colorRulers: true,
+      tidyRulers: true,
+      showLegend: false,
+      axes: config.axes,
+      traces: [{}, { axis: 1 }],
+    });
+  });
+
+  it('keeps the layout of a config that states no axes', () => {
+    expect(axesOnly({ v: 1, title: 'T', legend: 'side', tidyRulers: true })).toEqual({
+      v: 1,
+      legend: 'side',
+      tidyRulers: true,
+    });
+  });
+
   it('keeps the axes and each trace axis, nothing else', () => {
     const config = plotConfigOf(customized(), palette)!;
     expect(axesOnly(config)).toEqual({

@@ -2,6 +2,7 @@ import { captureChartPng, chartThemeFor } from '@slaclab/canopy-charts';
 import type { Plot } from './types';
 import { effectiveBackground } from './plotBackground';
 import { composeOverlayPng } from './plot/capture';
+import { legendPlacementOf } from './tools/trace/plotView';
 
 /** The pixel ratio of every plot capture (print, export, copy, e-log). */
 export const PLOT_CAPTURE_PIXEL_RATIO = 2;
@@ -11,6 +12,24 @@ export interface CapturableChart {
   getDataURL(opts: { type: 'png'; pixelRatio: number; backgroundColor: string }): string;
   getWidth(): number;
   getHeight(): number;
+  /** Merges an option; a capture uses it to show the chart's legend. */
+  setOption?(option: { legend: { show: boolean } }): void;
+}
+
+/**
+ * `capture()` with the chart's own legend shown. A plot whose legend is the
+ * side table keeps the chart's legend hidden; an image of the chart would then
+ * name no curve, so the capture shows it and hides it again, also when the
+ * capture throws.
+ */
+function withChartLegend<T>(chart: CapturableChart, on: boolean, capture: () => T): T {
+  if (!on || !chart.setOption) return capture();
+  chart.setOption({ legend: { show: true } });
+  try {
+    return capture();
+  } finally {
+    chart.setOption({ legend: { show: false } });
+  }
 }
 
 // Each mounted plot's chart, keyed by its data-plot-id wrapper. SinglePlot
@@ -35,16 +54,23 @@ export function registerPlotChart(wrapper: Element, chart: CapturableChart): () 
  * top, on `background`. The chart itself is captured by canopy-charts'
  * captureChartPng, so a disposed chart or an ECharts error yields '' rather
  * than throwing. With `drawingsHidden` no overlay is composed. A failed
- * compose (image decode, no 2D context) still yields the chart alone.
+ * compose (image decode, no 2D context) still yields the chart alone. With
+ * `sideLegend` (the plot's legend is the side table) the chart's own legend is
+ * shown for the capture and hidden again.
  */
 export async function composePlotCapture(
   root: ParentNode,
   chart: CapturableChart,
   background: string,
   pixelRatio: number = PLOT_CAPTURE_PIXEL_RATIO,
-  drawingsHidden = false
+  drawingsHidden = false,
+  sideLegend = false
 ): Promise<string> {
-  const dataUrl = captureChartPng(chart, { background, pixelRatio }) ?? '';
+  const dataUrl = withChartLegend(
+    chart,
+    sideLegend,
+    () => captureChartPng(chart, { background, pixelRatio }) ?? ''
+  );
   if (drawingsHidden || dataUrl === '') return dataUrl;
   const svgs = Array.from(root.querySelectorAll('svg[data-annotation-layer]')).filter(
     (el): el is SVGSVGElement => el instanceof SVGSVGElement
@@ -80,7 +106,8 @@ export async function composePlotCapture(
  * The chart is the one registered for the wrapper (`registerPlotChart`), not
  * one found in the DOM, so chrome mounted around the chart (a rail, badges)
  * cannot hide it, and a wrapper with nothing registered yields null. With
- * `annotationsHidden` (hide all) no overlay is composed.
+ * `annotationsHidden` (hide all) no overlay is composed. A plot with a side
+ * legend is captured with the chart's own legend shown.
  */
 export async function capturePlotPng(
   plot: Plot,
@@ -100,7 +127,8 @@ export async function capturePlotPng(
     chart,
     background,
     PLOT_CAPTURE_PIXEL_RATIO,
-    annotationsHidden
+    annotationsHidden,
+    legendPlacementOf(plot) === 'side'
   );
   return dataUrl === '' ? null : dataUrl;
 }

@@ -1,5 +1,10 @@
 import type { PlotView } from '../plot/plotToggles';
-import { withPlotView } from '../tools/trace/plotView';
+import {
+  plotLayoutOf,
+  withPlotLayout,
+  withPlotView,
+  type PlotLayout,
+} from '../tools/trace/plotView';
 import {
   memo,
   useCallback,
@@ -26,6 +31,7 @@ import type { FormulaSpec } from '@slaclab/canopy-client';
 import type { Plot, PVTrace } from '../types';
 import { DetachedWindow } from './DetachedWindow';
 import { RangeControls } from '../tools/trace/plot/RangeControls';
+import { LayoutControls, PlotToolbar } from '../tools/trace/plot/LayoutControls';
 import { DataInsightTool } from './DataInsightTool';
 import {
   PlotArea,
@@ -46,8 +52,8 @@ import {
 import { useFormulaSeries, type FormulaSeriesResult } from '../hooks/useFormulaSeries';
 import type { TimeWindowNs } from '../api/time';
 import { relativeRangeMs, resolveTimeWindow } from '../api/time';
-import { useHostThemeId } from '../state/colorMode';
-import { colorForIndex, paletteOf } from '../palettes';
+import { useHostSeries, useHostThemeId } from '../state/colorMode';
+import { automaticPalette, colorForIndex, paletteOf, withAutomaticColours } from '../palettes';
 import { withFilePalette } from '../io/paletteInference';
 import { downloadBlob, downloadDataUrl, pickFile } from '../io/download';
 import {
@@ -334,6 +340,19 @@ export function TraceApp() {
     () => ({ annotationsHidden, setAnnotationsHidden }),
     [annotationsHidden, setAnnotationsHidden]
   );
+  // Each plot's curve in focus: session-only like hide-all, so the tile, the
+  // fullscreen and the detached copy of a plot agree, and a change of focus
+  // touches no Plot (nothing to save, no query to post). A plot without an
+  // entry, or whose entry is no longer drawn, focuses its first drawn curve
+  // (effectiveRulers.ts `focusedTrace`).
+  const [focusedTraceByPlot, setFocusedTraceMap] = useState<ReadonlyMap<string, string>>(
+    () => new Map()
+  );
+  const focusTrace = useCallback((plotId: string, traceId: string) => {
+    setFocusedTraceMap((prev) =>
+      prev.get(plotId) === traceId ? prev : new Map(prev).set(plotId, traceId)
+    );
+  }, []);
   // Each plot's drawing-tool prefs; gesture state stays overlay-local. A patch replaces only that plot's entry.
   const [annotationPrefs, setAnnotationPrefsMap] = useState<
     ReadonlyMap<string, AnnotationToolPrefs>
@@ -402,6 +421,25 @@ export function TraceApp() {
     pv?: string;
   }>({ open: false, minimized: false, detached: false });
   const { colorMode } = useColorMode();
+  // The automatic palette: the host theme's series colours in the current
+  // mode, else the built-in default. When it changes (the host's colours
+  // arrive, the mode flips) the automatic curves of every plot follow it by
+  // slot; a plot that states a palette and a colour the user set stay. The
+  // colours are not part of the `plot=` config (plotConfig.ts writes an
+  // automatic colour as absent), so this posts no query, and it is no undo
+  // step.
+  const hostSeries = useHostSeries();
+  const automatic = automaticPalette(hostSeries, colorMode);
+  const automaticRef = useRef(automatic);
+  useEffect(() => {
+    const from = automaticRef.current;
+    if (from === automatic) return;
+    automaticRef.current = automatic;
+    setTool((s) => {
+      const next = s.plots.map((p) => withAutomaticColours(p, automatic, from));
+      return next.every((p, i) => p === s.plots[i]) ? s : { ...s, plots: next };
+    });
+  }, [automatic]);
   const elogConfig = useElogConfig();
   const capabilities = useTraceCapabilities();
   // E-Log post dialog. `captured` holds the plot PNGs snapshotted at open time
@@ -720,21 +758,27 @@ export function TraceApp() {
     // each transition act once.
   }, [plots, viewWindowByPlot, clock, freezeAtDisplayedEnd]);
 
-  // The range chips of the fullscreen header and a detached title bar, bound
-  // to that plot's xAxis writer.
+  // The plot toolbar of the fullscreen header and a detached title bar: the
+  // range chips bound to that plot's xAxis writer, and its layout switches.
   const rangeControlsFor = (plot: Plot) => (
-    <RangeControls
-      xAxis={plot.xAxis}
-      viewWindowNs={displayWindowByPlotId.get(plot.id)}
-      results={{
-        archive: archiveResultsByPlot.get(plot.id),
-        live: liveResultsByPlot.get(plot.id),
-        formula: formulaResultsByPlot.get(plot.id),
-      }}
-      visibleTraceIds={plot.traces.filter((t) => t.visible).map((t) => t.id)}
-      getLastRelativeSpan={() => lastRelativeSpanFor(plot.id)}
-      onApplyXAxis={(x) => handleApplyXAxis(plot.id, x)}
-    />
+    <PlotToolbar>
+      <RangeControls
+        xAxis={plot.xAxis}
+        viewWindowNs={displayWindowByPlotId.get(plot.id)}
+        results={{
+          archive: archiveResultsByPlot.get(plot.id),
+          live: liveResultsByPlot.get(plot.id),
+          formula: formulaResultsByPlot.get(plot.id),
+        }}
+        visibleTraceIds={plot.traces.filter((t) => t.visible).map((t) => t.id)}
+        getLastRelativeSpan={() => lastRelativeSpanFor(plot.id)}
+        onApplyXAxis={(x) => handleApplyXAxis(plot.id, x)}
+      />
+      <LayoutControls
+        layout={plotLayoutOf(plot)}
+        onLayout={(patch) => setPlotLayout(plot.id, patch)}
+      />
+    </PlotToolbar>
   );
 
   // Live ECharts instances per plot, for capturing PNGs to post to the e-log.
@@ -845,6 +889,15 @@ export function TraceApp() {
     setPlots((prev) => prev.map((p) => (p.id === plotId ? withPlotView(p, patch) : p)));
   };
 
+  // A plot's rulers and legend from the plot's own controls: the same
+  // `update` and `withPlotLayout` write as the Properties fields.
+  const setPlotLayout = (plotId: string, patch: Partial<PlotLayout>) => {
+    update((s) => ({
+      ...s,
+      plots: s.plots.map((p) => (p.id === plotId ? withPlotLayout(p, patch) : p)),
+    }));
+  };
+
   // Derive a formula curve from an existing PV trace (the "transform" entry
   // point, the curve's Create formula action). Non-destructive: the source
   // curve is untouched; a new formula is seeded with it bound to {x1} and an
@@ -917,9 +970,12 @@ export function TraceApp() {
     }
     unitLookups.abortAll();
     // A `.trc.json` plot opens in the palette it states, else the one its curve
-    // colours imply; a legacy `.trc` opens in the default palette.
+    // colours imply; a legacy `.trc` states none. Either way the automatic
+    // colours are brought to the automatic palette in force.
     const loadedPlots =
-      result.source === 'native' ? result.plots.map(withFilePalette) : result.plots;
+      result.source === 'native'
+        ? result.plots.map(withFilePalette)
+        : result.plots.map((p) => withAutomaticColours(p));
     // A newly opened workspace starts with empty undo rings.
     setTool({
       plots: loadedPlots,
@@ -1282,6 +1338,9 @@ export function TraceApp() {
     onCommitAnnotations: commitAnnotations,
     onAnnotationsHidden: setAnnotationsHidden,
     onPlotView: setPlotView,
+    onPlotLayout: setPlotLayout,
+    focusedTraceByPlot,
+    onFocusTrace: focusTrace,
   };
   return (
     <div className="trace-app">

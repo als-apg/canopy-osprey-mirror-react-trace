@@ -13,8 +13,9 @@
 // Opening palette: the one the `plot` config states; else, when the query
 // has no `plot` key at all (a fresh tab), the caller's `freshPalette` (Trace
 // passes the legacy per-user key's palette when it names a valid one); else
-// the default. The traces take their colors from it before the config's own
-// colors apply.
+// none, which is the automatic palette (the host theme's series colours when
+// it supplies them, else the default). The traces take their colors from it
+// before the config's own colors apply.
 //
 // A fresh link (a query that names PVs or a range but carries no `plot`
 // key, or no query at all) is a new plot: given the site's creation defaults
@@ -35,6 +36,7 @@ import { nsToMs, relativeRangeMs, resolveTimeWindow } from '../api/time';
 import {
   colorForIndex,
   getPalette,
+  paletteOf,
   storedPaletteId,
   DEFAULT_PALETTE_ID,
   type Palette,
@@ -123,10 +125,11 @@ export function buildInitialPlots(
     xAxis,
     plot: config,
   }: TraceQuery = query === '' ? { pvs: [], xAxis: { timeRange: '-1h' } } : parseTraceQuery(query);
-  const paletteId = storedPaletteId(
-    config?.palette ?? (hasPlotKey ? DEFAULT_PALETTE_ID : freshPalette.id)
-  );
-  const palette = getPalette(paletteId ?? DEFAULT_PALETTE_ID);
+  // A fresh tab whose palette is the default states no palette, as a query
+  // without one: both follow the automatic palette.
+  const freshId = freshPalette.id === DEFAULT_PALETTE_ID ? undefined : freshPalette.id;
+  const paletteId = storedPaletteId(config?.palette ?? (hasPlotKey ? undefined : freshId));
+  const palette = paletteOf({ palette: paletteId });
   let plot: Plot = {
     // The plot and trace defaults are plotConfig.ts's sparse baseline.
     ...PLOT_DEFAULTS,

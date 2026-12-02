@@ -20,7 +20,15 @@ vi.mock('@slaclab/canopy-client', async (importOriginal) => {
 });
 
 import { drawingThemeFor } from '../../../annotationTheme';
-import { DEFAULT_PALETTE_ID, PALETTES, colorForIndex, getPalette } from '../../../palettes';
+import { getColorMode } from '@slaclab/canopy-shell/color-mode';
+import {
+  DEFAULT_PALETTE_ID,
+  PALETTES,
+  THEME_PALETTE_ID,
+  colorForIndex,
+  getPalette,
+} from '../../../palettes';
+import { setHostSeries, type HostSeries } from '../../../state/colorMode';
 import type { Plot, PVTrace } from '../../../types';
 import { PanelHarness } from '../../../workbench/__fixtures__/PanelHarness';
 import { SelectionProvider, createSelectionStore } from '../../../workbench/selection';
@@ -229,7 +237,7 @@ describe('plot schema — sections, levels, summaries', () => {
     expect(headings).toEqual(['X axis']);
   });
 
-  it('orders Display: Title, Legend … Crosshair at L1, then Status line … Drawing tools', () => {
+  it('orders Display: Title, Legend … Crosshair at L1, then Status line … Drawing tools and the ruler fields', () => {
     const store = mount();
     const main = [
       'plot-title',
@@ -246,9 +254,13 @@ describe('plot schema — sections, levels, summaries', () => {
       'dock-readout',
       'show-drawing-tools',
     ];
-    expect(fieldsIn('display')).toEqual([...main, ...second]);
+    // The ruler fields close the level, after the rail's own fields.
+    const rulers = ['rulers', 'color-rulers', 'tidy-rulers'];
+    expect(fieldsIn('display')).toEqual([...main, ...second, ...rulers]);
     for (const id of main) expect(fieldEl(id)?.getAttribute('data-level')).toBe('L1');
-    for (const id of second) expect(fieldEl(id)?.getAttribute('data-level')).toBe('L2');
+    for (const id of [...second, ...rulers]) {
+      expect(fieldEl(id)?.getAttribute('data-level')).toBe('L2');
+    }
 
     // The rail's Data tooltip, Mouse drag and Drawings follow it once it is off.
     fireEvent.click(byId('show-drawing-tools') as HTMLElement);
@@ -259,6 +271,7 @@ describe('plot schema — sections, levels, summaries', () => {
       'show-tooltip',
       'drag-mode',
       'show-drawings',
+      ...rulers,
     ]);
     for (const id of ['show-tooltip', 'drag-mode', 'show-drawings']) {
       expect(fieldEl(id)?.getAttribute('data-level')).toBe('L2');
@@ -449,7 +462,6 @@ describe('plot schema — Display', () => {
   it('toggles the flags of the active plot with no dot', () => {
     const store = mount([plot('p1', 0), plot('p2', 1)], 'p2');
     const flags = {
-      'show-legend': 'showLegend',
       'show-x-gridlines': 'showXGridlines',
       'show-y-gridlines': 'showYGridlines',
       'show-crosshair': 'showCrosshair',
@@ -462,6 +474,65 @@ describe('plot schema — Display', () => {
     for (const label of ['Legend', 'X gridlines', 'Y gridlines', 'Crosshair']) {
       expect(dot(label)).toBeNull();
     }
+  });
+
+  it('Legend is a Bottom / Side / Off choice that keeps showLegend in step, with no dot', () => {
+    const store = mount([plot('p1', 0), plot('p2', 1)], 'p2');
+    const group = byId('show-legend') as HTMLElement;
+    expect(group.getAttribute('role')).toBe('radiogroup');
+    const option = (name: string) => within(group).getByRole('radio', { name });
+    expect(option('Bottom').getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(option('Side'));
+    expect(plotOf(store, 'p2')).toMatchObject({ showLegend: true, legendPlacement: 'side' });
+    expect(summaryOf('display')).toContain('legend');
+
+    fireEvent.click(option('Off'));
+    expect(plotOf(store, 'p2')).toMatchObject({ showLegend: false, legendPlacement: 'off' });
+    expect(summaryOf('display')).not.toContain('legend');
+    expect(fieldEl('show-legend-value')?.textContent).toContain('Legend is off');
+
+    fireEvent.click(option('Bottom'));
+    expect(plotOf(store, 'p2').showLegend).toBe(true);
+    expect(plotOf(store, 'p2')).not.toHaveProperty('legendPlacement');
+    expect(plotOf(store, 'p1')).not.toHaveProperty('legendPlacement');
+    expect(dot('Legend')).toBeNull();
+  });
+
+  it('reads a plot that only states showLegend: false as Off', () => {
+    mount([plot('p1', 0, { showLegend: false })]);
+    const group = byId('show-legend') as HTMLElement;
+    expect(within(group).getByRole('radio', { name: 'Off' }).getAttribute('aria-checked')).toBe(
+      'true'
+    );
+  });
+
+  it('Rulers is an All axes / Focused curve choice: only focus is stored', () => {
+    const store = mount();
+    const group = byId('rulers') as HTMLElement;
+    const option = (name: string) => within(group).getByRole('radio', { name });
+    expect(option('All axes').getAttribute('aria-checked')).toBe('true');
+    expect(dot('Rulers')).toBeNull();
+    fireEvent.click(option('Focused curve'));
+    expect(plotOf(store, 'p1').rulers).toBe('focus');
+    expect(dot('Rulers')).not.toBeNull();
+    fireEvent.click(option('All axes'));
+    expect(plotOf(store, 'p1').rulers).toBeUndefined();
+    expect(dot('Rulers')).toBeNull();
+  });
+
+  it.each([
+    ['color-rulers', 'colorRulers', 'Colour rulers'],
+    ['tidy-rulers', 'tidyRulers', 'Tidy rulers'],
+  ] as const)('%s is off by default and stores only "on"', (id, key, label) => {
+    const store = mount();
+    expect(byId(id)!.getAttribute('aria-checked')).toBe('false');
+    expect(dot(label)).toBeNull();
+    fireEvent.click(byId(id)!);
+    expect(plotOf(store, 'p1')[key]).toBe(true);
+    expect(dot(label)).not.toBeNull();
+    fireEvent.click(byId(id)!);
+    expect(plotOf(store, 'p1')[key]).toBeUndefined();
   });
 
   it('Mouse drag is a Zoom box / Pan choice: zoom by default, only pan is stored', () => {
@@ -545,6 +616,53 @@ describe('plot schema — Display', () => {
       '#123456',
     ]);
     expect(dot('Palette')).toBeNull();
+  });
+
+  it('Palette lists no "Theme" entry without a host theme', () => {
+    mount([plot('p1', 0)]);
+    openMore('display');
+    const options = [...(byId('plot-palette') as HTMLSelectElement).options].map((o) => o.value);
+    expect(options).toEqual(PALETTES.map((p) => p.id));
+  });
+
+  it('Palette under a host theme: "Theme" is the automatic pick, Default pins the built-in colours', () => {
+    const def = getPalette(DEFAULT_PALETTE_ID);
+    const series: HostSeries = {
+      light: ['#101010', '#202020', '#303030'],
+      dark: ['#a1a1a1', '#b2b2b2', '#c3c3c3'],
+    };
+    setHostSeries(series);
+    try {
+      const mine = getColorMode() === 'dark' ? series.dark : series.light;
+      const store = mount([
+        plot('p1', 0, { traces: [trace('a', mine[1]), trace('b', '#123456')] }),
+      ]);
+      openMore('display');
+      const select = () => byId('plot-palette') as HTMLSelectElement;
+      expect([...select().options].map((o) => o.value)).toEqual([
+        THEME_PALETTE_ID,
+        ...PALETTES.map((p) => p.id),
+      ]);
+      // No palette stated: the theme's, with its swatches, and no dot.
+      expect(select().value).toBe(THEME_PALETTE_ID);
+      expect(
+        [...screen.getByTestId('palette-swatches').children].map((c) => c.getAttribute('title'))
+      ).toEqual(mine);
+      expect(dot('Palette')).toBeNull();
+
+      fireEvent.change(select(), { target: { value: DEFAULT_PALETTE_ID } });
+      expect(plotOf(store, 'p1').palette).toBe(DEFAULT_PALETTE_ID);
+      expect(plotOf(store, 'p1').traces.map((t) => t.color)).toEqual([def.colors[1], '#123456']);
+      expect(select().value).toBe(DEFAULT_PALETTE_ID);
+      expect(dot('Palette')).not.toBeNull();
+
+      fireEvent.change(select(), { target: { value: THEME_PALETTE_ID } });
+      expect('palette' in plotOf(store, 'p1')).toBe(false);
+      expect(plotOf(store, 'p1').traces.map((t) => t.color)).toEqual([mine[1], '#123456']);
+      expect(dot('Palette')).toBeNull();
+    } finally {
+      setHostSeries(null);
+    }
   });
 });
 

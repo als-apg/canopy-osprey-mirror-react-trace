@@ -166,7 +166,15 @@ Move the mouse over the plot to see the data tooltip (①) with each trace's val
   <a class="glightbox" href="../images/read_values.png"><img src="../images/read_values.png" alt="Data tooltip and Y-axis zoom area" style="width:70%; border-radius:0.5rem;"></a>
 </div>
 
-The legend below the plot lists the visible traces. Clicking it doesn't hide a trace; use the eye on the trace's card instead, or right-click the entry for the trace's menu (see [Right-click menus](../workbench.md#right-click)).
+The legend below the plot lists the visible traces. Clicking it doesn't hide a trace; use the eye on the trace's card instead. With **Rulers** on **Focused curve** a click on an entry puts that trace in focus (see [Rulers](#rulers)). Right-click an entry for the trace's menu (see [Right-click menus](../workbench.md#right-click)).
+
+**Legend**, in **Display**, sets where the legend sits:
+
+- **Bottom** — the row of names below the plot. Names that don't fit on one row wrap onto more, and the plot gives up the height of each further row, so the legend never covers the time axis or the curves. Rows that would take more than about a third of the plot's height become a single row with arrows to page through the names.
+- **Side** — a table beside the plot, one row per visible trace: its colour, its name, its live value (with **Live value in legend** on), the range of its axis (**auto** while the axis fits itself to the data) and the trace's **Description**, when it has one. A row takes two lines: the name on the first, the description, the value and the range on the second. A name too long for its line is cut, and shown whole when you hover over it; the value with its unit and the range are always shown whole, at four significant digits at most. Click a name to put that trace in focus, or right-click a row for the trace's menu. On a narrow plot the table moves below the plot and takes its full width; there, when the plot is at least 480 px wide, a row is a single line, with the values and the ranges in aligned columns. A saved image of the plot shows the row of names instead of the table.
+- **Off** — no legend.
+
+You don't need the properties panel to switch it: the legend button above the plot, beside **Now**, lists the three places with the current one ticked, and so does **Legend ›** in the menu you get by right-clicking inside the plot. Both set the same **Legend** as **Display**, so the panel, a saved view and a link to the view all show your pick.
 
 ---
 
@@ -189,6 +197,16 @@ A plot can have several Y-axes, each with its own scale, on the left or right si
 - **Log scale** (④) — switch between a linear and a logarithmic scale.
 - **Ruler** — turn it off to drop only the axis's ruler (its line, ticks, labels and title, and the room they take beside the plot). The traces stay on the plot, on that axis's own scale. This suits a plot where every trace has its own range and one ruler is enough.
 
+### Rulers
+
+A plot with many axes can spend much of its width on rulers. Three settings in **Display** deal with that:
+
+- **Rulers** — **All axes** draws a ruler for every visible axis. **Focused curve** draws one ruler only: that of the trace in focus. The trace in focus is the first visible one until you pick another: click a trace on the plot, or its name in the legend. The traces on other axes stay on the plot, dimmed, each on its own scale. With **All axes** a click on a trace on the plot does nothing.
+- **Colour rulers** — draws each ruler in the colour of its trace when every visible trace on that axis has the same colour.
+- **Tidy rulers** — short tick labels (very large and very small values in exponent form), labels that would overlap are left out, and the axis title sits at the top of the ruler instead of along it.
+
+To switch **Rulers** while you work, use the ruler button above the plot, beside **Now**, or **Rulers ›** in the menu you get by right-clicking inside the plot. Each lists **All axes** and **Focused curve** with the current one ticked, and sets the same **Rulers** as **Display**. The two buttons are in the bar above every plot: the tab bar, each plot of the grid, a full-screen plot and a plot in its own window.
+
 <div style="text-align:center; margin:1.5rem 0;">
   <a class="glightbox" href="../images/axes.png"><img src="../images/axes.png" alt="Axis settings" style="width:80%; border-radius:0.5rem;"></a>
 </div>
@@ -207,7 +225,7 @@ _Note: Deleting an axis, trace, or plot happens immediately, without asking for 
 
 ## Style Traces
 
-Click a trace's card to change how it looks. In its **Signal** block, **Label** sets the name used in the legend, tooltip, and card (leave it blank to use the PV name); the eye on the card shows or hides the trace.
+Click a trace's card to change how it looks. In its **Signal** block, **Label** sets the name used in the legend, tooltip, and card (leave it blank to use the PV name); **Description** adds a line of text to the trace's row in the side legend; the eye on the card shows or hides the trace.
 
 **Style block:**
 
@@ -227,6 +245,8 @@ Turn on **Markers** to mark each sample, then choose a **Marker** and **Marker s
 ### Color Palettes
 
 New traces get their colors from the plot's palette. Open **Display**, then **More**, and choose one of 13 palettes under **Palette** (①). Every trace on the plot that still has a palette color is recolored; colors you picked yourself stay.
+
+A plot for which you have chosen no palette uses the automatic one. On its own page that is **Default**. Inside CANOPY it is **Theme**, the chart colours of the CANOPY theme: such a plot's traces change colour with the theme and with light and dark mode, while colours you picked yourself stay. **Theme** is listed under **Palette** only inside CANOPY. Choose **Default** there to keep the built-in colours whatever the theme; the dot beside **Palette** then shows, and its reset returns the plot to the automatic palette.
 
 <div style="text-align:center; margin:1.5rem 0;">
   <a class="glightbox" href="../images/palette.png"><img src="../images/palette.png" alt="Color palette settings" style="width:50%; border-radius:0.5rem;"></a>

@@ -240,6 +240,7 @@ function everything(): Plot {
   const plot = opened(`?pv=${A}&pv=${B}&pv=${C}&range=-1h`);
   const look: Partial<PVTrace> = {
     displayName: 'Beam X & "pos"',
+    description: 'Horizontal position at BPM 1, 10 Hz',
     visible: false,
     useLive: false,
     useArchive: false,
@@ -260,6 +261,10 @@ function everything(): Plot {
     ...plot,
     title: 'Test overview',
     showLegend: false,
+    legendPlacement: 'off',
+    rulers: 'focus',
+    colorRulers: true,
+    tidyRulers: true,
     showLegendValue: true,
     pinDataWindow: true,
     dockReadout: true,

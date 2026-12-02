@@ -13,6 +13,9 @@
 // can serve, and an action whose writer is not wired is left out. Nothing
 // here names a tool.
 //
+// A choice among a plot's settings (Rulers ›, Legend ›) is a submenu of
+// `Choice`s with the current one selected, in the `view` group.
+//
 // Items are grouped (copy, mark, route, data, view, share, item) and a
 // divider stands between groups; within a group they keep registry order.
 // With several signals only the `multi` actions are offered.
@@ -125,6 +128,10 @@ export interface ContextMenuWriters {
   /** The drawings placed at the point ("Add note here"). */
   addHere?(): Choice[];
   resetZoom?(): Offer | null;
+  /** Which y-axes draw a ruler, the current choice selected. */
+  rulers?(): Choice[] | null;
+  /** Where the legend sits, the current choice selected. */
+  legend?(): Choice[] | null;
   /** The plot as a PNG, or null when it cannot be drawn now. */
   copyImage?(): (() => Promise<Blob | null>) | null;
   /** A link that reopens this tool with this view. */
@@ -222,6 +229,11 @@ function choices(id: string, list: Choice[]): MenuItemModel[] {
     disabled: c.disabled,
     run: () => c.run(),
   }));
+}
+
+/** A submenu of `list`, or null when there is nothing to choose. */
+function choiceMenu(id: string, label: string, list: Choice[] | null): MenuItemModel | null {
+  return list && list.length > 0 ? { id, label, children: choices(id, list) } : null;
 }
 
 /** Every action, in menu order within its group. */
@@ -391,6 +403,18 @@ export const CONTEXT_ACTIONS: readonly ContextActionSpec[] = Object.freeze([
     scopes: ['point'],
     group: 'view',
     resolve: ({ w }) => (w.resetZoom ? offerItem('reset-zoom', 'Reset zoom', w.resetZoom()) : null),
+  },
+  {
+    id: 'rulers',
+    scopes: ['point'],
+    group: 'view',
+    resolve: ({ w }) => choiceMenu('rulers', 'Rulers', w.rulers?.() ?? null),
+  },
+  {
+    id: 'legend',
+    scopes: ['point'],
+    group: 'view',
+    resolve: ({ w }) => choiceMenu('legend', 'Legend', w.legend?.() ?? null),
   },
   {
     id: 'copy-image',

@@ -106,4 +106,73 @@ describe('Trace writers', () => {
     expect(menu.signals).toEqual([t1]);
     expect(menu.writers?.viewLink?.()).toMatch(/index\.html\?pv=TEST:TEST&pv=TEST:TEST2&range=-1h/);
   });
+
+  describe('Rulers › and Legend ›', () => {
+    const away = {
+      at: { localX: 0, localY: 0, clientX: 0, clientY: 0 },
+      hit: null,
+      t: Date.UTC(2026, 9, 22, 18),
+      v: 0,
+    };
+    const menuOf = (plot: Plot, onPlotLayout?: (patch: object) => void) =>
+      tracePointMenu(away, {
+        plot,
+        colorMode: 'light',
+        drawingsHidden: false,
+        resetView: () => {},
+        onPlotLayout,
+      });
+    const marks = (list: { label: string; selected?: boolean }[] | null | undefined) =>
+      list?.map((c) => [c.label, c.selected]);
+
+    it('list every choice with the plot’s current one selected', () => {
+      const w = menuOf(plotWith(), vi.fn()).writers!;
+      expect(marks(w.rulers?.())).toEqual([
+        ['All axes', true],
+        ['Focused curve', false],
+      ]);
+      expect(marks(w.legend?.())).toEqual([
+        ['Bottom', true],
+        ['Side', false],
+        ['Off', false],
+      ]);
+      const focused: Plot = {
+        ...plotWith(),
+        rulers: 'focus',
+        showLegend: false,
+        legendPlacement: 'off',
+      };
+      const v = menuOf(focused, vi.fn()).writers!;
+      expect(marks(v.rulers?.())).toEqual([
+        ['All axes', false],
+        ['Focused curve', true],
+      ]);
+      expect(marks(v.legend?.())).toEqual([
+        ['Bottom', false],
+        ['Side', false],
+        ['Off', true],
+      ]);
+    });
+
+    it('a pick writes that setting alone; re-picking the current choice writes nothing', () => {
+      const set = vi.fn();
+      const w = menuOf(plotWith(), set).writers!;
+      w.rulers?.()?.[1].run();
+      w.legend?.()?.[1].run();
+      w.legend?.()?.[2].run();
+      w.rulers?.()?.[0].run();
+      w.legend?.()?.[0].run();
+      expect(set.mock.calls).toEqual([
+        [{ rulers: 'focus' }],
+        [{ legend: 'side' }],
+        [{ legend: 'off' }],
+      ]);
+    });
+
+    it('are left out without a layout writer', () => {
+      const w = menuOf(plotWith()).writers!;
+      expect(w.rulers).toBeUndefined();
+      expect(w.legend).toBeUndefined();
+    });
+  });
 });

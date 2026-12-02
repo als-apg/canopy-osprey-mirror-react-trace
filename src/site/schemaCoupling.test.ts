@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FieldDef, ToolSchema } from '../workbench/types';
 import { TRACE_SCHEMA } from '../tools/trace/tool';
+import { legendPlacementOf } from '../tools/trace/plotView';
 import { CORRELATION_SCHEMA } from '../tools/correlation/tool';
 import { WAVEFORM_SCHEMA } from '../tools/waveform/tool';
 import { validateSiteConfig } from './validate';
@@ -66,7 +67,6 @@ afterEach(() => {
 describe('site keys follow their Inspector fields', () => {
   const toggles: [ToolSchema<never, never, never>, string, string][] = [
     [trace, 'show-crosshair', 'trace.plot.showCrosshair'],
-    [trace, 'show-legend', 'trace.plot.showLegend'],
     [trace, 'show-x-gridlines', 'trace.plot.showXGridlines'],
     [trace, 'show-y-gridlines', 'trace.plot.showYGridlines'],
     [trace, 'show-drawing-tools', 'trace.plot.showDrawingTools'],
@@ -80,6 +80,23 @@ describe('site keys follow their Inspector fields', () => {
     expect(accepts(path, false)).toBe(true);
     expect(accepts(path, 'true')).toBe(false);
     expect(accepts(path, 1)).toBe(false);
+  });
+
+  // The legend's field chooses its place (below the plot, beside it, off); the
+  // site key is the older on/off, and each of its values is one of the field's
+  // places: on is below the plot, off is off.
+  it('legend on/off ↔ two places of show-legend', () => {
+    const legend = field(trace, 'show-legend');
+    expect(legend.kind).toBe('segmented');
+    const places = optionValues(legend);
+    const path = 'trace.plot.showLegend';
+    for (const on of [true, false]) {
+      expect(accepts(path, on)).toBe(true);
+      expect(places).toContain(legendPlacementOf({ showLegend: on }));
+    }
+    expect(accepts(path, 'true')).toBe(false);
+    expect(accepts(path, 1)).toBe(false);
+    expect(accepts(path, 'side')).toBe(false);
   });
 
   const choices: [ToolSchema<never, never, never>, string, string][] = [

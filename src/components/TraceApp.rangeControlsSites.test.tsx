@@ -3,11 +3,14 @@
 // RangeControls at every mount site: the tab bar (active plot), each grid cell
 // (that cell's plot), the fullscreen header and a detached window's title bar.
 // At each, Now writes a fresh xAxis for THAT plot through its onApplyXAxis,
-// returning to the last relative span the plot showed this session.
+// returning to the last relative span the plot showed this session. Beside
+// them, the layout switches (Rulers, Legend) write THAT plot's layout, and
+// its `plot=` config carries the new values.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
 import { createElement, type ComponentProps } from 'react';
 import type { Plot } from '../types';
+import { plotConfigOf } from '../embed/plotConfig';
 import { WithCanopy } from '../test/canopy';
 import { chartStub } from '../test/chartStub';
 
@@ -233,5 +236,103 @@ describe('RangeControls mount sites', () => {
     clickNow(popupDoc, 'detached');
     expectFreshNow(b, before);
     expect(plotById(a).xAxis).toBe(aBefore);
+  });
+});
+
+/** Picks `label` from the toolbar's `setting` menu at `site` (the `index`th of its kind). */
+function pickLayout(
+  root: Document,
+  site: string,
+  setting: 'rulers' | 'legend',
+  label: string,
+  index = 0
+): void {
+  const sites = root.querySelectorAll(`[data-range-site="${site}"]`);
+  const chip = sites[index]?.querySelector(
+    `[data-layout-chip="${setting}"]`
+  ) as HTMLButtonElement | null;
+  expect(chip).not.toBeNull();
+  act(() => {
+    chip!.click();
+  });
+  const menu = root.querySelector(`[data-plot-menu="layout-${setting}"]`);
+  const choice = Array.from(menu?.querySelectorAll('li') ?? []).find(
+    (li) => li.textContent?.trim() === label
+  );
+  expect(choice).toBeDefined();
+  act(() => {
+    choice!.click();
+  });
+}
+
+describe('LayoutControls mount sites', () => {
+  it("tab bar: writes the active plot's rulers and legend, as its query carries them", async () => {
+    await mount();
+    const id = plots()[0].id;
+    expect(plotConfigOf(plotById(id))?.rulers).toBeUndefined();
+    pickLayout(document, 'tab', 'rulers', 'Focused curve');
+    pickLayout(document, 'tab', 'legend', 'Side');
+    await flush();
+    expect(plotById(id).rulers).toBe('focus');
+    expect(plotConfigOf(plotById(id))).toMatchObject({ rulers: 'focus', legend: 'side' });
+    pickLayout(document, 'tab', 'legend', 'Off');
+    await flush();
+    expect(plotById(id)).toMatchObject({ showLegend: false, legendPlacement: 'off' });
+    pickLayout(document, 'tab', 'rulers', 'All axes');
+    pickLayout(document, 'tab', 'legend', 'Bottom');
+    await flush();
+    expect(plotById(id).rulers).toBeUndefined();
+    expect(plotConfigOf(plotById(id))?.rulers).toBeUndefined();
+    expect(plotConfigOf(plotById(id))?.legend).toBeUndefined();
+  });
+
+  it("grid: a cell's switch writes that cell's plot only", async () => {
+    await mount();
+    const a = plots()[0].id;
+    const b = addPlot();
+    act(() => lastPlotArea().onSetViewMode('grid'));
+    await flush();
+    pickLayout(
+      document,
+      'grid',
+      'rulers',
+      'Focused curve',
+      plots().findIndex((p) => p.id === b)
+    );
+    await flush();
+    expect(plotById(b).rulers).toBe('focus');
+    expect(plotById(a).rulers).toBeUndefined();
+  });
+
+  it('fullscreen header: writes the fullscreen plot', async () => {
+    await mount();
+    const id = plots()[0].id;
+    act(() => lastPlotArea().onPopOutPlot(id));
+    await flush();
+    pickLayout(document, 'fullscreen', 'legend', 'Side');
+    await flush();
+    expect(plotById(id).legendPlacement).toBe('side');
+  });
+
+  it('detached title bar: writes the detached plot, its menu in its own window', async () => {
+    const popupDoc = document.implementation.createHTMLDocument('popup');
+    const popup = {
+      document: popupDoc,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      close: () => {},
+    };
+    vi.stubGlobal(
+      'open',
+      vi.fn(() => popup)
+    );
+    await mount();
+    const b = addPlot();
+    act(() => lastPlotArea().onDetachPlot(b));
+    await flush();
+    await flush();
+    pickLayout(popupDoc, 'detached', 'rulers', 'Focused curve');
+    await flush();
+    expect(plotById(b).rulers).toBe('focus');
   });
 });

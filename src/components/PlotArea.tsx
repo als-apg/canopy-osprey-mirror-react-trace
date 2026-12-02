@@ -35,6 +35,7 @@ import {
   stretchFactorX,
   type ProjectionInstance,
 } from '../plot/geometry';
+import { nearestCurve, type CurveSeries } from '../plot/nearestCurve';
 import { attachReadoutDrag, createReadoutDock, projectionArea } from '../plot/readoutDock';
 import { siteDefaults } from '../site/store';
 import type { OverlayHandle } from '../annotations/AnnotationLayer';
@@ -54,10 +55,19 @@ import {
   type DrawingHost,
 } from '../annotations/host/useDrawingHost';
 import { useTraceHostConfig } from '../tools/trace/drawing/useTraceHostConfig';
-import { tracePlotView } from '../tools/trace/plotView';
+import {
+  legendPlacementOf,
+  plotLayoutOf,
+  tracePlotView,
+  type PlotLayout,
+} from '../tools/trace/plotView';
+import { SideLegend } from '../plot/SideLegend';
+import { sideLegendOneLine, sideLegendStacks } from '../plot/sideLegendLayout';
+import { sideLegendRows } from './sideLegendRows';
 import type { PlotView } from '../plot/plotToggles';
 import { useTraceDrawingDocument } from '../tools/trace/drawing/document';
 import { RangeControls } from '../tools/trace/plot/RangeControls';
+import { LayoutControls, PlotToolbar } from '../tools/trace/plot/LayoutControls';
 import { DEFAULT_TOOL_PREFS, type AnnotationToolPrefs } from '../annotations/tools';
 import { isNavigationCommand, PAN_STEP, ZOOM_STEP } from '../annotations/keys';
 import { resolveKey } from '../tools/trace/drawing/builtin';
@@ -73,6 +83,7 @@ import { useLatest } from '../workbench/useLatest';
 import { useContextMenu } from '../workbench/contextMenu/context';
 import { LegendMenu, quietLegendHover } from '../tools/contextMenu';
 import { TraceCursorContext, tracePointMenu } from '../tools/trace/menu';
+import { useElementHeight } from '../hooks/useElementHeight';
 import { useElementWidth } from '../hooks/useElementWidth';
 import type { PngSource } from '../io/exportPlotImage';
 import {
@@ -101,17 +112,20 @@ import {
 } from '../plot/gestures';
 import {
   AXIS_OFFSET,
+  axisHitZonesOf,
   hitTestAxis,
   hitTestTimeBand,
   type AxisHitZone,
   type GridBand,
 } from './axisHitTest';
+import { drawnTraces, focusedTrace, rulerSettings } from './effectiveRulers';
+import { extensionAnchor } from './traceGaps';
 import {
   notArchivedPvs,
   buildPlotOption,
-  GRID_BOTTOM,
   GRID_TOP,
   plotLayout,
+  plotLegendLayout,
   useTraceData,
   useTraceSamples,
 } from './plotOption';
@@ -261,6 +275,12 @@ export interface AnnotationChannel {
   onAnnotationsHidden?: (plotId: string, on: boolean) => void;
   /** Patches one plot's view settings (the strip's tooltip and drag mode). */
   onPlotView?: (plotId: string, patch: Partial<PlotView>) => void;
+  /** Sets one plot's rulers or legend (`withPlotLayout`), from the plot's own controls. */
+  onPlotLayout?: (plotId: string, patch: Partial<PlotLayout>) => void;
+  /** Each plot's curve in focus (TraceApp's `focusedTraceByPlot`); absent = the first drawn. */
+  focusedTraceByPlot?: ReadonlyMap<string, string>;
+  /** Puts a curve of `plotId` in focus. */
+  onFocusTrace?: (plotId: string, traceId: string) => void;
 }
 
 /** The drawing props of one plot's mount, from the channel (tab, grid, fullscreen, detached). */
@@ -278,6 +298,9 @@ export function annotationMountProps(
   | 'onCommitAnnotations'
   | 'onAnnotationsHidden'
   | 'onPlotView'
+  | 'onPlotLayout'
+  | 'focusedTraceId'
+  | 'onFocusTrace'
 > {
   const {
     onAnnotationPrefs,
@@ -285,6 +308,8 @@ export function annotationMountProps(
     onCommitAnnotations,
     onAnnotationsHidden,
     onPlotView,
+    onPlotLayout,
+    onFocusTrace,
   } = channel;
   return {
     annotationsHidden: channel.annotationsHiddenPlotIds?.has(plotId) === true,
@@ -304,6 +329,11 @@ export function annotationMountProps(
       ? (on: boolean) => onAnnotationsHidden(plotId, on)
       : undefined,
     onPlotView: onPlotView ? (patch: Partial<PlotView>) => onPlotView(plotId, patch) : undefined,
+    onPlotLayout: onPlotLayout
+      ? (patch: Partial<PlotLayout>) => onPlotLayout(plotId, patch)
+      : undefined,
+    focusedTraceId: channel.focusedTraceByPlot?.get(plotId) ?? null,
+    onFocusTrace: onFocusTrace ? (traceId: string) => onFocusTrace(plotId, traceId) : undefined,
   };
 }
 
@@ -396,6 +426,16 @@ interface SinglePlotProps {
   onAnnotationsHidden?: (on: boolean) => void;
   /** Patches this plot's view settings from the strip (tooltip, drag mode). */
   onPlotView?: (patch: Partial<PlotView>) => void;
+  /** Sets this plot's rulers or legend from its right-click menu. */
+  onPlotLayout?: (patch: Partial<PlotLayout>) => void;
+  /**
+   * The curve in focus (session only, no `Plot` field): with Rulers on
+   * "Focused curve" its axis draws the one ruler. Absent, or naming a curve
+   * that is not drawn, the first drawn curve is in focus.
+   */
+  focusedTraceId?: string | null;
+  /** Puts a curve in focus (a click near it in the plot area). */
+  onFocusTrace?: (traceId: string) => void;
   /**
    * This plot's position in the plot list. Embedded, only the first plot is
    * saved in the tile; the status line of any other says so.
@@ -432,6 +472,9 @@ export function SinglePlot({
   onCommitAnnotations,
   onAnnotationsHidden,
   onPlotView,
+  onPlotLayout,
+  focusedTraceId,
+  onFocusTrace,
   plotIndex,
 }: SinglePlotProps) {
   // The canopy-charts theme of the current canopy-shell colour mode, with
@@ -450,9 +493,14 @@ export function SinglePlot({
   // Embedded in a host tile (the page query does not change while mounted).
   const [embedded] = useState(isEmbedded);
   const visibleAxes = plot.axes.filter((a) => a.visible);
+  // Slots, sides and grid insets, under the plot's Rulers setting and the
+  // curve in focus (effectiveRulers.ts). The bottom inset is for a legend of
+  // one row; `layout` below has the measured one.
+  const baseLayout = plotLayout(visibleAxes, railRight, rulerSettings(plot, focusedTraceId));
+  const { axisIndexMap, sideIndexMap, sideMap, gridLeft, gridRight } = baseLayout;
   // The visible axes that draw a ruler, where the auto-scale badges sit. One
-  // with `showRuler: false` only scales its curves.
-  const rulerAxes = visibleAxes.filter((a) => a.showRuler !== false);
+  // without only scales its curves.
+  const rulerAxes = visibleAxes.filter((a) => sideMap.has(a.id));
   // One line-data map per result change, shared by the option builder and the
   // drawing overlay instead of recomputed on every render; the samples feed the
   // tooltip and the INVALID markers.
@@ -502,6 +550,18 @@ export function SinglePlot({
   // instance created under it. `wrapCallbackRef` attaches it and follows its
   // width, which republishes the projection on a resize.
   const [wrapCallbackRef, width, wrapRef] = useElementWidth();
+  // The whole panel (chart, side legend, status line): its width decides
+  // whether a side legend sits beside the plot or below it. It does not change
+  // when the legend moves, so the choice cannot flip back and forth.
+  const [panelCallbackRef, panelWidth] = useElementWidth();
+  const sideLegendShown = legendPlacementOf(plot) === 'side';
+  const sideLegendStacked = sideLegendShown && sideLegendStacks(panelWidth);
+  const sideLegendBeside = sideLegendShown && !sideLegendStacked;
+  const sideLegendRef = useLatest(sideLegendShown);
+  // Rulers on "Focused curve": a click on a curve, or on its entry in the
+  // legend below the plot, puts it in focus. In any other mode neither click
+  // is touched.
+  const focusMode = plot.rulers === 'focus';
   // The [data-chart-host] slot CanopyChart renders into. It holds the chart's
   // DOM (and so its read-out box) at the wrapper's origin, for as long as the
   // plot is mounted.
@@ -515,6 +575,14 @@ export function SinglePlot({
   // wrapper computes, named only once it has loaded so the option changes
   // then and ECharts redraws with the real face.
   const chartFont = useChartFont(wrapRef);
+  const chartFontFamily = chartFont.ready ? chartFont.fontFamily : undefined;
+  // The legend below the plot, measured at the chart's size: the rows it wraps
+  // onto deepen the grid's bottom inset, in the option and in everything that
+  // reads the layout (projection, hit-testing, badges).
+  const height = useElementHeight(wrapRef);
+  const legendBox = plotLegendLayout(plot, liveResults, chartFontFamily, width, height);
+  const gridBottom = baseLayout.gridBottom + legendBox.extraInset;
+  const layout = { ...baseLayout, gridBottom };
 
   // Projection + cursor stores, one each per mount; the overlay, axis badges
   // and status line subscribe.
@@ -618,6 +686,13 @@ export function SinglePlot({
   });
   // What a left-drag in the plot does (the strip's drag mode).
   const dragModeRef = useRef(tracePlotView(plot).drag);
+  // What a click in the plot area reads: the focus writer (none unless Rulers
+  // is on "Focused curve") and the drawn curves' lines, for the mount-once
+  // gesture surface.
+  const focusClickRef = useRef<{
+    onFocusTrace: ((traceId: string) => void) | undefined;
+    series: CurveSeries[];
+  }>({ onFocusTrace: undefined, series: [] });
   // The drawing host: Trace's config (built once per mount; live data read
   // through a ref, frames bumped on traceData) over a document adapting the
   // AnnotationChannel props. The host owns the overlay's handle: the interior
@@ -691,6 +766,8 @@ export function SinglePlot({
       getDataURL: (opts) => liveChart()?.getDataURL(opts) ?? '',
       getWidth: () => liveChart()?.getWidth() ?? 0,
       getHeight: () => liveChart()?.getHeight() ?? 0,
+      // A capture of a plot with a side legend shows the chart's own legend.
+      setOption: (option) => liveChart()?.setOption(option),
     };
     const source: PngSource = {
       async getDataURL(opts) {
@@ -701,7 +778,9 @@ export function SinglePlot({
           root,
           chart,
           opts?.backgroundColor ?? theme.bg,
-          opts?.pixelRatio ?? PLOT_CAPTURE_PIXEL_RATIO
+          opts?.pixelRatio ?? PLOT_CAPTURE_PIXEL_RATIO,
+          false,
+          sideLegendRef.current
         );
       },
     };
@@ -977,6 +1056,15 @@ export function SinglePlot({
         onApplyXAxisRef.current?.({ ...xAxisRef.current });
       },
       dragMode: () => dragModeRef.current,
+      // Rulers on "Focused curve": a click on or near a curve's line puts
+      // that curve in focus. In any other mode a click does nothing.
+      click(_grid, x, y) {
+        const { onFocusTrace: focus, series } = focusClickRef.current;
+        const grid = projectionStore.get()?.gridAt(x, y);
+        if (!focus || !grid) return;
+        const hit = nearestCurve(series, grid, x, y);
+        if (hit !== null) focus(hit);
+      },
       claimsPointer: (e) => drawingRef.current.host.claimsPointer(e),
       // The site's gesture choices (src/site), read at event time.
       prefs: () => siteDefaults().trace.plot,
@@ -1110,9 +1198,6 @@ export function SinglePlot({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the helpers read refs only
   }, [wrapRef]);
 
-  const layout = plotLayout(visibleAxes, railRight);
-  const { axisIndexMap, sideIndexMap, gridLeft, gridRight } = layout;
-
   // Install what the projection projects through (read on ready, finished and
   // resize). ProjectionInstance names getModel(), which ECharts' typings keep
   // private, hence the cast.
@@ -1125,24 +1210,18 @@ export function SinglePlot({
 
   // The resize path: a new wrapper width moves the grid, so republish. Declared
   // after the source install above so the mount-time bump already sees the layout.
+  // So does a legend that wraps onto another row: the grid's bottom edge moves
+  // with no resize, and the chart may have finished before the source above
+  // had the new inset.
   useEffect(() => {
     projectionStore.bump();
-  }, [width, projectionStore]);
+  }, [width, gridBottom, projectionStore]);
 
   // Publish per-axis metadata for the pointer listeners. The listener claims the
   // whole out-of-grid margin per side and slots it by sideIndex, so we only need
   // each axis's side and its position within that side here. An axis without a
   // ruler has no band to press.
-  const axisHitZones: AxisHitZone[] = visibleAxes
-    .filter((a) => a.showRuler !== false)
-    .map((axis) => ({
-      axisId: axis.id,
-      yAxisIndex: axisIndexMap.get(axis.id) ?? 0,
-      logScale: axis.logScale,
-      autoScale: axis.autoScale,
-      side: axis.orientation,
-      sideIndex: sideIndexMap.get(axis.id) ?? 0,
-    }));
+  const axisHitZones = axisHitZonesOf(visibleAxes, layout);
 
   // Sync the render-computed geometry + callback into refs the mount-once
   // pointer listeners read. Done in an effect (not during render) so ref writes
@@ -1163,12 +1242,32 @@ export function SinglePlot({
         slot: z.sideIndex,
       })),
       rulerless: visibleAxes
-        .filter((a) => a.showRuler === false)
+        .filter((a) => !sideMap.has(a.id))
         .map((a) => ({ id: a.id, dim: 'y', log: a.logScale, auto: a.autoScale })),
       indexOf: new Map(axisIndexMap),
     };
     dragModeRef.current = tracePlotView(plot).drag;
-    gridBandRef.current = { top: GRID_TOP, bottom: GRID_BOTTOM, left: gridLeft, right: gridRight };
+    focusClickRef.current = {
+      onFocusTrace: focusMode ? onFocusTrace : undefined,
+      // Each curve as the chart draws it (plotOption.ts): stepped or direct,
+      // with its dashed now-extension.
+      series: drawnTraces(plot).map((t) => {
+        const points = traceData.get(t.id) ?? [];
+        const line = t.lineStyle !== 'none';
+        return {
+          id: t.id,
+          axisId: t.axisId,
+          points,
+          step: t.lineType === 'step',
+          line,
+          extension:
+            line && t.showExtensionLine !== false
+              ? extensionAnchor(t, points, archiveResults.get(t.id), liveResults.get(t.id))
+              : undefined,
+        };
+      }),
+    };
+    gridBandRef.current = { top: GRID_TOP, bottom: gridBottom, left: gridLeft, right: gridRight };
     onUpdateAxisRef.current = onUpdateAxis;
     onApplyXAxisRef.current = onApplyXAxis;
     onViewWindowChangeRef.current = onViewWindowChange;
@@ -1211,13 +1310,15 @@ export function SinglePlot({
     liveResults,
     formulaResults,
     theme,
-    fontFamily: chartFont.ready ? chartFont.fontFamily : undefined,
+    fontFamily: chartFontFamily,
+    legend: legendBox,
     viewWindow: viewWindowNs,
     endMs,
     traceData,
     samples,
     readoutDock: docked ? readoutDock : undefined,
     railRight,
+    focusedTraceId,
   });
   // No curve highlights from its (selectable) legend entry (`LegendMenu`).
   const option: EChartsOption = { ...built, series: quietLegendHover(built.series) };
@@ -1246,6 +1347,7 @@ export function SinglePlot({
         colorMode,
         drawingsHidden: annotationsHidden === true,
         resetView,
+        onPlotLayout,
       }),
   });
   // A right-click on a legend entry: that curve's menu.
@@ -1260,9 +1362,47 @@ export function SinglePlot({
     });
   };
   const legendMenu = useLatest(onLegend);
-  // A left-click on a legend entry toggles nothing (`LegendMenu`).
-  const [legend] = useState(() => new LegendMenu((name, e) => legendMenu.current(name, e)));
+  // A left-click on a legend entry toggles nothing (`LegendMenu`, with
+  // `blockClick` on the chart host below). With Rulers on "Focused curve" it
+  // puts the entry's curve in focus; in any other mode it does nothing.
+  const onLegendClick = (name: string) => {
+    if (!focusMode) return;
+    const trace = plot.traces.find((t) => traceLabel(t, plot.traces) === name);
+    if (trace) onFocusTrace?.(trace.id);
+  };
+  const legendClick = useLatest(onLegendClick);
+  const [legend] = useState(
+    () =>
+      new LegendMenu(
+        (name, e) => legendMenu.current(name, e),
+        (name) => legendClick.current(name)
+      )
+  );
   const chartEvents = legend.events;
+  // The legend as a table beside the plot, or below it in a narrow panel.
+  const sideLegend = sideLegendShown ? (
+    <SideLegend
+      rows={sideLegendRows(plot, liveResults)}
+      focusedId={focusedTrace(plot, focusedTraceId)?.id}
+      onFocus={onFocusTrace}
+      onMenu={(id, e) => {
+        const opened = menus?.openSignals([id], {
+          x: e.clientX,
+          y: e.clientY,
+          target: wrapRef.current?.ownerDocument.body,
+        });
+        if (opened) e.preventDefault();
+      }}
+      theme={{
+        text: theme.axisLabel,
+        muted: theme.axisName,
+        line: theme.splitLine,
+        background: theme.bg,
+      }}
+      stacked={sideLegendStacked}
+      oneLine={sideLegendOneLine(panelWidth)}
+    />
+  ) : null;
   return (
     // data-plot-id lets capturePlotPng find this plot's wrapper in the
     // document (print snapshots, PNG export) and the chart registered for it.
@@ -1271,7 +1411,26 @@ export function SinglePlot({
     // targets it over the in-window one, which shares the same data-plot-id.
     // The flex column puts the status line BELOW the wrapper: the wrapper
     // keeps the remaining height and still exactly overlays the canvas.
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%' }}>
+    // A side legend is a sibling between the wrapper and the status line,
+    // never inside the wrapper, so nothing of the chart's overlay or pointer
+    // handling covers it. In a narrow panel it stacks in the same column;
+    // beside the plot the root is a two-column grid instead, the table in the
+    // second column (it places itself, SideLegend.tsx) and the wrapper and the
+    // status line in the first.
+    <div
+      ref={panelCallbackRef}
+      style={
+        sideLegendBeside
+          ? {
+              display: 'grid',
+              gridTemplateColumns: 'minmax(0, 1fr) auto',
+              gridTemplateRows: 'minmax(0, 1fr) auto',
+              height: '100%',
+              width: '100%',
+            }
+          : { display: 'flex', flexDirection: 'column', height: '100%', width: '100%' }
+      }
+    >
       <div
         ref={wrapCallbackRef}
         data-plot-id={plot.id}
@@ -1284,6 +1443,7 @@ export function SinglePlot({
           minHeight: 0,
           width: '100%',
           outline: 'none',
+          ...(sideLegendBeside ? { minWidth: 0 } : {}),
         }}
       >
         {/* data-chart-host: the chart's own slot, wherever chrome mounts in
@@ -1294,7 +1454,8 @@ export function SinglePlot({
           ref={chartHostRef}
           data-chart-host=""
           style={{ height: '100%', width: '100%' }}
-          // Swallows a left-click over a legend entry before the chart sees it.
+          // Swallows a left-click over a legend entry before the chart sees it
+          // (with Rulers on "Focused curve" the click moves focus instead).
           onClickCapture={(e) => legend.blockClick(e.nativeEvent)}
         >
           <CanopyChart
@@ -1330,7 +1491,7 @@ export function SinglePlot({
         <AxisBadges
           projectionStore={projectionStore}
           axes={rulerAxes}
-          layout={{ sideIndexMap, gridRight, axisOffset: AXIS_OFFSET }}
+          layout={{ sideIndexMap, sideMap, gridRight, axisOffset: AXIS_OFFSET }}
           theme={theme}
           onUpdateAxis={onUpdateAxis}
         />
@@ -1377,6 +1538,7 @@ export function SinglePlot({
           />
         )}
       </div>
+      {sideLegend}
       {plot.showStatusLine !== false && (
         <DrawingStatusLine host={host} plotIndex={plotIndex} embedded={embedded} />
       )}
@@ -1499,21 +1661,28 @@ export function PlotArea({
   const isDetached = (id: string) => detachedPlotIds.includes(id);
   const channel: AnnotationChannel = annotationChannel;
 
-  // The range chips for one plot: the tab bar's for the
-  // active plot, each grid cell's for its own.
+  // The toolbar for one plot: the tab bar's for the active plot, each grid
+  // cell's for its own. The range chips, then the layout switches.
+  const { onPlotLayout } = channel;
   const rangeControlsFor = (plot: Plot) => (
-    <RangeControls
-      xAxis={plot.xAxis}
-      viewWindowNs={displayWindowByPlotId.get(plot.id)}
-      results={{
-        archive: archiveResultsByPlot.get(plot.id),
-        live: liveResultsByPlot.get(plot.id),
-        formula: formulaResultsByPlot.get(plot.id),
-      }}
-      visibleTraceIds={plot.traces.filter((t) => t.visible).map((t) => t.id)}
-      getLastRelativeSpan={lastRelativeSpanFor ? () => lastRelativeSpanFor(plot.id) : undefined}
-      onApplyXAxis={onApplyXAxis ? (x) => onApplyXAxis(plot.id, x) : undefined}
-    />
+    <PlotToolbar>
+      <RangeControls
+        xAxis={plot.xAxis}
+        viewWindowNs={displayWindowByPlotId.get(plot.id)}
+        results={{
+          archive: archiveResultsByPlot.get(plot.id),
+          live: liveResultsByPlot.get(plot.id),
+          formula: formulaResultsByPlot.get(plot.id),
+        }}
+        visibleTraceIds={plot.traces.filter((t) => t.visible).map((t) => t.id)}
+        getLastRelativeSpan={lastRelativeSpanFor ? () => lastRelativeSpanFor(plot.id) : undefined}
+        onApplyXAxis={onApplyXAxis ? (x) => onApplyXAxis(plot.id, x) : undefined}
+      />
+      <LayoutControls
+        layout={plotLayoutOf(plot)}
+        onLayout={onPlotLayout ? (patch) => onPlotLayout(plot.id, patch) : undefined}
+      />
+    </PlotToolbar>
   );
 
   // Near-square tiling: columns = ceil(sqrt(n)), rows = ceil(n / columns). This
