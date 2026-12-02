@@ -77,6 +77,7 @@ import { useLatest } from '../workbench/useLatest';
 import { useContextMenu } from '../workbench/contextMenu/context';
 import { LegendMenu, quietLegendHover } from '../tools/contextMenu';
 import { TraceCursorContext, tracePointMenu } from '../tools/trace/menu';
+import { useElementHeight } from '../hooks/useElementHeight';
 import { useElementWidth } from '../hooks/useElementWidth';
 import type { PngSource } from '../io/exportPlotImage';
 import { PLOT_CAPTURE_PIXEL_RATIO, composePlotCapture } from '../capturePlot';
@@ -111,9 +112,9 @@ import { extensionAnchor } from './traceGaps';
 import {
   notArchivedPvs,
   buildPlotOption,
-  GRID_BOTTOM,
   GRID_TOP,
   plotLayout,
+  plotLegendLayout,
   useTraceData,
   useTraceSamples,
 } from './plotOption';
@@ -409,9 +410,10 @@ export function SinglePlot({
   const theme = useDrawingTheme();
   const visibleAxes = plot.axes.filter((a) => a.visible);
   // Slots, sides and grid insets, under the plot's Rulers setting and the
-  // curve in focus (effectiveRulers.ts).
-  const layout = plotLayout(visibleAxes, rulerSettings(plot, focusedTraceId));
-  const { axisIndexMap, sideIndexMap, sideMap, gridLeft, gridRight } = layout;
+  // curve in focus (effectiveRulers.ts). The bottom inset is for a legend of
+  // one row; `layout` below has the measured one.
+  const baseLayout = plotLayout(visibleAxes, rulerSettings(plot, focusedTraceId));
+  const { axisIndexMap, sideIndexMap, sideMap, gridLeft, gridRight } = baseLayout;
   // The visible axes that draw a ruler, where the auto-scale badges sit. One
   // without only scales its curves.
   const rulerAxes = visibleAxes.filter((a) => sideMap.has(a.id));
@@ -477,6 +479,14 @@ export function SinglePlot({
   // wrapper computes, named only once it has loaded so the option changes
   // then and ECharts redraws with the real face.
   const chartFont = useChartFont(wrapRef);
+  const chartFontFamily = chartFont.ready ? chartFont.fontFamily : undefined;
+  // The legend below the plot, measured at the chart's size: the rows it wraps
+  // onto deepen the grid's bottom inset, in the option and in everything that
+  // reads the layout (projection, hit-testing, badges).
+  const height = useElementHeight(wrapRef);
+  const legendBox = plotLegendLayout(plot, liveResults, chartFontFamily, width, height);
+  const gridBottom = baseLayout.gridBottom + legendBox.extraInset;
+  const layout = { ...baseLayout, gridBottom };
 
   // Projection + cursor stores, one each per mount; the overlay, axis badges
   // and status line subscribe.
@@ -1090,9 +1100,12 @@ export function SinglePlot({
 
   // The resize path: a new wrapper width moves the grid, so republish. Declared
   // after the source install above so the mount-time bump already sees the layout.
+  // So does a legend that wraps onto another row: the grid's bottom edge moves
+  // with no resize, and the chart may have finished before the source above
+  // had the new inset.
   useEffect(() => {
     projectionStore.bump();
-  }, [width, projectionStore]);
+  }, [width, gridBottom, projectionStore]);
 
   // Publish per-axis metadata for the pointer listeners. The listener claims the
   // whole out-of-grid margin per side and slots it by sideIndex, so we only need
@@ -1144,7 +1157,7 @@ export function SinglePlot({
         };
       }),
     };
-    gridBandRef.current = { top: GRID_TOP, bottom: GRID_BOTTOM, left: gridLeft, right: gridRight };
+    gridBandRef.current = { top: GRID_TOP, bottom: gridBottom, left: gridLeft, right: gridRight };
     onUpdateAxisRef.current = onUpdateAxis;
     onApplyXAxisRef.current = onApplyXAxis;
     onViewWindowChangeRef.current = onViewWindowChange;
@@ -1173,7 +1186,8 @@ export function SinglePlot({
     liveResults,
     formulaResults,
     theme,
-    fontFamily: chartFont.ready ? chartFont.fontFamily : undefined,
+    fontFamily: chartFontFamily,
+    legend: legendBox,
     viewWindow: viewWindowNs,
     endMs,
     traceData,

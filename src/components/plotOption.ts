@@ -21,8 +21,17 @@ import { nsToMs, resolveTimeWindow, type TimeWindowNs } from '../api/time';
 import { tooltipOption, type ReadoutDock } from '../plot/readoutDock';
 import { lowerBound } from '../tools/trace/drawing/snap';
 import { LEGEND_MENU_OPTION } from '../tools/contextMenu';
-import { legendClickToggles } from '../tools/trace/plotView';
+import { legendClickToggles, legendPlacementOf } from '../tools/trace/plotView';
 import { AXIS_BADGE_GAP, AXIS_BADGE_SIZE } from '../tools/trace/plot/AxisBadges';
+import {
+  LEGEND_BOTTOM,
+  LEGEND_FONT_SIZE,
+  ONE_ROW_LEGEND,
+  legendLayout,
+  legendTextWidths,
+  type LegendLayout,
+  type TextMeasurer,
+} from './legendLayout';
 import { echartsLineType, echartsSymbol } from '../curveStyle';
 import { axisTitle } from '../embed/plotConfig';
 import { traceLabel } from '../traceLabel';
@@ -157,6 +166,8 @@ function alarmRuns(
 // Grid insets shared by the option builder and the per-axis hit-zones, so the
 // pointer listeners hit-test against the exact numbers ECharts lays out with.
 export const GRID_TOP = 40;
+// The bottom inset with the legend on one row; each further row adds its
+// height (legendLayout.ts).
 export const GRID_BOTTOM = 60;
 // Gap between a pinned tooltip and the grid's top-right corner.
 const PIN_INSET = 8;
@@ -214,9 +225,15 @@ export interface PlotLayout {
  * visible axis takes a yAxis slot, so its curves keep its scale; only the ones
  * that draw a ruler take a place on their side and room in the grid margins.
  * `rulers` is the plot's Rulers setting (`rulerSettings`); absent, every axis
- * draws its own.
+ * draws its own. `legend` is the layout of the legend below the plot
+ * (`plotLegendLayout`), whose rows after the first deepen the bottom inset;
+ * absent, the legend is one row.
  */
-export function plotLayout(visibleAxes: readonly Axis[], rulers?: RulerSettings): PlotLayout {
+export function plotLayout(
+  visibleAxes: readonly Axis[],
+  rulers?: RulerSettings,
+  legend: LegendLayout = ONE_ROW_LEGEND
+): PlotLayout {
   const axisIndexMap = new Map<string, number>();
   visibleAxes.forEach((axis, idx) => {
     axisIndexMap.set(axis.id, idx);
@@ -239,10 +256,56 @@ export function plotLayout(visibleAxes: readonly Axis[], rulers?: RulerSettings)
     sideIndexMap,
     sideMap,
     gridTop: GRID_TOP,
-    gridBottom: GRID_BOTTOM,
+    gridBottom: GRID_BOTTOM + legend.extraInset,
     gridLeft: 70 + Math.max(0, leftAxesCount - 1) * AXIS_OFFSET,
     gridRight: (rightAxesCount > 0 ? 70 : 20) + Math.max(0, rightAxesCount - 1) * AXIS_OFFSET,
   };
+}
+
+/** Legend label -> live value text, for a plot with "Live value in legend" on; empty otherwise. */
+function legendValueTexts(
+  plot: Plot,
+  liveResults: ReadonlyMap<string, LiveSeriesResult>
+): Map<string, string> {
+  const values = new Map<string, string>();
+  if (plot.showLegendValue !== true) return values;
+  for (const trace of plot.traces) {
+    if (!trace.visible) continue;
+    const text = legendValueText(trace, liveResults.get(trace.id));
+    if (text !== null) values.set(traceLabel(trace, plot.traces), text);
+  }
+  return values;
+}
+
+/** A legend entry as the chart prints it: the curve's label, then its live value if it has one. */
+function legendEntryText(name: string, values: ReadonlyMap<string, string>): string {
+  const value = values.get(name);
+  return value === undefined ? name : `${name}: ${value}`;
+}
+
+/**
+ * How the legend below `plot` is laid out in a chart `width` x `height` px:
+ * the rows its entries wrap onto, measured as the chart draws them (label,
+ * live value, `fontFamily`), or one scrolling row past the cap
+ * (legendLayout.ts). One row for a legend that is off or beside the plot, for
+ * a chart that is not laid out (a width of 0), and where text cannot be
+ * measured.
+ */
+export function plotLegendLayout(
+  plot: Plot,
+  liveResults: ReadonlyMap<string, LiveSeriesResult>,
+  fontFamily: string | undefined,
+  width: number,
+  height: number,
+  measure?: TextMeasurer
+): LegendLayout {
+  if (!(width > 0) || legendPlacementOf(plot) !== 'bottom') return ONE_ROW_LEGEND;
+  const values = legendValueTexts(plot, liveResults);
+  const texts = plot.traces
+    .filter((t) => t.visible)
+    .map((t) => legendEntryText(traceLabel(t, plot.traces), values));
+  const widths = legendTextWidths(texts, fontFamily, measure);
+  return widths === null ? ONE_ROW_LEGEND : legendLayout(widths, width, height);
 }
 
 export interface PlotOptionInput {
@@ -285,6 +348,13 @@ export interface PlotOptionInput {
    * tab, pure tests) the first drawn curve is in focus.
    */
   focusedTraceId?: string | null;
+  /**
+   * The layout of the legend below the plot at the chart's size
+   * (`plotLegendLayout`): its rows deepen the grid's bottom inset, and past
+   * the cap it scrolls. Absent (the Code tab, pure tests) the legend is one
+   * row and the option names no legend type.
+   */
+  legend?: LegendLayout;
 }
 
 /**
@@ -483,14 +553,16 @@ export function buildPlotOption({
   samples: precomputedSamples,
   readoutDock,
   focusedTraceId,
+  legend,
 }: PlotOptionInput) {
   const visibleAxes = plot.axes.filter((a) => a.visible);
   const visibleTraces = plot.traces.filter((t) => t.visible);
   const labels = new Map(plot.traces.map((t) => [t.id, traceLabel(t, plot.traces)]));
   const rulers = rulerSettings(plot, focusedTraceId);
-  const { axisIndexMap, sideIndexMap, sideMap, gridLeft, gridRight } = plotLayout(
+  const { axisIndexMap, sideIndexMap, sideMap, gridBottom, gridLeft, gridRight } = plotLayout(
     visibleAxes,
-    rulers
+    rulers,
+    legend
   );
   // The axis whose ticks the horizontal gridlines follow: the first ruler.
   const gridlineAxisId = visibleAxes.find((a) => sideMap.has(a.id))?.id;
@@ -548,14 +620,7 @@ export function buildPlotOption({
   }
 
   // Legend label -> live value text; empty when the toggle is off.
-  const legendValues = new Map<string, string>();
-  if (plot.showLegendValue === true) {
-    for (const trace of visibleTraces) {
-      const text = legendValueText(trace, liveResults.get(trace.id));
-      const label = labels.get(trace.id);
-      if (text !== null && label !== undefined) legendValues.set(label, text);
-    }
-  }
+  const legendValues = legendValueTexts(plot, liveResults);
 
   // Shared Canopy chart styling from canopy-charts: animation off and themed
   // axes, tooltip and legend. Trace layers its own layout and content on top.
@@ -607,7 +672,7 @@ export function buildPlotOption({
     textStyle: { ...(base.textStyle as object), fontFamily },
     grid: {
       top: GRID_TOP,
-      bottom: GRID_BOTTOM,
+      bottom: gridBottom,
       left: gridLeft,
       right: gridRight,
     },
@@ -938,15 +1003,17 @@ export function buildPlotOption({
       // The side legend is a table outside the chart (plot/SideLegend); the
       // entries stay in the option, hidden, so a capture can show them.
       show: plot.legendPlacement === 'side' ? false : plot.showLegend,
-      bottom: 8,
-      textStyle: { ...baseLegend.textStyle, fontFamily, fontSize: 11 },
+      bottom: LEGEND_BOTTOM,
+      // Wrapped rows, which the grid's bottom inset leaves room for, or one
+      // row that pages when they would take too much of the plot. Stated only
+      // with a measured layout, and then always: the legend is merged, so an
+      // absent type would keep the last one.
+      ...(legend === undefined ? {} : { type: legend.scroll ? 'scroll' : 'plain' }),
+      textStyle: { ...baseLegend.textStyle, fontFamily, fontSize: LEGEND_FONT_SIZE },
       data: visibleTraces.map((t) => labels.get(t.id)),
       // Always set, even when off: the legend is merged, not replaced, so an
       // absent formatter would leave the last one (and its stale values) on.
-      formatter: (name: string) => {
-        const value = legendValues.get(name);
-        return value === undefined ? name : `${name}: ${value}`;
-      },
+      formatter: (name: string) => legendEntryText(name, legendValues),
       // Selectable only so a right-click reaches an entry (its curve's menu);
       // a left-click toggles nothing, as trace.visible is the Outline eye's.
       ...LEGEND_MENU_OPTION,
