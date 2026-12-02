@@ -175,11 +175,15 @@ describe('the chart legend under a side legend', () => {
     expect(legend.data).toEqual(['TEST:A', 'TEST:B']);
   });
 
-  it('differs from the legend below the plot in nothing but `show`', () => {
+  it('differs from the legend below the plot in nothing but `show` and drawing every curve', () => {
     const below = legendOf(plotWith(traces));
     const side = legendOf(plotWith(traces, { legendPlacement: 'side' }));
     expect(below.show).toBe(true);
-    expect(plain({ ...side, show: true })).toEqual(plain(below));
+    // No click on the table hides a curve, so every visible one is drawn
+    // (plotOption.legendSelected.test.ts).
+    const { selected, ...rest } = side as typeof side & { selected?: unknown };
+    expect(selected).toEqual({ 'TEST:A': true, 'TEST:B': true });
+    expect(plain({ ...rest, show: true })).toEqual(plain(below));
   });
 
   it('stays hidden with the legend off, whatever placement is stored', () => {

@@ -21,6 +21,7 @@ import { nsToMs, resolveTimeWindow, type TimeWindowNs } from '../api/time';
 import { tooltipOption, type ReadoutDock } from '../plot/readoutDock';
 import { lowerBound } from '../tools/trace/drawing/snap';
 import { LEGEND_MENU_OPTION } from '../tools/contextMenu';
+import { legendClickToggles } from '../tools/trace/plotView';
 import { AXIS_BADGE_GAP, AXIS_BADGE_SIZE } from '../tools/trace/plot/AxisBadges';
 import { echartsLineType, echartsSymbol } from '../curveStyle';
 import { axisTitle } from '../embed/plotConfig';
@@ -949,6 +950,13 @@ export function buildPlotOption({
       // Selectable only so a right-click reaches an entry (its curve's menu);
       // a left-click toggles nothing, as trace.visible is the Outline eye's.
       ...LEGEND_MENU_OPTION,
+      // A click on an entry of the legend below the plot is the chart's own
+      // and takes the curve off the plot (PlotArea), but only with that legend
+      // shown and Rulers on every axis. In any other legend nothing can bring
+      // the curve back, so there every visible curve is selected: drawn.
+      ...(legendClickToggles(plot)
+        ? {}
+        : { selected: Object.fromEntries(visibleTraces.map((t) => [labels.get(t.id), true])) }),
     },
   };
 }
