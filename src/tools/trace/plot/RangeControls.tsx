@@ -74,7 +74,9 @@ export interface RangeControlsProps {
   onApplyXAxis?: (xAxis: Plot['xAxis']) => void;
 }
 
-const chipStyle = (active: boolean, disabled = false) => ({
+/** A chip of the plot's toolbar; `LayoutControls` draws its switches with it too. */
+// eslint-disable-next-line react-refresh/only-export-components -- shared with LayoutControls
+export const chipStyle = (active: boolean, disabled = false) => ({
   padding: '2px 6px',
   border: '1px solid var(--cds-border-subtle)',
   borderRadius: 2,

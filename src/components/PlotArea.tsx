@@ -49,13 +49,19 @@ import {
   type DrawingHost,
 } from '../annotations/host/useDrawingHost';
 import { useTraceHostConfig } from '../tools/trace/drawing/useTraceHostConfig';
-import { legendPlacementOf, tracePlotView } from '../tools/trace/plotView';
+import {
+  legendPlacementOf,
+  plotLayoutOf,
+  tracePlotView,
+  type PlotLayout,
+} from '../tools/trace/plotView';
 import { SideLegend } from '../plot/SideLegend';
 import { sideLegendOneLine, sideLegendStacks } from '../plot/sideLegendLayout';
 import { sideLegendRows } from './sideLegendRows';
 import type { PlotView } from '../plot/plotToggles';
 import { useTraceDrawingDocument } from '../tools/trace/drawing/document';
 import { RangeControls } from '../tools/trace/plot/RangeControls';
+import { LayoutControls, PlotToolbar } from '../tools/trace/plot/LayoutControls';
 import { DEFAULT_TOOL_PREFS, type AnnotationToolPrefs } from '../annotations/tools';
 import { isNavigationCommand, PAN_STEP, ZOOM_STEP } from '../annotations/keys';
 import { resolveKey } from '../tools/trace/drawing/builtin';
@@ -201,6 +207,8 @@ export interface AnnotationChannel {
   onAnnotationsHidden?: (plotId: string, on: boolean) => void;
   /** Patches one plot's view settings (the strip's tooltip and drag mode). */
   onPlotView?: (plotId: string, patch: Partial<PlotView>) => void;
+  /** Sets one plot's rulers or legend (`withPlotLayout`), from the plot's own controls. */
+  onPlotLayout?: (plotId: string, patch: Partial<PlotLayout>) => void;
   /** Each plot's curve in focus (TraceApp's `focusedTraceByPlot`); absent = the first drawn. */
   focusedTraceByPlot?: ReadonlyMap<string, string>;
   /** Puts a curve of `plotId` in focus. */
@@ -1496,21 +1504,28 @@ export function PlotArea({
   const isDetached = (id: string) => detachedPlotIds.includes(id);
   const channel: AnnotationChannel = annotationChannel;
 
-  // The range chips for one plot: the tab bar's for the
-  // active plot, each grid cell's for its own.
+  // The toolbar for one plot: the tab bar's for the active plot, each grid
+  // cell's for its own. The range chips, then the layout switches.
+  const { onPlotLayout } = channel;
   const rangeControlsFor = (plot: Plot) => (
-    <RangeControls
-      xAxis={plot.xAxis}
-      viewWindowNs={displayWindowByPlotId.get(plot.id)}
-      results={{
-        archive: archiveResultsByPlot.get(plot.id),
-        live: liveResultsByPlot.get(plot.id),
-        formula: formulaResultsByPlot.get(plot.id),
-      }}
-      visibleTraceIds={plot.traces.filter((t) => t.visible).map((t) => t.id)}
-      getLastRelativeSpan={lastRelativeSpanFor ? () => lastRelativeSpanFor(plot.id) : undefined}
-      onApplyXAxis={onApplyXAxis ? (x) => onApplyXAxis(plot.id, x) : undefined}
-    />
+    <PlotToolbar>
+      <RangeControls
+        xAxis={plot.xAxis}
+        viewWindowNs={displayWindowByPlotId.get(plot.id)}
+        results={{
+          archive: archiveResultsByPlot.get(plot.id),
+          live: liveResultsByPlot.get(plot.id),
+          formula: formulaResultsByPlot.get(plot.id),
+        }}
+        visibleTraceIds={plot.traces.filter((t) => t.visible).map((t) => t.id)}
+        getLastRelativeSpan={lastRelativeSpanFor ? () => lastRelativeSpanFor(plot.id) : undefined}
+        onApplyXAxis={onApplyXAxis ? (x) => onApplyXAxis(plot.id, x) : undefined}
+      />
+      <LayoutControls
+        layout={plotLayoutOf(plot)}
+        onLayout={onPlotLayout ? (patch) => onPlotLayout(plot.id, patch) : undefined}
+      />
+    </PlotToolbar>
   );
 
   // Near-square tiling: columns = ceil(sqrt(n)), rows = ceil(n / columns). This

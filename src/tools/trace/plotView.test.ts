@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  LEGEND_LABEL,
   LEGEND_PLACEMENTS,
+  RULER_LABEL,
+  RULER_MODES,
   isLegendPlacement,
   legendClickToggles,
   legendPlacementOf,
+  plotLayoutOf,
   tracePlotView,
   withLegendPlacement,
+  withPlotLayout,
   withPlotView,
 } from './plotView';
 
@@ -81,5 +86,40 @@ describe('Trace legend placement', () => {
     expect(isLegendPlacement('side')).toBe(true);
     expect(isLegendPlacement('top')).toBe(false);
     expect(isLegendPlacement(undefined)).toBe(false);
+  });
+});
+
+describe('Trace plot layout', () => {
+  it('reads rulers on every axis and the legend below by default', () => {
+    expect(plotLayoutOf({ showLegend: true })).toEqual({ rulers: 'all', legend: 'bottom' });
+    expect(plotLayoutOf({ rulers: 'focus', showLegend: true, legendPlacement: 'side' })).toEqual({
+      rulers: 'focus',
+      legend: 'side',
+    });
+    expect(plotLayoutOf({ showLegend: false })).toEqual({ rulers: 'all', legend: 'off' });
+  });
+
+  it('stores Rulers only as "focus"', () => {
+    const focus = withPlotLayout({ showLegend: true }, { rulers: 'focus' });
+    expect(focus).toEqual({ showLegend: true, rulers: 'focus' });
+    const all = withPlotLayout(focus, { rulers: 'all' });
+    expect('rulers' in all).toBe(false);
+  });
+
+  it('writes the legend through withLegendPlacement and leaves what the patch does not name', () => {
+    const start = { showLegend: true, rulers: 'focus' as const };
+    for (const legend of LEGEND_PLACEMENTS) {
+      expect(withPlotLayout(start, { legend })).toEqual(withLegendPlacement(start, legend));
+    }
+    expect(withPlotLayout(start, {})).toEqual(start);
+    // Both at once, and back to the defaults stores neither key.
+    const both = withPlotLayout({ showLegend: true }, { rulers: 'focus', legend: 'off' });
+    expect(both).toEqual({ showLegend: false, legendPlacement: 'off', rulers: 'focus' });
+    expect(withPlotLayout(both, { rulers: 'all', legend: 'bottom' })).toEqual({ showLegend: true });
+  });
+
+  it('names the choices as the Properties fields list them', () => {
+    expect(RULER_MODES.map((m) => RULER_LABEL[m])).toEqual(['All axes', 'Focused curve']);
+    expect(LEGEND_PLACEMENTS.map((p) => LEGEND_LABEL[p])).toEqual(['Bottom', 'Side', 'Off']);
   });
 });

@@ -42,11 +42,14 @@ import { ArchiverControl } from '../fields/archiver';
 import { PaletteControl } from '../fields/palette';
 import { TimeRangeControl, type TimeRangeValue } from '../fields/timeRange';
 import {
+  LEGEND_LABEL,
   LEGEND_PLACEMENTS,
+  RULER_LABEL,
+  RULER_MODES,
   TRACE_DEFAULT_DRAG,
   isLegendPlacement,
   legendPlacementOf,
-  withLegendPlacement,
+  withPlotLayout,
 } from '../plotView';
 import { DEFAULT_PALETTE_ID, THEME_PALETTE_ID, hostPalette, withPalette } from '../../../palettes';
 import { effectiveBackground } from '../../../plotBackground';
@@ -61,7 +64,7 @@ import {
   clampInterval,
   refreshIntervalMs,
 } from '../../../hooks/useAutoScrollTimers';
-import type { LegendPlacement, Plot } from '../../../types';
+import type { Plot } from '../../../types';
 import { DRAG_MODE_LABEL, DRAG_MODES, isDragMode } from '../../../plot/plotToggles';
 import { AXES, LABELS, PLOT_SECTIONS, onFlags, summary } from '../../vocabulary';
 import type {
@@ -93,23 +96,17 @@ export const GRID_STYLE_OPTIONS: FieldOption[] = [
   { value: 'dotted', label: 'Dotted' },
 ];
 
-const LEGEND_LABELS: Record<LegendPlacement, string> = {
-  bottom: 'Bottom',
-  side: 'Side',
-  off: 'Off',
-};
-
 /** Where the legend sits, as the Legend field lists it. */
 export const LEGEND_OPTIONS: FieldOption[] = LEGEND_PLACEMENTS.map((value) => ({
   value,
-  label: LEGEND_LABELS[value],
+  label: LEGEND_LABEL[value],
 }));
 
 /** Which y-axes draw a ruler, as the Rulers field lists it. */
-export const RULER_OPTIONS: FieldOption[] = [
-  { value: 'all', label: 'All axes' },
-  { value: 'focus', label: 'Focused curve' },
-];
+export const RULER_OPTIONS: FieldOption[] = RULER_MODES.map((value) => ({
+  value,
+  label: RULER_LABEL[value],
+}));
 
 /** Tick font size bounds, as `plotConfig`'s PLOT_CHECKS. */
 export const TICK_FONT_MIN = 6;
@@ -288,8 +285,9 @@ export function createPlotSchema<
     },
     {
       // The legend's place: under the plot, beside it as a table, or off. One
-      // field writes both `showLegend` and the placement (`withLegendPlacement`),
-      // so the two never disagree. No automatic rule, so no dot.
+      // field writes both `showLegend` and the placement (`withPlotLayout`, the
+      // writer the plot's own controls share), so the two never disagree. No
+      // automatic rule, so no dot.
       id: 'show-legend',
       label: LABELS.legend,
       kind: 'segmented',
@@ -300,7 +298,9 @@ export function createPlotSchema<
       set: (ctx, value) => {
         if (!isLegendPlacement(value)) return;
         const target = ctx.target;
-        ctx.update((state) => updateBoundPlot(state, target, (p) => withLegendPlacement(p, value)));
+        ctx.update((state) =>
+          updateBoundPlot(state, target, (p) => withPlotLayout(p, { legend: value }))
+        );
       },
     },
     {
@@ -375,6 +375,7 @@ export function createPlotSchema<
       // Which y-axes draw a ruler. Every axis by default (each axis's own
       // Ruler field decides); only "focus" is stored: one ruler on the left,
       // the focused curve's, so many ranges leave the width to the curves.
+      // Written by `withPlotLayout`, as the plot's own controls write it.
       id: 'rulers',
       label: 'Rulers',
       kind: 'segmented',
@@ -384,9 +385,11 @@ export function createPlotSchema<
       help: 'Focused curve draws one ruler, for the curve picked in the legend or on the plot.',
       get: (ctx) => read(ctx, (p) => p.rulers ?? 'all', 'all'),
       set: (ctx, value) => {
-        if (value === 'all' || value === 'focus') {
-          patch(ctx, { rulers: value === 'focus' ? 'focus' : undefined });
-        }
+        if (value !== 'all' && value !== 'focus') return;
+        const target = ctx.target;
+        ctx.update((state) =>
+          updateBoundPlot(state, target, (p) => withPlotLayout(p, { rulers: value }))
+        );
       },
       ...plotOptional<S, M, U>('rulers'),
     },

@@ -1,5 +1,10 @@
 import type { PlotView } from '../plot/plotToggles';
-import { withPlotView } from '../tools/trace/plotView';
+import {
+  plotLayoutOf,
+  withPlotLayout,
+  withPlotView,
+  type PlotLayout,
+} from '../tools/trace/plotView';
 import {
   memo,
   useCallback,
@@ -20,6 +25,7 @@ import type { FormulaSpec } from '@slaclab/canopy-client';
 import type { Plot, PVTrace } from '../types';
 import { DetachedWindow } from './DetachedWindow';
 import { RangeControls } from '../tools/trace/plot/RangeControls';
+import { LayoutControls, PlotToolbar } from '../tools/trace/plot/LayoutControls';
 import { DataInsightTool } from './DataInsightTool';
 import {
   PlotArea,
@@ -673,21 +679,27 @@ export function TraceApp() {
     // each transition act once.
   }, [plots, viewWindowByPlot, clock, freezeAtDisplayedEnd]);
 
-  // The range chips of the fullscreen header and a detached title bar, bound
-  // to that plot's xAxis writer.
+  // The plot toolbar of the fullscreen header and a detached title bar: the
+  // range chips bound to that plot's xAxis writer, and its layout switches.
   const rangeControlsFor = (plot: Plot) => (
-    <RangeControls
-      xAxis={plot.xAxis}
-      viewWindowNs={displayWindowByPlotId.get(plot.id)}
-      results={{
-        archive: archiveResultsByPlot.get(plot.id),
-        live: liveResultsByPlot.get(plot.id),
-        formula: formulaResultsByPlot.get(plot.id),
-      }}
-      visibleTraceIds={plot.traces.filter((t) => t.visible).map((t) => t.id)}
-      getLastRelativeSpan={() => lastRelativeSpanFor(plot.id)}
-      onApplyXAxis={(x) => handleApplyXAxis(plot.id, x)}
-    />
+    <PlotToolbar>
+      <RangeControls
+        xAxis={plot.xAxis}
+        viewWindowNs={displayWindowByPlotId.get(plot.id)}
+        results={{
+          archive: archiveResultsByPlot.get(plot.id),
+          live: liveResultsByPlot.get(plot.id),
+          formula: formulaResultsByPlot.get(plot.id),
+        }}
+        visibleTraceIds={plot.traces.filter((t) => t.visible).map((t) => t.id)}
+        getLastRelativeSpan={() => lastRelativeSpanFor(plot.id)}
+        onApplyXAxis={(x) => handleApplyXAxis(plot.id, x)}
+      />
+      <LayoutControls
+        layout={plotLayoutOf(plot)}
+        onLayout={(patch) => setPlotLayout(plot.id, patch)}
+      />
+    </PlotToolbar>
   );
 
   // Live ECharts instances per plot, for capturing PNGs to post to the e-log.
@@ -778,6 +790,15 @@ export function TraceApp() {
   // id like the axis writes above.
   const setPlotView = (plotId: string, patch: Partial<PlotView>) => {
     setPlots((prev) => prev.map((p) => (p.id === plotId ? withPlotView(p, patch) : p)));
+  };
+
+  // A plot's rulers and legend from the plot's own controls: the same
+  // `update` and `withPlotLayout` write as the Properties fields.
+  const setPlotLayout = (plotId: string, patch: Partial<PlotLayout>) => {
+    update((s) => ({
+      ...s,
+      plots: s.plots.map((p) => (p.id === plotId ? withPlotLayout(p, patch) : p)),
+    }));
   };
 
   // Derive a formula curve from an existing PV trace (the "transform" entry
@@ -1064,6 +1085,7 @@ export function TraceApp() {
     onCommitAnnotations: commitAnnotations,
     onAnnotationsHidden: setAnnotationsHidden,
     onPlotView: setPlotView,
+    onPlotLayout: setPlotLayout,
     focusedTraceByPlot,
     onFocusTrace: focusTrace,
   };
