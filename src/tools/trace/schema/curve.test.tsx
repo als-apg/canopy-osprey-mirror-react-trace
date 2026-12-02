@@ -602,6 +602,19 @@ describe('PV-curve schema — Signal and Data edits', () => {
     expect(curveIn(store)?.useArchive).toBe(false);
   });
 
+  it('Description sits at L2 in Signal, stores only a non-empty text and dots it', () => {
+    expect(blockFields('signal', 'L2')).toEqual(['curve-description']);
+    const store = mount();
+    expect((byId('curve-description') as HTMLInputElement).value).toBe('');
+    expect(dot('Description')).toBeNull();
+    fireEvent.change(byId('curve-description')!, { target: { value: 'Beam current, DCCT' } });
+    expect(curveIn(store)?.description).toBe('Beam current, DCCT');
+    expect(dot('Description')).not.toBeNull();
+    fireEvent.change(byId('curve-description')!, { target: { value: '  ' } });
+    expect(curveIn(store)?.description).toBeUndefined();
+    expect(dot('Description')).toBeNull();
+  });
+
   it('dots a pinned Colour and resets it to the palette colour at its position', () => {
     const store = mount(
       [

@@ -57,7 +57,10 @@ export const TRACE_FIELD_TABLE: Readonly<Record<string, FieldClass>> = {
   'refresh-interval': plot('plot', 'refreshIntervalS'),
   'refresh-cap': session(NO_SETTING),
   'tick-font-size': plot('plot', 'tickFontSize'),
-  'show-legend': plot('plot', 'showLegend'),
+  'show-legend': plot('plot', 'legend'),
+  rulers: plot('plot', 'rulers'),
+  'color-rulers': plot('plot', 'colorRulers'),
+  'tidy-rulers': plot('plot', 'tidyRulers'),
   'show-legend-value': plot('plot', 'showLegendValue'),
   'pin-data-window': plot('plot', 'pinDataWindow'),
   'show-status-line': plot('plot', 'showStatusLine'),
@@ -93,6 +96,7 @@ export const TRACE_FIELD_TABLE: Readonly<Record<string, FieldClass>> = {
   // Item level: a PV curve (schema/curve.ts); the shared fields are the formula's too.
   'pv-name': { class: 'query', key: 'pv' },
   'display-name': plot('trace', 'displayName'),
+  'curve-description': plot('trace', 'description'),
   'y-axis': plot('trace', 'axis'),
   'trace-visible': plot('trace', 'visible'),
   'trace-color': plot('trace', 'color'),
@@ -140,9 +144,11 @@ export const TRACE_FIELD_TABLE: Readonly<Record<string, FieldClass>> = {
  * stays derived: the user-facing override is the axis's own `unitLabel` field.
  * `plot.drawings` is the plot's annotations as tuples (annotations/config.ts),
  * edited on the canvas and in the Drawing tab, not as one field.
+ * `plot.showLegend` is the key readers before `legend` know: the Legend field
+ * sets `legend`, and the writer restates "off" as `showLegend: false`.
  */
 export const DERIVED_PLOT_CONFIG_KEYS: Readonly<Record<PlotConfigScope, readonly string[]>> = {
-  plot: ['drawings'],
+  plot: ['drawings', 'showLegend'],
   axis: ['units'],
   trace: [],
 };

@@ -17,7 +17,13 @@ import type { ToolDefinition, ToolUi } from '../../../workbench/types';
 import { GROUPS } from '../../vocabulary';
 import type { TraceDotState } from '../dots';
 import { assignCurveToUnitAxis } from './curve';
-import { AXIS_SECTION_KIND, LAST_AXIS_REASON, removeAxis, traceAxisSchema } from './axis';
+import {
+  AXIS_SECTION_KIND,
+  FOCUS_RULER_REASON,
+  LAST_AXIS_REASON,
+  removeAxis,
+  traceAxisSchema,
+} from './axis';
 
 type State = TraceDotState;
 type Model = object;
@@ -304,6 +310,22 @@ describe('Trace axis schema — Ruler', () => {
     expect(axisIn(store, 'ax1')).toMatchObject({ showRuler: false, visible: true });
     fireEvent.click(byId('axis-ruler')!);
     expect(axisIn(store, 'ax1')?.showRuler).toBeUndefined();
+  });
+
+  it('is disabled, with the reason, while the plot draws the focused ruler only; the value is kept', () => {
+    const store = mount([makeAxis({ showRuler: false })]);
+    expect((byId('axis-ruler') as HTMLButtonElement).disabled).toBe(false);
+    act(() =>
+      store.update((s) => ({ ...s, plots: s.plots.map((p) => ({ ...p, rulers: 'focus' })) }))
+    );
+    expect((byId('axis-ruler') as HTMLButtonElement).disabled).toBe(true);
+    expect(block()!.textContent).toContain(FOCUS_RULER_REASON);
+    expect(axisIn(store, 'ax1')?.showRuler).toBe(false);
+    act(() =>
+      store.update((s) => ({ ...s, plots: s.plots.map((p) => ({ ...p, rulers: undefined })) }))
+    );
+    expect((byId('axis-ruler') as HTMLButtonElement).disabled).toBe(false);
+    expect(byId('axis-ruler')!.getAttribute('aria-checked')).toBe('false');
   });
 });
 

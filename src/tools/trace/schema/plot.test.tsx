@@ -229,7 +229,7 @@ describe('plot schema — sections, levels, summaries', () => {
     expect(headings).toEqual(['X axis']);
   });
 
-  it('orders Display: Title, Legend … Data tooltip at L1, then Mouse drag, Status line, Pin data window', () => {
+  it('orders Display: Title, Legend … Data tooltip at L1, then Mouse drag, Status line, Pin data window and the ruler fields', () => {
     mount();
     const main = [
       'plot-title',
@@ -240,7 +240,14 @@ describe('plot schema — sections, levels, summaries', () => {
       'show-crosshair',
       'show-tooltip',
     ];
-    const second = ['drag-mode', 'show-status-line', 'pin-data-window'];
+    const second = [
+      'drag-mode',
+      'show-status-line',
+      'pin-data-window',
+      'rulers',
+      'color-rulers',
+      'tidy-rulers',
+    ];
     expect(fieldsIn('display')).toEqual([...main, ...second]);
     for (const id of main) expect(fieldEl(id)?.getAttribute('data-level')).toBe('L1');
     for (const id of second) expect(fieldEl(id)?.getAttribute('data-level')).toBe('L2');
@@ -428,7 +435,6 @@ describe('plot schema — Display', () => {
   it('toggles the flags of the active plot with no dot', () => {
     const store = mount([plot('p1', 0), plot('p2', 1)], 'p2');
     const flags = {
-      'show-legend': 'showLegend',
       'show-x-gridlines': 'showXGridlines',
       'show-y-gridlines': 'showYGridlines',
       'show-crosshair': 'showCrosshair',
@@ -441,6 +447,65 @@ describe('plot schema — Display', () => {
     for (const label of ['Legend', 'X gridlines', 'Y gridlines', 'Crosshair']) {
       expect(dot(label)).toBeNull();
     }
+  });
+
+  it('Legend is a Bottom / Side / Off choice that keeps showLegend in step, with no dot', () => {
+    const store = mount([plot('p1', 0), plot('p2', 1)], 'p2');
+    const group = byId('show-legend') as HTMLElement;
+    expect(group.getAttribute('role')).toBe('radiogroup');
+    const option = (name: string) => within(group).getByRole('radio', { name });
+    expect(option('Bottom').getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(option('Side'));
+    expect(plotOf(store, 'p2')).toMatchObject({ showLegend: true, legendPlacement: 'side' });
+    expect(summaryOf('display')).toContain('legend');
+
+    fireEvent.click(option('Off'));
+    expect(plotOf(store, 'p2')).toMatchObject({ showLegend: false, legendPlacement: 'off' });
+    expect(summaryOf('display')).not.toContain('legend');
+    expect(fieldEl('show-legend-value')?.textContent).toContain('Legend is off');
+
+    fireEvent.click(option('Bottom'));
+    expect(plotOf(store, 'p2').showLegend).toBe(true);
+    expect(plotOf(store, 'p2')).not.toHaveProperty('legendPlacement');
+    expect(plotOf(store, 'p1')).not.toHaveProperty('legendPlacement');
+    expect(dot('Legend')).toBeNull();
+  });
+
+  it('reads a plot that only states showLegend: false as Off', () => {
+    mount([plot('p1', 0, { showLegend: false })]);
+    const group = byId('show-legend') as HTMLElement;
+    expect(within(group).getByRole('radio', { name: 'Off' }).getAttribute('aria-checked')).toBe(
+      'true'
+    );
+  });
+
+  it('Rulers is an All axes / Focused curve choice: only focus is stored', () => {
+    const store = mount();
+    const group = byId('rulers') as HTMLElement;
+    const option = (name: string) => within(group).getByRole('radio', { name });
+    expect(option('All axes').getAttribute('aria-checked')).toBe('true');
+    expect(dot('Rulers')).toBeNull();
+    fireEvent.click(option('Focused curve'));
+    expect(plotOf(store, 'p1').rulers).toBe('focus');
+    expect(dot('Rulers')).not.toBeNull();
+    fireEvent.click(option('All axes'));
+    expect(plotOf(store, 'p1').rulers).toBeUndefined();
+    expect(dot('Rulers')).toBeNull();
+  });
+
+  it.each([
+    ['color-rulers', 'colorRulers', 'Colour rulers'],
+    ['tidy-rulers', 'tidyRulers', 'Tidy rulers'],
+  ] as const)('%s is off by default and stores only "on"', (id, key, label) => {
+    const store = mount();
+    expect(byId(id)!.getAttribute('aria-checked')).toBe('false');
+    expect(dot(label)).toBeNull();
+    fireEvent.click(byId(id)!);
+    expect(plotOf(store, 'p1')[key]).toBe(true);
+    expect(dot(label)).not.toBeNull();
+    fireEvent.click(byId(id)!);
+    expect(plotOf(store, 'p1')[key]).toBeUndefined();
   });
 
   it('Mouse drag is a Zoom box / Pan choice: zoom by default, only pan is stored', () => {

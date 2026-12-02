@@ -8,7 +8,8 @@
 //   routes curves), Side (no dot), Visible (also the Signals sub-heading's
 //   eye: a hidden axis renders muted there), Auto-scale (`#axis-autoscale`),
 //   Min / Max only while Auto-scale is off (optional-path dots), Log scale,
-//   Ruler (off keeps the curves and drops only the axis's ruler);
+//   Ruler (off keeps the curves and drops only the axis's ruler; disabled
+//   while the plot's Rulers field draws the focused curve's ruler only);
 //   the Remove axis action.
 //
 // The section target is the axis id; every field finds the axis in whichever
@@ -30,6 +31,9 @@ export const AXIS_SECTION_KIND = 'axis';
 
 /** Why Remove axis is unavailable on a plot's only axis. */
 export const LAST_AXIS_REASON = 'A plot keeps at least one axis.';
+
+/** Why an axis's Ruler field is unavailable while the plot draws only the focused curve's ruler. */
+export const FOCUS_RULER_REASON = 'Rulers is set to Focused curve.';
 
 /** The one field group of an axis: its sub-block in Axes. */
 export const AXIS_TAB = 'axis';
@@ -202,6 +206,10 @@ export function traceAxisSchema<
       kind: 'toggle',
       tab: AXIS_TAB,
       level: 'L2',
+      // With the plot's Rulers on "Focused curve" one ruler is drawn whatever
+      // this says; the value is kept and applies again under "All axes".
+      disabled: (ctx) =>
+        plotHolding(ctx.state, ctx.target.id)?.rulers === 'focus' ? FOCUS_RULER_REASON : false,
       get: (ctx) => axis(ctx)?.showRuler !== false,
       set: (ctx, on) => patch(ctx, { showRuler: on ? undefined : false }),
     },

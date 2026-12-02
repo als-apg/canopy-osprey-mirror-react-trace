@@ -10,9 +10,11 @@
 //   Axes        X axis: Time range (custom, `#time-range`, `range=`) ·
 //               Autoscroll (session state; relative ranges only); the
 //               Y axes follow as the axis sections' sub-blocks
-//   Display     Title (stamped dot) · Legend · Live value in legend · X/Y
-//               gridlines · Crosshair · Data tooltip (L1); Mouse drag ·
-//               Status line · Pin data window (L2); More: Grid style ·
+//   Display     Title (stamped dot) · Legend (Bottom / Side / Off) · Live value
+//               in legend · X/Y gridlines · Crosshair · Data tooltip (L1);
+//               Mouse drag · Status line · Pin data window · Rulers (All axes
+//               / Focused curve) · Colour rulers · Tidy rulers (L2); More:
+//               Grid style ·
 //               Grid opacity · Tick font size · Background colour · Palette
 //               (custom, `plot.palette`)
 //   Statistics  Show statistics · Metrics · Reset metrics — the shared fields
@@ -39,7 +41,13 @@ import {
 import { ArchiverControl } from '../fields/archiver';
 import { PaletteControl } from '../fields/palette';
 import { TimeRangeControl, type TimeRangeValue } from '../fields/timeRange';
-import { TRACE_DEFAULT_DRAG } from '../plotView';
+import {
+  LEGEND_PLACEMENTS,
+  TRACE_DEFAULT_DRAG,
+  isLegendPlacement,
+  legendPlacementOf,
+  withLegendPlacement,
+} from '../plotView';
 import { DEFAULT_PALETTE_ID, withPalette } from '../../../palettes';
 import { effectiveBackground } from '../../../plotBackground';
 import { createElement } from 'react';
@@ -53,7 +61,7 @@ import {
   clampInterval,
   refreshIntervalMs,
 } from '../../../hooks/useAutoScrollTimers';
-import type { Plot } from '../../../types';
+import type { LegendPlacement, Plot } from '../../../types';
 import { DRAG_MODE_LABEL, DRAG_MODES, isDragMode } from '../../../plot/plotToggles';
 import { AXES, LABELS, PLOT_SECTIONS, onFlags, summary } from '../../vocabulary';
 import type {
@@ -83,6 +91,24 @@ export const GRID_STYLE_OPTIONS: FieldOption[] = [
   { value: 'solid', label: 'Solid' },
   { value: 'dashed', label: 'Dashed' },
   { value: 'dotted', label: 'Dotted' },
+];
+
+const LEGEND_LABELS: Record<LegendPlacement, string> = {
+  bottom: 'Bottom',
+  side: 'Side',
+  off: 'Off',
+};
+
+/** Where the legend sits, as the Legend field lists it. */
+export const LEGEND_OPTIONS: FieldOption[] = LEGEND_PLACEMENTS.map((value) => ({
+  value,
+  label: LEGEND_LABELS[value],
+}));
+
+/** Which y-axes draw a ruler, as the Rulers field lists it. */
+export const RULER_OPTIONS: FieldOption[] = [
+  { value: 'all', label: 'All axes' },
+  { value: 'focus', label: 'Focused curve' },
 ];
 
 /** Tick font size bounds, as `plotConfig`'s PLOT_CHECKS. */
@@ -158,7 +184,7 @@ export function createPlotSchema<
   const flag = (
     id: string,
     label: string,
-    key: 'showLegend' | 'showXGridlines' | 'showYGridlines' | 'showCrosshair'
+    key: 'showXGridlines' | 'showYGridlines' | 'showCrosshair'
   ): Field => ({
     id,
     label,
@@ -260,7 +286,23 @@ export function createPlotSchema<
       set: (ctx, title) => patch(ctx, { title }),
       ...plotTitleDot<S, M, U>(),
     },
-    flag('show-legend', LABELS.legend, 'showLegend'),
+    {
+      // The legend's place: under the plot, beside it as a table, or off. One
+      // field writes both `showLegend` and the placement (`withLegendPlacement`),
+      // so the two never disagree. No automatic rule, so no dot.
+      id: 'show-legend',
+      label: LABELS.legend,
+      kind: 'segmented',
+      tab: PLOT_TABS.display,
+      level: 'L1',
+      options: () => LEGEND_OPTIONS,
+      get: (ctx) => read(ctx, legendPlacementOf, 'bottom'),
+      set: (ctx, value) => {
+        if (!isLegendPlacement(value)) return;
+        const target = ctx.target;
+        ctx.update((state) => updateBoundPlot(state, target, (p) => withLegendPlacement(p, value)));
+      },
+    },
     {
       // ✚ Live value in the legend. Undefined is off; only "on" is
       // stored, so the dot means "on". The value itself follows the live
@@ -328,6 +370,49 @@ export function createPlotSchema<
       get: (ctx) => read(ctx, (p) => p.pinDataWindow === true, false),
       set: (ctx, on) => patch(ctx, { pinDataWindow: on ? true : undefined }),
       ...plotOptional<S, M, U>('pinDataWindow'),
+    },
+    {
+      // Which y-axes draw a ruler. Every axis by default (each axis's own
+      // Ruler field decides); only "focus" is stored: one ruler on the left,
+      // the focused curve's, so many ranges leave the width to the curves.
+      id: 'rulers',
+      label: 'Rulers',
+      kind: 'segmented',
+      tab: PLOT_TABS.display,
+      level: 'L2',
+      options: () => RULER_OPTIONS,
+      help: 'Focused curve draws one ruler, for the curve picked in the legend or on the plot.',
+      get: (ctx) => read(ctx, (p) => p.rulers ?? 'all', 'all'),
+      set: (ctx, value) => {
+        if (value === 'all' || value === 'focus') {
+          patch(ctx, { rulers: value === 'focus' ? 'focus' : undefined });
+        }
+      },
+      ...plotOptional<S, M, U>('rulers'),
+    },
+    {
+      // Off by default: every ruler is the neutral axis grey. On, a ruler that
+      // carries one drawn curve takes that curve's colour.
+      id: 'color-rulers',
+      label: 'Colour rulers',
+      kind: 'toggle',
+      tab: PLOT_TABS.display,
+      level: 'L2',
+      get: (ctx) => read(ctx, (p) => p.colorRulers === true, false),
+      set: (ctx, on) => patch(ctx, { colorRulers: on ? true : undefined }),
+      ...plotOptional<S, M, U>('colorRulers'),
+    },
+    {
+      // Off by default. On: short tick labels, no overlapping end labels, and
+      // the unit on top in place of the rotated name.
+      id: 'tidy-rulers',
+      label: 'Tidy rulers',
+      kind: 'toggle',
+      tab: PLOT_TABS.display,
+      level: 'L2',
+      get: (ctx) => read(ctx, (p) => p.tidyRulers === true, false),
+      set: (ctx, on) => patch(ctx, { tidyRulers: on ? true : undefined }),
+      ...plotOptional<S, M, U>('tidyRulers'),
     },
     {
       id: 'grid-style',

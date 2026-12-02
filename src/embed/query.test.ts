@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { encodeJsonParam } from '../annotations/config';
 import { MAX_QUERY_BYTES, parseTraceQuery, serializeTraceQuery } from './query';
 
 const PRESET =
@@ -289,5 +290,73 @@ describe('the plot key', () => {
     const t = serializeTraceQuery(pvs, { timeRange: '-1h' }, huge);
     expect(parseTraceQuery(t)).toEqual({ pvs, xAxis: { timeRange: '-1h' } });
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  // Nine ranges, each curve on its own axis with a 200-character description.
+  const nine = Array.from({ length: 9 }, (_, i) => `TEST:SR${i + 1}:BEAM:CURRENT`);
+  const described = (extra: object = {}) => ({
+    v: 1,
+    rulers: 'focus' as const,
+    legend: 'side' as const,
+    colorRulers: true,
+    tidyRulers: true,
+    axes: nine.map((_, i) => ({ name: `Range ${i + 1}`, autoScale: false, min: 0, max: 10 ** i })),
+    traces: nine.map((_, i) => ({
+      axis: i,
+      description: `Curve ${i + 1}: `.padEnd(200, 'I(beam) ≈ 500 mA @ 1.9 GeV; '),
+      ...extra,
+    })),
+  });
+
+  it('gives up the curve descriptions first and keeps everything else', () => {
+    const warn = silenceWarn();
+    const config = described();
+    expect(config.traces.every((t) => t.description.length === 200)).toBe(true);
+    expect(bytes(`plot=${encodeJsonParam(config)}`)).toBeGreaterThan(MAX_QUERY_BYTES);
+
+    const s = serializeTraceQuery(nine, { timeRange: '-1h' }, config);
+    expect(bytes(s)).toBeLessThanOrEqual(MAX_QUERY_BYTES);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain('dropped the curve descriptions');
+    const parsed = parseTraceQuery(s);
+    expect(parsed.pvs).toEqual(nine);
+    expect(parsed.plot).toEqual({ ...config, traces: nine.map((_, i) => ({ axis: i })) });
+    expect(parsed.plot).toMatchObject({
+      rulers: 'focus',
+      legend: 'side',
+      colorRulers: true,
+      tidyRulers: true,
+    });
+  });
+
+  it('still carries the ruler and legend layout when it shrinks to the axes', () => {
+    const warn = silenceWarn();
+    // Long labels too: without the descriptions the config is still over the limit.
+    const config = described({ displayName: 'µ'.repeat(200) });
+    const s = serializeTraceQuery(nine, { timeRange: '-1h' }, config);
+    expect(bytes(s)).toBeLessThanOrEqual(MAX_QUERY_BYTES);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(String(warn.mock.calls[1][0])).toContain('kept only the axes');
+    expect(parseTraceQuery(s)).toEqual({
+      pvs: nine,
+      xAxis: { timeRange: '-1h' },
+      plot: {
+        v: 1,
+        rulers: 'focus',
+        legend: 'side',
+        colorRulers: true,
+        tidyRulers: true,
+        axes: config.axes,
+        traces: nine.map((_, i) => ({ axis: i })),
+      },
+    });
+  });
+
+  it('keeps the descriptions when the query fits', () => {
+    const warn = silenceWarn();
+    const config = { v: 1, traces: [{ description: 'Beam current' }] };
+    const s = serializeTraceQuery(['A'], { timeRange: '-1h' }, config);
+    expect(parseTraceQuery(s).plot).toEqual(config);
+    expect(warn).not.toHaveBeenCalled();
   });
 });

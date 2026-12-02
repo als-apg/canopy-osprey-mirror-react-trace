@@ -5,7 +5,7 @@
 //
 //   plot={"v":1,"axes":[{"name":"Current","min":0,"max":5}, ...],
 //         "traces":[{"axis":1,"color":"#B80058"}, {}, ...],
-//         "showLegend":false, ...}
+//         "legend":"side", ...}
 //
 // Sparse: a field equal to what Trace opens with is left out, and so is the
 // whole key when nothing differs, so an untouched plot still reports the bare
@@ -16,6 +16,11 @@
 // explicitly, so an older reader, which drops `palette`, still draws the
 // right colors. Live-window state (auto-scroll, panning) and formula curves
 // are not part of it.
+//
+// The legend's place is `legend` ("side", "bottom" or "off"; absent is the
+// bottom). `showLegend` is the key older readers know: "off" is written with
+// `showLegend: false` beside it so they hide the legend too, `showLegend:
+// false` alone still reads as off, and `legend` wins when both are present.
 //
 // Drawings ride as `drawings`, one tuple each (annotations/
 // config.ts); a derived key, never spread onto the Plot.
@@ -39,8 +44,8 @@ import { isColorLiteral } from '../annotationTheme';
 import { type Annotation } from '../annotations/model';
 import { DRAG_MODES, type DragMode } from '../plot/plotToggles';
 import { withAnnotations } from '../tools/trace/drawing/plotDrawings';
-import { TRACE_DEFAULT_DRAG } from '../tools/trace/plotView';
-import type { Axis, Plot, PVTrace } from '../types';
+import { TRACE_DEFAULT_DRAG, withLegendPlacement } from '../tools/trace/plotView';
+import type { Axis, LegendPlacement, Plot, PVTrace, RulerMode } from '../types';
 import { colorForIndex, isPaletteId, paletteOf, storedPaletteId, type Palette } from '../palettes';
 
 export const PLOT_CONFIG_VERSION = 1;
@@ -65,6 +70,8 @@ export interface TraceConfig {
   axis?: number;
   color?: string;
   displayName?: string;
+  /** The side legend's second line; readers before it drop the key. */
+  description?: string;
   visible?: boolean;
   useLive?: boolean;
   useArchive?: boolean;
@@ -85,7 +92,16 @@ export interface TraceConfig {
 export interface PlotConfig {
   v: number;
   title?: string;
+  /** The key older readers know; `legend` wins when both are present. */
   showLegend?: boolean;
+  /** Where the legend sits; absent means under the plot. Readers before it drop the key. */
+  legend?: LegendPlacement;
+  /** Which axes draw a ruler; written only as "focus" ("all" still reads). */
+  rulers?: RulerMode;
+  /** Single-curve rulers in the curve's colour; written only when on. */
+  colorRulers?: boolean;
+  /** Short tick labels and the unit on top; written only when on. */
+  tidyRulers?: boolean;
   /** ✚ Live value in the legend; written only when on. */
   showLegendValue?: boolean;
   /** ✚ Pinned hover readout; written only when on. */
@@ -252,6 +268,10 @@ export interface PlotConfigSource {
   axes?: readonly Axis[];
   title?: string;
   showLegend?: boolean;
+  legendPlacement?: Plot['legendPlacement'];
+  rulers?: RulerMode;
+  colorRulers?: boolean;
+  tidyRulers?: boolean;
   showLegendValue?: boolean;
   pinDataWindow?: boolean;
   showStatusLine?: boolean;
@@ -337,6 +357,7 @@ function traceConfig(
   if (trace.alarmColoring === true) out.alarmColoring = true;
   if (trace.optimizedDataBins !== undefined) out.optimizedDataBins = trace.optimizedDataBins;
   if (trace.archiver !== undefined) out.archiver = trace.archiver;
+  if (trace.description) out.description = trace.description;
   return out;
 }
 
@@ -359,6 +380,13 @@ export function plotConfigOf(
       (config as unknown as Record<string, unknown>)[field] = value;
     }
   }
+  // A plot read from `showLegend` alone states no placement and writes that
+  // key back alone (the loop above).
+  if (plot.legendPlacement === 'side' && plot.showLegend !== false) config.legend = 'side';
+  if (plot.legendPlacement === 'off' && plot.showLegend === false) config.legend = 'off';
+  if (plot.rulers === 'focus') config.rulers = 'focus';
+  if (plot.colorRulers === true) config.colorRulers = true;
+  if (plot.tidyRulers === true) config.tidyRulers = true;
   if (plot.showLegendValue === true) config.showLegendValue = true;
   if (plot.pinDataWindow === true) config.pinDataWindow = true;
   if (plot.showStatusLine === false) config.showStatusLine = false;
@@ -391,13 +419,42 @@ export function plotConfigOf(
   return Object.keys(config).length === 1 ? undefined : config;
 }
 
+/** The plot keys the shrunk config keeps beside the axes: a few bytes that decide how the axes read. */
+const LAYOUT_KEYS = ['rulers', 'legend', 'colorRulers', 'tidyRulers'] as const;
+
 /**
- * The same config with only the axes and each trace's axis: what a query
- * keeps when the whole config does not fit beside the PVs.
+ * The same config without the curve descriptions, the first thing a query
+ * gives up when it does not fit; undefined when it carries none.
+ */
+export function withoutDescriptions(config: PlotConfig): PlotConfig | undefined {
+  if (!config.traces?.some((t) => t.description !== undefined)) return undefined;
+  const traces = config.traces.map((t) => {
+    const rest = { ...t };
+    delete rest.description;
+    return rest;
+  });
+  while (traces.length > 0 && Object.keys(traces[traces.length - 1]).length === 0) traces.pop();
+  const out = { ...config, traces };
+  if (traces.length === 0) delete (out as PlotConfig).traces;
+  return out;
+}
+
+/**
+ * The same config with only the axes, each trace's axis, and how the rulers
+ * and the legend are laid out: what a query keeps when the whole config does
+ * not fit beside the PVs. Undefined when the config has none of them.
  */
 export function axesOnly(config: PlotConfig): PlotConfig | undefined {
-  if (config.axes === undefined) return undefined;
-  const out: PlotConfig = { v: config.v, axes: config.axes };
+  const out: PlotConfig = { v: config.v };
+  for (const key of LAYOUT_KEYS) {
+    if (config[key] !== undefined) (out as unknown as Record<string, unknown>)[key] = config[key];
+  }
+  // The older readers' key rides with the placement it restates.
+  if (out.legend !== undefined && config.showLegend !== undefined) {
+    out.showLegend = config.showLegend;
+  }
+  if (config.axes === undefined) return Object.keys(out).length === 1 ? undefined : out;
+  out.axes = config.axes;
   // The palette is a few bytes and keeps untouched curves in their colors.
   if (config.palette !== undefined) out.palette = config.palette;
   const traces = (config.traces ?? []).map((t) => (t.axis === undefined ? {} : { axis: t.axis }));
@@ -429,6 +486,8 @@ const SYMBOL_SHAPES = [
   'plus',
 ];
 const GRID_STYLES = ['solid', 'dashed', 'dotted'];
+const LEGEND_PLACEMENTS = ['side', 'bottom', 'off'];
+const RULER_MODES = ['all', 'focus'];
 const MAX_AXES = 16;
 
 type Check = (v: unknown) => boolean;
@@ -452,6 +511,10 @@ const intBetween =
 const PLOT_CHECKS: Record<string, Check> = {
   title: text,
   showLegend: bool,
+  legend: oneOf(LEGEND_PLACEMENTS),
+  rulers: oneOf(RULER_MODES),
+  colorRulers: bool,
+  tidyRulers: bool,
   showLegendValue: bool,
   pinDataWindow: bool,
   showStatusLine: bool,
@@ -493,6 +556,7 @@ const TRACE_CHECKS: Record<string, Check> = {
   axis: intBetween(0, MAX_AXES - 1),
   color: isColorLiteral,
   displayName: text,
+  description: text,
   visible: bool,
   useLive: bool,
   useArchive: bool,
@@ -607,6 +671,8 @@ export function applyPlotConfig(
     palette,
     metrics: metricTokens,
     drawings,
+    legend,
+    showLegend,
     ...fields
   } = config;
   void _v;
@@ -624,6 +690,16 @@ export function applyPlotConfig(
     return { ...trace, ...look, axisId: axes[axis ?? 0]?.id ?? axes[0].id };
   });
   let out: Plot = { ...plot, ...fields, axes, traces };
+  // `legend` wins over the older `showLegend`, which alone states no placement.
+  if (legend !== undefined) out = withLegendPlacement(out, legend);
+  else if (showLegend !== undefined) {
+    out = withLegendPlacement(out, showLegend ? 'bottom' : 'off', false);
+  }
+  // Stored only off their defaults: "focus", and the two flags when on.
+  if (out.rulers !== 'focus') delete out.rulers;
+  if (out.colorRulers !== true) delete out.colorRulers;
+  if (out.tidyRulers !== true) delete out.tidyRulers;
+  for (const trace of out.traces) if (trace.description === '') delete trace.description;
   // The drag mode is stored only off Trace's default.
   if (out.dragMode === TRACE_DEFAULT_DRAG) delete out.dragMode;
   // Raw tuples never reach the Plot: decoded against the rebuilt axes and traces.

@@ -20,6 +20,7 @@ import {
   unitAxis,
   parsePlotConfig,
   plotConfigOf,
+  withoutDescriptions,
   type PlotConfig,
 } from './plotConfig';
 import { parseTraceQuery, serializeTraceQuery } from './query';
@@ -475,7 +476,240 @@ describe('statistics', () => {
   });
 });
 
+describe('legend placement', () => {
+  const read = (raw: object) =>
+    applyPlotConfig(opened([A]), parsePlotConfig(JSON.stringify({ v: 1, ...raw }))!);
+  const written = (raw: object) => plotConfigOf(read(raw), palette);
+
+  // Every combination of the two keys: what the plot holds and what it writes back.
+  it.each([
+    ['neither key', {}, true, undefined, undefined],
+    ['legend side', { legend: 'side' }, true, 'side', { v: 1, legend: 'side' }],
+    ['legend bottom', { legend: 'bottom' }, true, undefined, undefined],
+    ['legend off', { legend: 'off' }, false, 'off', { v: 1, showLegend: false, legend: 'off' }],
+    [
+      'showLegend false alone',
+      { showLegend: false },
+      false,
+      undefined,
+      { v: 1, showLegend: false },
+    ],
+    ['showLegend true alone', { showLegend: true }, true, undefined, undefined],
+    [
+      'off, restated for older readers',
+      { legend: 'off', showLegend: false },
+      false,
+      'off',
+      { v: 1, showLegend: false, legend: 'off' },
+    ],
+    [
+      'legend wins: side over showLegend false',
+      { legend: 'side', showLegend: false },
+      true,
+      'side',
+      { v: 1, legend: 'side' },
+    ],
+    [
+      'legend wins: bottom over showLegend false',
+      { legend: 'bottom', showLegend: false },
+      true,
+      undefined,
+      undefined,
+    ],
+    [
+      'legend wins: off over showLegend true',
+      { legend: 'off', showLegend: true },
+      false,
+      'off',
+      { v: 1, showLegend: false, legend: 'off' },
+    ],
+    [
+      'side, restated',
+      { legend: 'side', showLegend: true },
+      true,
+      'side',
+      { v: 1, legend: 'side' },
+    ],
+  ] as const)('%s', (_name, raw, showLegend, placement, config) => {
+    const plot = read(raw);
+    expect(plot.showLegend).toBe(showLegend);
+    expect(plot.legendPlacement).toBe(placement);
+    expect(plotConfigOf(plot, palette)).toEqual(config);
+    // What is written reads back to the same plot and the same bytes.
+    if (config !== undefined) {
+      expect(JSON.stringify(written(config))).toBe(JSON.stringify(config));
+    }
+  });
+
+  it('an older reader, which drops `legend`, still hides an off legend', () => {
+    const config = written({ legend: 'off' })!;
+    const { legend: _dropped, ...older } = config;
+    void _dropped;
+    expect(older).toEqual({ v: 1, showLegend: false });
+    expect(applyPlotConfig(opened([A]), older).showLegend).toBe(false);
+  });
+
+  it('a plot that only states showLegend: false writes the key it always wrote', () => {
+    expect(plotConfigOf({ ...opened([A]), showLegend: false }, palette)).toEqual({
+      v: 1,
+      showLegend: false,
+    });
+  });
+
+  it('drops an unknown placement with a warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(parsePlotConfig('{"v":1,"legend":"top"}')).toEqual({ v: 1 });
+    expect(String(warn.mock.calls[0][0])).toContain('legend');
+  });
+});
+
+describe('rulers, colorRulers, tidyRulers', () => {
+  it('writes each key only off its default', () => {
+    const base = opened([A]);
+    expect(plotConfigOf({ ...base, rulers: 'all' }, palette)).toBeUndefined();
+    expect(
+      plotConfigOf({ ...base, colorRulers: false, tidyRulers: false }, palette)
+    ).toBeUndefined();
+    expect(plotConfigOf({ ...base, rulers: 'focus' }, palette)).toEqual({ v: 1, rulers: 'focus' });
+    expect(plotConfigOf({ ...base, colorRulers: true }, palette)).toEqual({
+      v: 1,
+      colorRulers: true,
+    });
+    expect(plotConfigOf({ ...base, tidyRulers: true }, palette)).toEqual({
+      v: 1,
+      tidyRulers: true,
+    });
+  });
+
+  it('reads the keys, storing only "focus" and "on"', () => {
+    const on = applyPlotConfig(
+      opened([A]),
+      parsePlotConfig('{"v":1,"rulers":"focus","colorRulers":true,"tidyRulers":true}')!
+    );
+    expect(on).toMatchObject({ rulers: 'focus', colorRulers: true, tidyRulers: true });
+    const off = applyPlotConfig(
+      opened([A]),
+      parsePlotConfig('{"v":1,"rulers":"all","colorRulers":false,"tidyRulers":false}')!
+    );
+    for (const key of ['rulers', 'colorRulers', 'tidyRulers']) expect(off).not.toHaveProperty(key);
+  });
+
+  it('drops a wrong type or an unknown mode with one warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(parsePlotConfig('{"v":1,"rulers":"one","colorRulers":"yes","tidyRulers":1}')).toEqual({
+      v: 1,
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+    for (const key of ['rulers', 'colorRulers', 'tidyRulers']) {
+      expect(String(warn.mock.calls[0][0])).toContain(key);
+    }
+  });
+
+  it('round-trips all three through the query, to the same bytes', () => {
+    const before: Plot = {
+      ...opened([A, B]),
+      rulers: 'focus',
+      colorRulers: true,
+      tidyRulers: true,
+    };
+    const query = serializeTraceQuery(before.traces, before.xAxis, plotConfigOf(before, palette));
+    const [after] = buildInitialPlots(`?${query}`, palette);
+    expect(after).toMatchObject({ rulers: 'focus', colorRulers: true, tidyRulers: true });
+    expect(serializeTraceQuery(after.traces, after.xAxis, plotConfigOf(after, palette))).toBe(
+      query
+    );
+  });
+});
+
+describe('curve description', () => {
+  it('is written only when non-empty and read back onto the curve', () => {
+    const before = opened([A, B]);
+    before.traces[1] = { ...before.traces[1], description: 'Quad current, "QF1" & spare' };
+    before.traces[0] = { ...before.traces[0], description: '' };
+    const config = plotConfigOf(before, palette)!;
+    expect(config).toEqual({
+      v: 1,
+      traces: [{}, { description: 'Quad current, "QF1" & spare' }],
+    });
+    const query = serializeTraceQuery(before.traces, before.xAxis, config);
+    const [after] = buildInitialPlots(`?${query}`, palette);
+    expect(after.traces.map((t) => t.description)).toEqual([
+      undefined,
+      'Quad current, "QF1" & spare',
+    ]);
+    expect(serializeTraceQuery(after.traces, after.xAxis, plotConfigOf(after, palette))).toBe(
+      query
+    );
+  });
+
+  it('drops a description over 200 characters or of the wrong type', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const config = parsePlotConfig(
+      JSON.stringify({ v: 1, traces: [{ description: 'x'.repeat(201) }, { description: 3 }] })
+    )!;
+    expect(config.traces).toEqual([{}, {}]);
+  });
+
+  it('withoutDescriptions strips them and trims the entries they emptied', () => {
+    expect(withoutDescriptions({ v: 1, traces: [{ axis: 1 }] })).toBeUndefined();
+    expect(
+      withoutDescriptions({
+        v: 1,
+        rulers: 'focus',
+        traces: [{ axis: 1, description: 'a' }, { description: 'b' }],
+      })
+    ).toEqual({ v: 1, rulers: 'focus', traces: [{ axis: 1 }] });
+    expect(withoutDescriptions({ v: 1, traces: [{ description: 'b' }] })).toEqual({ v: 1 });
+  });
+});
+
+describe('a config with none of the new keys', () => {
+  // The bytes a customized plot wrote before the ruler, legend and description keys existed.
+  const BEFORE =
+    '{"v":1,"title":"Test overview","showLegend":false,"gridOpacity":0.4,' +
+    '"axes":[{"name":"Position","units":"mm"},{"name":"Current","orientation":"right",' +
+    '"autoScale":false,"logScale":true,"min":0.001,"max":120,"units":"A"}],' +
+    '"traces":[{},{"axis":1},{"color":"#123456","useArchive":false,"lineWidth":3,"lineStyle":"dashed"}]}';
+
+  it('serializes to the same bytes as before', () => {
+    expect(JSON.stringify(plotConfigOf(customized(), palette))).toBe(BEFORE);
+  });
+
+  it('re-serializes to the same bytes after a round trip', () => {
+    const plot = applyPlotConfig(opened([A, B, C]), parsePlotConfig(BEFORE)!);
+    expect(JSON.stringify(plotConfigOf(plot, palette))).toBe(BEFORE);
+  });
+});
+
 describe('axesOnly', () => {
+  it('keeps the ruler and legend layout beside the axes', () => {
+    const config: PlotConfig = {
+      ...plotConfigOf(customized(), palette)!,
+      legend: 'off',
+      rulers: 'focus',
+      colorRulers: true,
+      tidyRulers: true,
+    };
+    expect(axesOnly(config)).toEqual({
+      v: 1,
+      rulers: 'focus',
+      legend: 'off',
+      colorRulers: true,
+      tidyRulers: true,
+      showLegend: false,
+      axes: config.axes,
+      traces: [{}, { axis: 1 }],
+    });
+  });
+
+  it('keeps the layout of a config that states no axes', () => {
+    expect(axesOnly({ v: 1, title: 'T', legend: 'side', tidyRulers: true })).toEqual({
+      v: 1,
+      legend: 'side',
+      tidyRulers: true,
+    });
+  });
+
   it('keeps the axes and each trace axis, nothing else', () => {
     const config = plotConfigOf(customized(), palette)!;
     expect(axesOnly(config)).toEqual({
