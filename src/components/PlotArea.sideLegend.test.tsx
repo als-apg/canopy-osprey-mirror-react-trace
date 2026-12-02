@@ -285,6 +285,17 @@ describe('a plot with legend "side"', () => {
     expect(legend()!.dataset.sideLegend).toBe('beside');
   });
 
+  it('gives a row one line below the plot in a 590 px panel, two in a 280 px one or beside it', () => {
+    const { panel, legend } = mountPlot(makePlot());
+    resize(panel, 590);
+    expect(legend()!.dataset.legendLines).toBe('1');
+    resize(panel, 280);
+    expect(legend()!.dataset.sideLegend).toBe('below');
+    expect(legend()!.dataset.legendLines).toBe('2');
+    resize(panel, 1200);
+    expect(legend()!.dataset.legendLines).toBe('2');
+  });
+
   it('is below the plot from the mount in a panel laid out 590 px wide', () => {
     // The panel's width as the browser has it at mount, before any
     // ResizeObserver reports: the chart is created in this layout.

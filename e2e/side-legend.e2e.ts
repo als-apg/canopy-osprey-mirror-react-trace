@@ -10,11 +10,16 @@
 //   * a live value of many digits changes the table's value text and neither
 //     the chart's box nor the table's;
 //   * of a row's texts only the name is cut: the value with its unit and the
-//     range are drawn whole, on a second line with the description;
+//     range are drawn whole, beside the plot on a second line with the
+//     description, below it in a 590 px panel on the row's one line;
 //   * in a 590 px window, ten curves on nine axes: the table is below the
 //     plot with every row whole, and the chart is drawn at the panel's width,
 //     with the Properties panel open, after it is collapsed, when the page
-//     loads with it collapsed, and in a wide window narrowed after load.
+//     loads with it collapsed, and in a wide window narrowed after load. With
+//     the panel collapsed (over 480 px) a row is one line, the values and the
+//     ranges are aligned columns and all ten rows are in view without
+//     scrolling; with it open (under 300 px) a row is two lines and the table
+//     scrolls.
 //
 // The panel is the plot's whole box: chart, table and status line. Its width
 // is the viewport's less the workbench chrome, so each case sizes the viewport
@@ -250,6 +255,60 @@ test('only the name is cut: value, unit and range are shown whole', async ({ pag
   expect(Math.round((await box(table(page))).width)).toBe(TABLE_WIDTH);
 });
 
+test('below the plot in a 590 px panel a row is one line, value and range whole', async ({
+  page,
+}) => {
+  const name =
+    'BTS To SR Injection Efficiency Over The Last Fill, Booster Ring Extraction Included';
+  const hare = await openWithPanel(page, 590, {
+    units: '%/hour',
+    plot: {
+      ...PLOT,
+      axes: [{ autoScale: false, min: 5020.1234, max: 5100.5678 }],
+      traces: [{ displayName: name, description: 'Averaged over ten injections' }],
+    },
+  });
+  await expect(table(page)).toHaveAttribute('data-side-legend', 'below');
+  await expect(table(page)).toHaveAttribute('data-legend-lines', '1');
+  const row = table(page).locator('[data-legend-row]');
+  const [button, value, range, description] = [
+    row.locator('button'),
+    row.locator('[data-legend-value]'),
+    row.locator('[data-legend-range]'),
+    row.locator('[data-legend-description]'),
+  ];
+  hare.send(MOLE_PV, 0.658234567);
+  await expect(value).toHaveText('0.6582 %/hour');
+  await expect(range).toHaveText('5020 … 5101');
+  expect(await shownWhole(value)).toBe(true);
+  expect(await shownWhole(range)).toBe(true);
+  // The name is cut, and says so in full in its title.
+  await expect(button).toHaveAttribute('title', name);
+  expect(await button.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+
+  // One line: name, description, value, range, left to right on one top.
+  const [b, d, v, r] = [
+    await box(button),
+    await box(description),
+    await box(value),
+    await box(range),
+  ];
+  for (const part of [d, v, r]) expect(Math.abs(part.y - b.y)).toBeLessThanOrEqual(1);
+  expect(b.x + b.width).toBeLessThanOrEqual(d.x + 1);
+  expect(d.x + d.width).toBeLessThanOrEqual(v.x + 1);
+  expect(v.x + v.width).toBeLessThanOrEqual(r.x + 1);
+  // The row is one text line tall (16 px line, 3 px padding above and below).
+  expect(Math.round((await box(row)).height)).toBeLessThanOrEqual(23);
+
+  // A value that changes length moves neither the chart nor the table.
+  const before = { chart: await box(chart(page)), table: await box(table(page)) };
+  hare.send(MOLE_PV, 123456789.5);
+  await expect(value).toHaveText('1.23e8 %/hour');
+  expect(await shownWhole(value)).toBe(true);
+  expect(await box(chart(page))).toEqual(before.chart);
+  expect(await box(table(page))).toEqual(before.table);
+});
+
 // ── A narrow window: ten curves on nine fixed axes ──────────────────────────
 
 const NARROW = 590;
@@ -310,8 +369,18 @@ async function expectStackedAndWhole(page: Page, minChart: number): Promise<void
 
   const rows = table(page).locator('[data-legend-row]');
   await expect(rows).toHaveCount(CURVES.length);
-  // Ten rows are taller than the table's cap: it scrolls, and does not grow.
-  expect(await table(page).evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  // One line a row from 480 px of panel, two below that.
+  const oneLine = p.width >= 480;
+  await expect(table(page)).toHaveAttribute('data-legend-lines', oneLine ? '1' : '2');
+  if (oneLine) {
+    // Ten one-line rows fit under the table's height cap at 800 px: every
+    // row is in view, none scrolled to.
+    expect(await table(page).evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true);
+    await expectRowsInView(page, CURVES.length);
+  } else {
+    // Ten two-line rows are taller than the cap: it scrolls, and does not grow.
+    expect(await table(page).evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  }
   for (const [i, pv] of CURVES.entries()) {
     const row = rows.nth(i);
     await row.scrollIntoViewIfNeeded();
@@ -331,6 +400,44 @@ async function expectStackedAndWhole(page: Page, minChart: number): Promise<void
     await expect(row.locator('[data-legend-value]')).toHaveText('1 mA');
     expect(await shownWhole(row.locator('[data-legend-value]'))).toBe(true);
     expect(await shownWhole(row.locator('[data-legend-range]'))).toBe(true);
+  }
+  if (oneLine) await expectOneLineColumns(page);
+}
+
+/** The first `count` rows of the table lie inside its visible box. */
+async function expectRowsInView(page: Page, count: number): Promise<void> {
+  const within = await box(table(page));
+  const rows = table(page).locator('[data-legend-row]');
+  for (let i = 0; i < count; i++) {
+    const r = await box(rows.nth(i));
+    expect(r.y, `row ${i}`).toBeGreaterThanOrEqual(within.y - 0.5);
+    expect(r.y + r.height, `row ${i}`).toBeLessThanOrEqual(within.y + within.height + 0.5);
+  }
+}
+
+/**
+ * Each row is one line (name, value and range share a top), and the values
+ * and the ranges are columns: their right edges line up over the rows.
+ */
+async function expectOneLineColumns(page: Page): Promise<void> {
+  const rows = table(page).locator('[data-legend-row]');
+  const edges: { value: number; range: number }[] = [];
+  for (let i = 0; i < (await rows.count()); i++) {
+    const row = rows.nth(i);
+    const [n, v, r] = [
+      await box(row.locator('button')),
+      await box(row.locator('[data-legend-value]')),
+      await box(row.locator('[data-legend-range]')),
+    ];
+    expect(Math.abs(v.y - n.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(r.y - n.y)).toBeLessThanOrEqual(1);
+    expect(n.x + n.width).toBeLessThanOrEqual(v.x + 1);
+    expect(v.x + v.width).toBeLessThanOrEqual(r.x + 1);
+    edges.push({ value: v.x + v.width, range: r.x + r.width });
+  }
+  for (const e of edges) {
+    expect(Math.abs(e.value - edges[0].value)).toBeLessThanOrEqual(1);
+    expect(Math.abs(e.range - edges[0].range)).toBeLessThanOrEqual(1);
   }
 }
 

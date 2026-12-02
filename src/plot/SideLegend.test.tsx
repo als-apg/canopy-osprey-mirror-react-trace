@@ -3,7 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
 import { fireEvent } from '@testing-library/dom';
 import { SideLegend, type SideLegendRow, type SideLegendTheme } from './SideLegend';
-import { SIDE_LEGEND_STACK_BELOW, SIDE_LEGEND_WIDTH, sideLegendStacks } from './sideLegendLayout';
+import {
+  SIDE_LEGEND_ONE_LINE_MIN,
+  SIDE_LEGEND_STACK_BELOW,
+  SIDE_LEGEND_WIDTH,
+  sideLegendOneLine,
+  sideLegendStacks,
+} from './sideLegendLayout';
 
 const THEME: SideLegendTheme = {
   text: 'rgb(10, 10, 10)',
@@ -175,6 +181,75 @@ describe('SideLegend', () => {
     const { root } = mount({ stacked: true });
     expect(root.dataset.sideLegend).toBe('below');
     expect(root.style.width).toBe('100%');
+    // Two lines unless it is told one fits.
+    expect(root.dataset.legendLines).toBe('2');
+  });
+
+  it('keeps two lines beside the plot even when asked for one', () => {
+    const { root, button } = mount({ oneLine: true });
+    expect(root.dataset.legendLines).toBe('2');
+    expect((button('t1').nextElementSibling as HTMLElement).dataset.legendDetails).toBe('');
+  });
+
+  describe('stacked on one line', () => {
+    const mountOne = (rows: SideLegendRow[] = ROWS) =>
+      mount({ rows, stacked: true, oneLine: true });
+    const cells = (row: HTMLElement) => [...row.children] as HTMLElement[];
+
+    it('puts swatch, name, description, value and range in cells of one row', () => {
+      const { root, row, cell, button, container } = mountOne();
+      expect(root.dataset.legendLines).toBe('1');
+      expect(container.querySelector('[data-legend-details]')).toBeNull();
+      const [swatch, name, description, value, range] = cells(row('t1'));
+      expect(cells(row('t1'))).toHaveLength(5);
+      expect(swatch.contains(cell('t1', 'swatch'))).toBe(true);
+      expect(name.contains(button('t1'))).toBe(true);
+      expect(description.contains(cell('t1', 'description'))).toBe(true);
+      expect(value.contains(cell('t1', 'value'))).toBe(true);
+      expect(range.contains(cell('t1', 'range'))).toBe(true);
+      // A row without a description keeps the column, empty, so the value and
+      // the range line up with the rows above.
+      expect(cells(row('t2'))).toHaveLength(5);
+      expect(cell('t2', 'description')).toBeNull();
+      expect(cell('t2', 'range')?.textContent).toBe('auto');
+    });
+
+    it('lays the table out by its texts, so value and range are columns as wide as their widest', () => {
+      const { container, row } = mountOne();
+      expect((container.querySelector('table') as HTMLElement).style.tableLayout).toBe('auto');
+      const [, name, description, value] = cells(row('t1'));
+      // Name and description share what is left; their text never widens the table.
+      expect(name.style.maxWidth).toBe('0px');
+      expect(description.style.maxWidth).toBe('0px');
+      expect(value.style.textAlign).toBe('right');
+    });
+
+    it('never cuts the value or the range, and cuts the name and description', () => {
+      const { cell, button } = mountOne();
+      for (const part of ['value', 'range']) {
+        const style = cell('t1', part)!.style;
+        expect(style.whiteSpace).toBe('nowrap');
+        expect(style.overflow).toBe('');
+      }
+      for (const text of [button('t1'), cell('t1', 'description')!]) {
+        expect(text.style.overflow).toBe('hidden');
+        expect(text.style.textOverflow).toBe('ellipsis');
+        expect(text.title).toBe(text.textContent);
+      }
+    });
+
+    it('has no description column when no row has a description', () => {
+      const { row } = mountOne([ROWS[1], { ...ROWS[0], id: 't3', description: undefined }]);
+      expect(cells(row('t2'))).toHaveLength(4);
+      expect(cells(row('t3'))).toHaveLength(4);
+      expect(cells(row('t3'))[1].style.width).toBe('100%');
+    });
+
+    it('a click anywhere in the row puts its curve in focus', () => {
+      const { onFocus, cell } = mountOne();
+      fireEvent.click(cell('t1', 'range')!);
+      expect(onFocus).toHaveBeenLastCalledWith('t1');
+    });
   });
 });
 
@@ -189,5 +264,22 @@ describe('sideLegendStacks', () => {
 
   it('keeps the table beside a panel not measured yet', () => {
     expect(sideLegendStacks(0)).toBe(false);
+  });
+});
+
+describe('sideLegendOneLine', () => {
+  it('gives a stacked table one line from 480 px', () => {
+    expect(SIDE_LEGEND_ONE_LINE_MIN).toBe(480);
+    expect(sideLegendOneLine(479)).toBe(false);
+    expect(sideLegendOneLine(480)).toBe(true);
+    expect(sideLegendOneLine(590)).toBe(true);
+    expect(sideLegendOneLine(719)).toBe(true);
+  });
+
+  it('keeps two lines in a narrow stacked panel, beside the plot and before a measurement', () => {
+    expect(sideLegendOneLine(280)).toBe(false);
+    expect(sideLegendOneLine(720)).toBe(false);
+    expect(sideLegendOneLine(1200)).toBe(false);
+    expect(sideLegendOneLine(0)).toBe(false);
   });
 });

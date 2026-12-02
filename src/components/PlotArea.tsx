@@ -51,7 +51,7 @@ import {
 import { useTraceHostConfig } from '../tools/trace/drawing/useTraceHostConfig';
 import { legendPlacementOf, tracePlotView } from '../tools/trace/plotView';
 import { SideLegend } from '../plot/SideLegend';
-import { sideLegendStacks } from '../plot/sideLegendLayout';
+import { sideLegendOneLine, sideLegendStacks } from '../plot/sideLegendLayout';
 import { sideLegendRows } from './sideLegendRows';
 import type { PlotView } from '../plot/plotToggles';
 import { useTraceDrawingDocument } from '../tools/trace/drawing/document';
@@ -1243,6 +1243,7 @@ export function SinglePlot({
         background: theme.bg,
       }}
       stacked={sideLegendStacked}
+      oneLine={sideLegendOneLine(panelWidth)}
     />
   ) : null;
   return (

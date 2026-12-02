@@ -2,13 +2,20 @@
 // swatch, name, description, latest value and Y range. A row puts its curve in
 // focus, by a click or by Enter/Space on its name.
 //
-// A row is two lines. The name has the first to itself and is the one text
-// that may be cut (its `title` carries it whole). The second holds the value
-// with its unit and the range, which are never cut, and the description in
-// whatever room they leave.
+// Beside the plot, and below it in a panel too narrow for one line
+// (`sideLegendOneLine`), a row is two lines. The name has the first to itself
+// and is the one text that may be cut (its `title` carries it whole). The
+// second holds the value with its unit and the range, which are never cut, and
+// the description in whatever room they leave.
 //
-// The table has a fixed width, so a value that changes length never resizes
-// the chart next to it.
+// Below the plot in a wider panel a row is one line: swatch, name, description,
+// value and range. The value and the range sit in columns aligned over the
+// rows, each as wide as its widest text and never cut; the name and the
+// description share what is left and are the texts that may be cut.
+//
+// Beside the plot the table has a fixed width, so a value that changes length
+// never resizes the chart next to it; below it, the table's width is the
+// panel's and its height does not depend on the values either.
 //
 // No colour literals here: the colours come from the chart theme the plot
 // already renders with, and each swatch from its curve.
@@ -48,6 +55,8 @@ export interface SideLegendProps {
   theme: SideLegendTheme;
   /** Below the plot at the panel's full width, instead of beside it. */
   stacked?: boolean;
+  /** Stacked, each row on one line in aligned columns instead of on two. */
+  oneLine?: boolean;
 }
 
 const ELLIPSIS: CSSProperties = {
@@ -67,6 +76,9 @@ const WHOLE: CSSProperties = { flex: '0 0 auto', whiteSpace: 'nowrap' };
 const RANGE_MIN_WIDTH = 84;
 // Stacked, the table takes at most this share of the plot's height.
 const STACKED_MAX_HEIGHT = '40%';
+// One line: a cell that takes the room left over and cuts its text to it. A
+// zero max-width keeps its text from widening the table's automatic layout.
+const SHARE = (width: string): CSSProperties => ({ ...CELL, width, maxWidth: 0 });
 
 export function SideLegend({
   rows,
@@ -75,7 +87,11 @@ export function SideLegend({
   onMenu,
   theme,
   stacked = false,
+  oneLine = false,
 }: SideLegendProps) {
+  const single = stacked && oneLine;
+  // One line: a description column only when some row has a description.
+  const described = rows.some((row) => row.description);
   const onKey = (id: string) => (e: KeyboardEvent) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
     e.preventDefault();
@@ -84,6 +100,7 @@ export function SideLegend({
   return (
     <div
       data-side-legend={stacked ? 'below' : 'beside'}
+      data-legend-lines={single ? 1 : 2}
       style={{
         boxSizing: 'border-box',
         flex: '0 0 auto',
@@ -104,7 +121,13 @@ export function SideLegend({
     >
       <table
         aria-label="Legend"
-        style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse' }}
+        // One line, the value and range columns take the width of their widest
+        // text: an automatic layout. Two lines, a fixed one.
+        style={{
+          width: '100%',
+          tableLayout: single ? 'auto' : 'fixed',
+          borderCollapse: 'collapse',
+        }}
       >
         <colgroup>
           <col style={{ width: 22 }} />
@@ -113,6 +136,63 @@ export function SideLegend({
         <tbody>
           {rows.map((row) => {
             const focused = row.id === focusedId;
+            const name = (
+              <button
+                type="button"
+                aria-pressed={focused}
+                title={row.name}
+                onKeyDown={onKey(row.id)}
+                style={{
+                  display: 'block',
+                  width: '100%',
+                  padding: 0,
+                  margin: 0,
+                  border: 0,
+                  background: 'none',
+                  color: 'inherit',
+                  font: 'inherit',
+                  fontWeight: focused ? 600 : 400,
+                  textAlign: 'left',
+                  cursor: 'inherit',
+                  ...ELLIPSIS,
+                }}
+              >
+                {row.name}
+              </button>
+            );
+            const description = row.description ? (
+              <span
+                data-legend-description=""
+                title={row.description}
+                style={{
+                  ...(single ? { display: 'block' } : { flex: '1 1 0', minWidth: 0 }),
+                  color: theme.muted,
+                  ...ELLIPSIS,
+                }}
+              >
+                {row.description}
+              </span>
+            ) : null;
+            const value = (
+              <span data-legend-value="" style={{ ...WHOLE, fontVariantNumeric: 'tabular-nums' }}>
+                {row.value ?? ''}
+              </span>
+            );
+            const range = (
+              <span
+                data-legend-range=""
+                style={{
+                  ...WHOLE,
+                  display: 'inline-block',
+                  minWidth: RANGE_MIN_WIDTH,
+                  textAlign: 'right',
+                  color: theme.muted,
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {row.range}
+              </span>
+            );
             return (
               <tr
                 key={row.id}
@@ -138,69 +218,33 @@ export function SideLegend({
                     }}
                   />
                 </td>
-                <td style={CELL}>
-                  <button
-                    type="button"
-                    aria-pressed={focused}
-                    title={row.name}
-                    onKeyDown={onKey(row.id)}
-                    style={{
-                      display: 'block',
-                      width: '100%',
-                      padding: 0,
-                      margin: 0,
-                      border: 0,
-                      background: 'none',
-                      color: 'inherit',
-                      font: 'inherit',
-                      fontWeight: focused ? 600 : 400,
-                      textAlign: 'left',
-                      cursor: 'inherit',
-                      ...ELLIPSIS,
-                    }}
-                  >
-                    {row.name}
-                  </button>
-                  {/* Wraps rather than cuts, should the value and the range
-                      ever outgrow the line. */}
-                  <div
-                    data-legend-details=""
-                    style={{
-                      display: 'flex',
-                      flexWrap: 'wrap',
-                      justifyContent: 'flex-end',
-                      columnGap: 8,
-                    }}
-                  >
-                    {row.description ? (
-                      <span
-                        data-legend-description=""
-                        title={row.description}
-                        style={{ flex: '1 1 0', minWidth: 0, color: theme.muted, ...ELLIPSIS }}
-                      >
-                        {row.description}
-                      </span>
-                    ) : null}
-                    <span
-                      data-legend-value=""
-                      style={{ ...WHOLE, fontVariantNumeric: 'tabular-nums' }}
-                    >
-                      {row.value ?? ''}
-                    </span>
-                    <span
-                      data-legend-range=""
+                {single ? (
+                  <>
+                    <td style={SHARE(described ? '60%' : '100%')}>{name}</td>
+                    {described ? <td style={SHARE('40%')}>{description}</td> : null}
+                    <td style={{ ...CELL, textAlign: 'right' }}>{value}</td>
+                    <td style={CELL}>{range}</td>
+                  </>
+                ) : (
+                  <td style={CELL}>
+                    {name}
+                    {/* Wraps rather than cuts, should the value and the range
+                        ever outgrow the line. */}
+                    <div
+                      data-legend-details=""
                       style={{
-                        ...WHOLE,
-                        minWidth: RANGE_MIN_WIDTH,
-                        textAlign: 'right',
-                        color: theme.muted,
-                        fontVariantNumeric: 'tabular-nums',
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        justifyContent: 'flex-end',
+                        columnGap: 8,
                       }}
                     >
-                      {row.range}
-                    </span>
-                  </div>
-                </td>
+                      {description}
+                      {value}
+                      {range}
+                    </div>
+                  </td>
+                )}
               </tr>
             );
           })}
