@@ -10,7 +10,11 @@
 //   * a live value of many digits changes the table's value text and neither
 //     the chart's box nor the table's;
 //   * of a row's texts only the name is cut: the value with its unit and the
-//     range are drawn whole, on a second line with the description.
+//     range are drawn whole, on a second line with the description;
+//   * in a 590 px window, ten curves on nine axes: the table is below the
+//     plot with every row whole, and the chart is drawn at the panel's width,
+//     with the Properties panel open, after it is collapsed, when the page
+//     loads with it collapsed, and in a wide window narrowed after load.
 //
 // The panel is the plot's whole box: chart, table and status line. Its width
 // is the viewport's less the workbench chrome, so each case sizes the viewport
@@ -19,7 +23,7 @@
 import { expect, test, type Locator, type Page, type WebSocketRoute } from '@playwright/test';
 
 import { HARE_PATH, MOLE_PV, mockMole, pathEndsWith } from './mocks';
-import { waitForWorkbench } from './workbench';
+import { seedArrangement, sidebar, waitForWorkbench } from './workbench';
 
 const HEIGHT = 800;
 const TABLE_WIDTH = 300;
@@ -244,4 +248,124 @@ test('only the name is cut: value, unit and range are shown whole', async ({ pag
   expect(d.x + d.width).toBeLessThanOrEqual(v.x + 1);
   expect(v.x + v.width).toBeLessThanOrEqual(r.x + 1);
   expect(Math.round((await box(table(page))).width)).toBe(TABLE_WIDTH);
+});
+
+// ── A narrow window: ten curves on nine fixed axes ──────────────────────────
+
+const NARROW = 590;
+const CURVES = Array.from({ length: 10 }, (_, i) => `SIM:LEGEND:${i}`);
+const CROWDED_PLOT = {
+  v: 1,
+  legend: 'side',
+  rulers: 'focus',
+  colorRulers: true,
+  tidyRulers: true,
+  showLegendValue: true,
+  axes: Array.from({ length: 9 }, (_, i) => ({ autoScale: false, min: 0, max: 100 * (i + 1) })),
+  // The last two curves share the ninth axis.
+  traces: CURVES.map((_, i) => ({ axis: Math.min(i, 8) })),
+};
+const CROWDED_PAGE = `/?embedded=true&${CURVES.map((pv) => `pv=${encodeURIComponent(pv)}`).join(
+  '&'
+)}&range=-10m&plot=${encodeURIComponent(JSON.stringify(CROWDED_PLOT))}`;
+
+/** What the chart is drawn on: its box is the width the curves are drawn at. */
+const canvas = (page: Page): Locator => chart(page).locator('canvas').first();
+
+/** Opens the ten-curve page in a window `width` px wide, the Properties panel as stored. */
+async function openCrowded(page: Page, width: number, collapsed = false): Promise<void> {
+  await page.setViewportSize({ width, height: HEIGHT });
+  await page.route(/\/(mole|hare|formula-engine)\//, (route) => route.fulfill({ status: 503 }));
+  await mockScalarHare(page);
+  await mockMole(page);
+  if (collapsed) await seedArrangement(page, { collapsed: true });
+  await page.goto(CROWDED_PAGE);
+  await waitForWorkbench(page);
+  await expect(table(page)).toBeVisible();
+}
+
+/**
+ * The table is below the chart at the panel's width, every row whole (swatch,
+ * name, value with unit, range) and reachable inside the table's height cap,
+ * and the chart is drawn over the panel's whole width, at least `minChart` px.
+ */
+async function expectStackedAndWhole(page: Page, minChart: number): Promise<void> {
+  await expect(table(page)).toHaveAttribute('data-side-legend', 'below');
+  // The chart is redrawn a moment after its box changes.
+  await expect
+    .poll(async () => Math.round((await box(canvas(page))).width))
+    .toBe(Math.round((await box(panel(page))).width));
+  const [p, w, t, c] = [
+    await box(panel(page)),
+    await box(wrapper(page)),
+    await box(table(page)),
+    await box(canvas(page)),
+  ];
+  expect(c.width).toBeGreaterThanOrEqual(minChart);
+  expect(Math.round(w.width)).toBe(Math.round(p.width));
+  expect(Math.round(t.width)).toBe(Math.round(p.width));
+  expect(t.y).toBeGreaterThanOrEqual(w.y + w.height - 1);
+  // The chart keeps a usable height above the table.
+  expect(c.height).toBeGreaterThan(200);
+
+  const rows = table(page).locator('[data-legend-row]');
+  await expect(rows).toHaveCount(CURVES.length);
+  // Ten rows are taller than the table's cap: it scrolls, and does not grow.
+  expect(await table(page).evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  for (const [i, pv] of CURVES.entries()) {
+    const row = rows.nth(i);
+    await row.scrollIntoViewIfNeeded();
+    const name = row.locator('button');
+    await expect(name).toHaveText(pv);
+    const within = await box(table(page));
+    for (const part of [row.locator('[data-legend-swatch]'), name]) {
+      const b = await box(part);
+      expect(b.width).toBeGreaterThan(0);
+      expect(b.x).toBeGreaterThanOrEqual(within.x);
+      expect(b.x + b.width).toBeLessThanOrEqual(within.x + within.width);
+      expect(b.y).toBeGreaterThanOrEqual(within.y);
+      expect(b.y + b.height).toBeLessThanOrEqual(within.y + within.height);
+    }
+    // Not cut: the name fits the row at this width.
+    expect(await shownWhole(name)).toBe(true);
+    await expect(row.locator('[data-legend-value]')).toHaveText('1 mA');
+    expect(await shownWhole(row.locator('[data-legend-value]'))).toBe(true);
+    expect(await shownWhole(row.locator('[data-legend-range]'))).toBe(true);
+  }
+}
+
+test('a 590 px window: stacked with the Properties panel open, and after it is collapsed', async ({
+  page,
+}) => {
+  await openCrowded(page, NARROW);
+  // The panel is open: the plot has what the sidebar leaves, under 300 px.
+  expect((await box(panel(page))).width).toBeLessThan(TABLE_WIDTH);
+  await expectStackedAndWhole(page, 250);
+
+  await sidebar(page).collapse.click();
+  await expect.poll(async () => (await box(panel(page))).width).toBeGreaterThan(500);
+  await expectStackedAndWhole(page, 500);
+
+  // And back: the chart follows the panel both ways.
+  await sidebar(page).railTarget.click();
+  await expect.poll(async () => (await box(panel(page))).width).toBeLessThan(TABLE_WIDTH);
+  await expectStackedAndWhole(page, 250);
+});
+
+test('a 590 px window that loads with the Properties panel collapsed', async ({ page }) => {
+  await openCrowded(page, NARROW, true);
+  expect((await box(panel(page))).width).toBeGreaterThan(500);
+  await expectStackedAndWhole(page, 500);
+});
+
+test('a wide window narrowed to 590 px after load', async ({ page }) => {
+  await openCrowded(page, 1400);
+  await expect(table(page)).toHaveAttribute('data-side-legend', 'beside');
+  await page.setViewportSize({ width: NARROW, height: HEIGHT });
+  await expect.poll(async () => (await box(panel(page))).width).toBeLessThan(TABLE_WIDTH);
+  await expectStackedAndWhole(page, 250);
+
+  await sidebar(page).collapse.click();
+  await expect.poll(async () => (await box(panel(page))).width).toBeGreaterThan(500);
+  await expectStackedAndWhole(page, 500);
 });

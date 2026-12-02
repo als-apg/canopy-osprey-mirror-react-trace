@@ -285,6 +285,22 @@ describe('a plot with legend "side"', () => {
     expect(legend()!.dataset.sideLegend).toBe('beside');
   });
 
+  it('is below the plot from the mount in a panel laid out 590 px wide', () => {
+    // The panel's width as the browser has it at mount, before any
+    // ResizeObserver reports: the chart is created in this layout.
+    const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(590);
+    try {
+      const { panel, legend } = mountPlot(makePlot());
+      expect(legend()!.dataset.sideLegend).toBe('below');
+      expect(panel.style.display).toBe('flex');
+      // And it still follows the observer afterwards.
+      resize(panel, 1200);
+      expect(legend()!.dataset.sideLegend).toBe('beside');
+    } finally {
+      clientWidth.mockRestore();
+    }
+  });
+
   it('follows the panel’s width, not the chart’s: moving the table cannot flip it back', () => {
     const { panel, wrap, legend } = mountPlot(makePlot());
     resize(panel, 1000);
