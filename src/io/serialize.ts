@@ -1,7 +1,14 @@
 import { storedMetrics } from '../tools/trace/metrics';
 import type { Plot, PVTrace, Axis } from '../types';
 import type { ColorMode } from '@slaclab/canopy-shell/color-mode';
-import { getPalette, colorForIndex, DEFAULT_PALETTE_ID } from '../palettes';
+import {
+  automaticWireColour,
+  colorForIndex,
+  getPalette,
+  isPaletteId,
+  DEFAULT_PALETTE_ID,
+} from '../palettes';
+import { getHostSeries } from '../state/colorMode';
 import { parseSpanMs, toDatetimeLocal } from '../api/time';
 import { chartThemeFor } from '@slaclab/canopy-charts';
 import { effectiveBackground, isThemeDefaultBackground } from '../plotBackground';
@@ -34,8 +41,15 @@ export const SCHEMA_VERSION = 1;
 /** The `.trc.json` curve key a pinned live retention (ms) is stored under. */
 export const LIVE_RETENTION_PIN_KEY = 'liveRetentionPinMs';
 
-/** A curve as written to `.trc.json`: no `liveRetentionMs`, maybe the pin key. */
-export type WireTrace = Omit<PVTrace, 'liveRetentionMs'> & { [LIVE_RETENTION_PIN_KEY]?: number };
+/**
+ * A curve as written to `.trc.json`: no `liveRetentionMs`, maybe the pin key.
+ * The colour is left out only for an automatic colour written under a host
+ * theme (`toWirePlot`); the reader fills it from the plot's palette.
+ */
+export type WireTrace = Omit<PVTrace, 'liveRetentionMs' | 'color'> & {
+  color?: string;
+  [LIVE_RETENTION_PIN_KEY]?: number;
+};
 
 /** A plot as written to `.trc.json`: background resolved, wire curves. */
 export type WirePlot = Omit<Plot, 'traces' | 'backgroundColor'> & {
@@ -66,10 +80,23 @@ export function serializeWorkspace(args: { theme: ColorMode; plots: Plot[] }): s
 // new one does. Drawings ride on the spread; `withAnnotations`
 // keeps an empty list off the wire, so add-then-delete saves byte-equal.
 function toWirePlot(plot: Plot, theme: ColorMode): WirePlot {
+  // Colours of the host theme mean nothing outside it. While the host
+  // supplies series colours, a plot on the automatic palette writes its
+  // automatic colours as the `plot=` query does (`automaticWireColour`): left
+  // out at their own index, else theme-independent. Without a host every
+  // colour is written as it is, as the format always did.
+  const automatic = getHostSeries() !== null && !isPaletteId(plot.palette);
   return {
     ...withAnnotations(plot, plot.annotations ?? []),
     backgroundColor: effectiveBackground(plot.backgroundColor, chartThemeFor(theme)),
-    traces: plot.traces.map(toWireTrace),
+    traces: plot.traces.map((trace, index) => {
+      const wire = toWireTrace(trace);
+      if (!automatic) return wire;
+      const color = automaticWireColour(trace.color, index);
+      if (color === undefined) delete wire.color;
+      else wire.color = color;
+      return wire;
+    }),
   };
 }
 
@@ -121,7 +148,8 @@ export function deserializeWorkspace(
     // Saves from before the month preset rename used "-1m" for one month.
     if (isMonthEraSave(obj.savedAt)) plots = plots.map(migrateMonthPreset);
     // A plot that states no palette opens in the one its curve colours imply
-    //, so an untouched old file shows no Palette dot.
+    // (automatic colours imply the automatic palette, and follow it), so an
+    // untouched old file shows no Palette dot.
     plots = plots.map(withFilePalette);
     return {
       source: 'native',

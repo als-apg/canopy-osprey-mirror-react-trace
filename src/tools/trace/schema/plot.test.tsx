@@ -20,7 +20,15 @@ vi.mock('@slaclab/canopy-client', async (importOriginal) => {
 });
 
 import { drawingThemeFor } from '../../../annotationTheme';
-import { DEFAULT_PALETTE_ID, PALETTES, colorForIndex, getPalette } from '../../../palettes';
+import { getColorMode } from '@slaclab/canopy-shell/color-mode';
+import {
+  DEFAULT_PALETTE_ID,
+  PALETTES,
+  THEME_PALETTE_ID,
+  colorForIndex,
+  getPalette,
+} from '../../../palettes';
+import { setHostSeries, type HostSeries } from '../../../state/colorMode';
 import type { Plot, PVTrace } from '../../../types';
 import { PanelHarness } from '../../../workbench/__fixtures__/PanelHarness';
 import { SelectionProvider, createSelectionStore } from '../../../workbench/selection';
@@ -585,6 +593,53 @@ describe('plot schema — Display', () => {
       '#123456',
     ]);
     expect(dot('Palette')).toBeNull();
+  });
+
+  it('Palette lists no "Theme" entry without a host theme', () => {
+    mount([plot('p1', 0)]);
+    openMore('display');
+    const options = [...(byId('plot-palette') as HTMLSelectElement).options].map((o) => o.value);
+    expect(options).toEqual(PALETTES.map((p) => p.id));
+  });
+
+  it('Palette under a host theme: "Theme" is the automatic pick, Default pins the built-in colours', () => {
+    const def = getPalette(DEFAULT_PALETTE_ID);
+    const series: HostSeries = {
+      light: ['#101010', '#202020', '#303030'],
+      dark: ['#a1a1a1', '#b2b2b2', '#c3c3c3'],
+    };
+    setHostSeries(series);
+    try {
+      const mine = getColorMode() === 'dark' ? series.dark : series.light;
+      const store = mount([
+        plot('p1', 0, { traces: [trace('a', mine[1]), trace('b', '#123456')] }),
+      ]);
+      openMore('display');
+      const select = () => byId('plot-palette') as HTMLSelectElement;
+      expect([...select().options].map((o) => o.value)).toEqual([
+        THEME_PALETTE_ID,
+        ...PALETTES.map((p) => p.id),
+      ]);
+      // No palette stated: the theme's, with its swatches, and no dot.
+      expect(select().value).toBe(THEME_PALETTE_ID);
+      expect(
+        [...screen.getByTestId('palette-swatches').children].map((c) => c.getAttribute('title'))
+      ).toEqual(mine);
+      expect(dot('Palette')).toBeNull();
+
+      fireEvent.change(select(), { target: { value: DEFAULT_PALETTE_ID } });
+      expect(plotOf(store, 'p1').palette).toBe(DEFAULT_PALETTE_ID);
+      expect(plotOf(store, 'p1').traces.map((t) => t.color)).toEqual([def.colors[1], '#123456']);
+      expect(select().value).toBe(DEFAULT_PALETTE_ID);
+      expect(dot('Palette')).not.toBeNull();
+
+      fireEvent.change(select(), { target: { value: THEME_PALETTE_ID } });
+      expect('palette' in plotOf(store, 'p1')).toBe(false);
+      expect(plotOf(store, 'p1').traces.map((t) => t.color)).toEqual([mine[1], '#123456']);
+      expect(dot('Palette')).toBeNull();
+    } finally {
+      setHostSeries(null);
+    }
   });
 });
 

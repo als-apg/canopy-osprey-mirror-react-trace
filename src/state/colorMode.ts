@@ -125,12 +125,14 @@ export function getHostSeries(): HostSeries | null {
 }
 
 /**
- * Store the host's series colours. Listeners hear a change of colours only: a
- * repeat of the same colours keeps the stored object, as useSyncExternalStore
- * needs.
+ * Store the host's series colours (`null`: none). Listeners hear a change of
+ * colours only: a repeat of the same colours keeps the stored object, as
+ * useSyncExternalStore needs.
  */
-export function setHostSeries(series: HostSeries): void {
+export function setHostSeries(series: HostSeries | null): void {
+  if (series === hostSeries) return;
   if (
+    series !== null &&
     hostSeries !== null &&
     sameColors(hostSeries.light, series.light) &&
     sameColors(hostSeries.dark, series.dark)

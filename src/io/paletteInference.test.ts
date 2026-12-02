@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setColorMode } from '@slaclab/canopy-shell/color-mode';
 import { DEFAULT_PALETTE_ID, getPalette } from '../palettes';
+import { setHostSeries, setupColorMode, type HostSeries } from '../state/colorMode';
 import { newPlot, newTrace } from '../embed/plotConfig';
 import type { Plot } from '../types';
 import { inferPaletteId, withFilePalette } from './paletteInference';
@@ -57,11 +60,61 @@ describe('withFilePalette (.trc.json opening palette)', () => {
     );
   });
 
-  it('stores the default (inferred or stated) as absent', () => {
+  it('an inferred default stays absent (automatic); a stated default is kept', () => {
     const inferred = withFilePalette(filePlot([DEF.colors[1]]));
     expect('palette' in inferred).toBe(false);
-    const stated = withFilePalette(filePlot([MPL.colors[1]], { palette: DEFAULT_PALETTE_ID }));
-    expect('palette' in stated).toBe(false);
+    const stated = filePlot([MPL.colors[1]], { palette: DEFAULT_PALETTE_ID });
+    expect(withFilePalette(stated)).toBe(stated);
+  });
+
+  it('gives a curve the file states no colour for its palette colour by index', () => {
+    const plot = filePlot([DEF.colors[0], '#123456', DEF.colors[2]]);
+    const bare = {
+      ...plot,
+      traces: plot.traces.map((t, i) => (i === 2 ? { ...t, color: undefined as never } : t)),
+    };
+    expect(withFilePalette(bare).traces.map((t) => t.color)).toEqual([
+      DEF.colors[0],
+      '#123456',
+      DEF.colors[2],
+    ]);
+  });
+
+  describe('under a host theme', () => {
+    const SERIES: HostSeries = {
+      light: ['#101010', '#202020', '#303030'],
+      dark: ['#a1a1a1', '#b2b2b2', '#c3c3c3'],
+    };
+    beforeEach(() => {
+      setHostSeries(SERIES);
+      setColorMode('light');
+    });
+    afterEach(() => {
+      setHostSeries(null);
+      window.localStorage.clear();
+      setupColorMode();
+    });
+
+    it('default and host colours imply no palette and open in the theme colours', () => {
+      const plot = withFilePalette(filePlot([DEF.colors[0], SERIES.dark[2], '#123456']));
+      expect('palette' in plot).toBe(false);
+      expect(plot.traces.map((t) => t.color)).toEqual([
+        SERIES.light[0],
+        SERIES.light[2],
+        '#123456',
+      ]);
+    });
+
+    it('a stated default keeps the built-in colours', () => {
+      const stated = filePlot([DEF.colors[0]], { palette: DEFAULT_PALETTE_ID });
+      expect(withFilePalette(stated)).toBe(stated);
+    });
+
+    it('another palette is still inferred from its colours', () => {
+      const plot = withFilePalette(filePlot([MPL.colors[2], MPL.colors[0]]));
+      expect(plot.palette).toBe('matplotlib');
+      expect(plot.traces.map((t) => t.color)).toEqual([MPL.colors[2], MPL.colors[0]]);
+    });
   });
 
   it('falls back to the default when no palette holds every colour', () => {

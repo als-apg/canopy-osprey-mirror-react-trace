@@ -1,8 +1,11 @@
+// @vitest-environment jsdom
 // The first plot's display configuration in the embed query: built sparse
 // from a plot, read back leniently, applied on open, and round-tripped.
 import { defaultMetrics } from '../statistics/model';
 import { TRACE_METRICS } from '../tools/trace/metrics';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setColorMode } from '@slaclab/canopy-shell/color-mode';
+import { setHostSeries, setupColorMode, type HostSeries } from '../state/colorMode';
 import type { Axis, Plot } from '../types';
 import { colorForIndex, getPalette, DEFAULT_PALETTE_ID } from '../palettes';
 import { buildInitialPlots } from './initialPlots';
@@ -177,9 +180,132 @@ describe('palette', () => {
     });
   });
 
-  it('the default palette is never stated', () => {
-    const plot = { ...opened([A]), palette: DEFAULT_PALETTE_ID };
-    expect(plotConfigOf(plot)).toBeUndefined();
+  it('no palette (automatic) is never stated; a stated default is written and round-trips', () => {
+    expect(plotConfigOf(opened([A]))).toBeUndefined();
+    const plot = { ...opened([A, B]), palette: DEFAULT_PALETTE_ID };
+    // The default's own colours stay absent, as under no palette.
+    expect(plotConfigOf(plot)).toEqual({ v: 1, palette: DEFAULT_PALETTE_ID });
+    const query = serializeTraceQuery(plot.traces, plot.xAxis, plotConfigOf(plot));
+    const [after] = buildInitialPlots(`?${query}`);
+    expect(after.palette).toBe(DEFAULT_PALETTE_ID);
+    expect(after.traces.map((t) => t.color)).toEqual(plot.traces.map((t) => t.color));
+    expect(plotConfigOf(after)).toEqual(plotConfigOf(plot));
+  });
+
+  describe('under a host theme', () => {
+    // Eight slots per mode, none of them a default colour.
+    const SERIES: HostSeries = {
+      light: [
+        '#101010',
+        '#202020',
+        '#303030',
+        '#404040',
+        '#505050',
+        '#606060',
+        '#707070',
+        '#808080',
+      ],
+      dark: [
+        '#a1a1a1',
+        '#b2b2b2',
+        '#c3c3c3',
+        '#d4d4d4',
+        '#e5e5e5',
+        '#f6f6f6',
+        '#a7a7a7',
+        '#b8b8b8',
+      ],
+    };
+    const colours = (plot: Plot) => plot.traces.map((t) => t.color);
+    const reopened = (plot: Plot): Plot =>
+      buildInitialPlots(
+        `?${serializeTraceQuery(plot.traces, plot.xAxis, plotConfigOf(plot))}`,
+        palette
+      )[0];
+
+    beforeEach(() => {
+      setHostSeries(SERIES);
+      setColorMode('dark');
+    });
+    afterEach(() => {
+      setHostSeries(null);
+      window.localStorage.clear();
+      setupColorMode();
+    });
+
+    it('a plot opens in the theme colours of the mode and writes none of them', () => {
+      const plot = opened([A, B, C]);
+      expect(plot.palette).toBeUndefined();
+      expect(colours(plot)).toEqual(SERIES.dark.slice(0, 3));
+      expect(plotConfigOf(plot)).toBeUndefined();
+    });
+
+    it('the config is the same in light and in dark, and the same as without a host', () => {
+      const dark = { ...opened([A, B, C]), title: 'T' };
+      dark.traces[1] = { ...dark.traces[1], color: '#123456' };
+      const inDark = plotConfigOf(dark);
+      setColorMode('light');
+      const light = { ...opened([A, B, C]), title: 'T' };
+      light.traces[1] = { ...light.traces[1], color: '#123456' };
+      expect(colours(light)).toEqual([SERIES.light[0], '#123456', SERIES.light[2]]);
+      expect(plotConfigOf(light)).toEqual(inDark);
+      setHostSeries(null);
+      const plain = { ...opened([A, B, C]), title: 'T' };
+      plain.traces[1] = { ...plain.traces[1], color: '#123456' };
+      expect(plotConfigOf(plain)).toEqual(inDark);
+    });
+
+    it('a user-set colour round-trips and does not follow the mode', () => {
+      const plot = opened([A, B]);
+      plot.traces[0] = { ...plot.traces[0], color: '#123456' };
+      setColorMode('light');
+      expect(colours(reopened(plot))).toEqual(['#123456', SERIES.light[1]]);
+    });
+
+    it('delete a curve, save in dark, reopen in light: the rest is still automatic', () => {
+      const plot = opened([A, B, C]);
+      const left = { ...plot, traces: plot.traces.slice(1) };
+      // B and C keep their slots (1 and 2); on the wire they are the default's
+      // colours of those slots, whatever the theme and the mode.
+      expect(plotConfigOf(left)?.traces).toEqual([
+        { color: colorForIndex(palette, 1) },
+        { color: colorForIndex(palette, 2) },
+      ]);
+      setColorMode('light');
+      const after = reopened(left);
+      expect(after.palette).toBeUndefined();
+      expect(colours(after)).toEqual([SERIES.light[1], SERIES.light[2]]);
+      setColorMode('dark');
+      expect(colours(reopened(after))).toEqual([SERIES.dark[1], SERIES.dark[2]]);
+      // The same link opened without a host: the default's colours.
+      const link = `?${serializeTraceQuery(left.traces, left.xAxis, plotConfigOf(left))}`;
+      setHostSeries(null);
+      expect(colours(buildInitialPlots(link, palette)[0])).toEqual([
+        colorForIndex(palette, 1),
+        colorForIndex(palette, 2),
+      ]);
+    });
+
+    it('a stated default pins the built-in colours under the theme', () => {
+      const plot = {
+        ...opened([A, B]),
+        palette: DEFAULT_PALETTE_ID,
+      };
+      plot.traces = plot.traces.map((t, i) => ({ ...t, color: colorForIndex(palette, i) }));
+      expect(plotConfigOf(plot)).toEqual({ v: 1, palette: DEFAULT_PALETTE_ID });
+      const after = reopened(plot);
+      expect(after.palette).toBe(DEFAULT_PALETTE_ID);
+      expect(colours(after)).toEqual([colorForIndex(palette, 0), colorForIndex(palette, 1)]);
+    });
+
+    it('a stated palette writes and reads its colours as before', () => {
+      const plot = inMpl([A, B]);
+      expect(plotConfigOf(plot)?.traces).toEqual([
+        { color: colorForIndex(MPL, 0) },
+        { color: colorForIndex(MPL, 1) },
+      ]);
+      expect(colours(reopened(plot))).toEqual([colorForIndex(MPL, 0), colorForIndex(MPL, 1)]);
+    });
   });
 
   it('round-trips: the reopened plot has the palette and the colours', () => {

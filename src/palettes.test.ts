@@ -3,16 +3,24 @@ import { afterEach, describe, it, expect } from 'vitest';
 import {
   PALETTES,
   DEFAULT_PALETTE_ID,
+  THEME_PALETTE_ID,
+  automaticPalette,
+  automaticSlot,
+  automaticWireColour,
   getPalette,
   colorForIndex,
+  hostPalette,
   isPaletteId,
   paletteOf,
   paletteSlot,
   recolourBySlot,
   storedPaletteId,
+  withAutomaticColours,
   withPalette,
   type Palette,
 } from './palettes';
+import { setColorMode } from '@slaclab/canopy-shell/color-mode';
+import { setHostSeries, setupColorMode, type HostSeries } from './state/colorMode';
 import { LEGACY_PALETTE_KEY, readLegacyPaletteId } from './state/paletteStore';
 import { buildInitialPlots } from './embed/initialPlots';
 import { plotConfigOf } from './embed/plotConfig';
@@ -69,17 +77,163 @@ describe('palette ids', () => {
     expect(isPaletteId(3)).toBe(false);
   });
 
-  it('stores the default and unknown ids as absent', () => {
-    expect(storedPaletteId(DEFAULT_PALETTE_ID)).toBeUndefined();
+  it('stores a known id, the default included, and an unknown one as absent', () => {
+    // A stated default pins the built-in colours; absent is the automatic palette.
+    expect(storedPaletteId(DEFAULT_PALETTE_ID)).toBe(DEFAULT_PALETTE_ID);
     expect(storedPaletteId('nope')).toBeUndefined();
     expect(storedPaletteId(undefined)).toBeUndefined();
     expect(storedPaletteId('viridis')).toBe('viridis');
+    // The theme palette's id is no stored value.
+    expect(storedPaletteId(THEME_PALETTE_ID)).toBeUndefined();
   });
 
-  it("resolves a plot's palette, absent meaning the default", () => {
+  it("resolves a plot's palette, absent meaning the automatic one (the default without a host)", () => {
     expect(paletteOf({}).id).toBe(DEFAULT_PALETTE_ID);
     expect(paletteOf(undefined).id).toBe(DEFAULT_PALETTE_ID);
     expect(paletteOf({ palette: 'viridis' }).id).toBe('viridis');
+    expect(paletteOf({ palette: DEFAULT_PALETTE_ID }).id).toBe(DEFAULT_PALETTE_ID);
+  });
+});
+
+// A host theme's series colours: eight slots, none of them a default colour.
+const SERIES: HostSeries = {
+  light: ['#101010', '#202020', '#303030', '#404040', '#505050', '#606060', '#707070', '#808080'],
+  dark: ['#a1a1a1', '#b2b2b2', '#c3c3c3', '#d4d4d4', '#e5e5e5', '#f6f6f6', '#a7a7a7', '#b8b8b8'],
+};
+
+describe('the automatic palette', () => {
+  afterEach(() => {
+    setHostSeries(null);
+    window.localStorage.clear();
+    setupColorMode();
+  });
+
+  it('is the built-in default without host series colours', () => {
+    expect(hostPalette()).toBeNull();
+    expect(automaticPalette()).toBe(DEF);
+    expect(automaticPalette(null, 'light')).toBe(DEF);
+  });
+
+  it("is the host theme's list for the colour mode once the host supplies one", () => {
+    expect(automaticPalette(SERIES, 'light').colors).toEqual(SERIES.light);
+    expect(automaticPalette(SERIES, 'dark').colors).toEqual(SERIES.dark);
+    expect(automaticPalette(SERIES, 'dark').id).toBe(THEME_PALETTE_ID);
+    // One object per series and mode: a change is seen by identity.
+    expect(automaticPalette(SERIES, 'dark')).toBe(automaticPalette(SERIES, 'dark'));
+    expect(automaticPalette(SERIES, 'dark')).not.toBe(automaticPalette(SERIES, 'light'));
+  });
+
+  it('follows the stored series and the current mode by default', () => {
+    setHostSeries(SERIES);
+    setColorMode('light');
+    expect(paletteOf({}).colors).toEqual(SERIES.light);
+    setColorMode('dark');
+    expect(paletteOf(undefined).colors).toEqual(SERIES.dark);
+    // A stated palette, the default included, does not follow.
+    expect(paletteOf({ palette: DEFAULT_PALETTE_ID })).toBe(DEF);
+    expect(paletteOf({ palette: MPL.id })).toBe(MPL);
+  });
+
+  it('knows an automatic colour by its slot in the default or either host list', () => {
+    expect(automaticSlot(DEF.colors[3], null)).toBe(3);
+    expect(automaticSlot(DEF.colors[3].toLowerCase(), SERIES)).toBe(3);
+    expect(automaticSlot(SERIES.light[5], SERIES)).toBe(5);
+    expect(automaticSlot(SERIES.dark[2].toUpperCase(), SERIES)).toBe(2);
+    expect(automaticSlot('#123456', SERIES)).toBe(-1);
+    // Without the host's lists its colours are any other colour.
+    expect(automaticSlot(SERIES.dark[2], null)).toBe(-1);
+  });
+
+  describe('withAutomaticColours', () => {
+    const plot = {
+      traces: [{ color: DEF.colors[0] }, { color: '#123456' }, { color: DEF.colors[2] }, {}],
+    };
+
+    it('is the identity without a host', () => {
+      expect(withAutomaticColours(plot)).toBe(plot);
+    });
+
+    it('brings automatic curves to the palette in force, by slot, in both modes', () => {
+      const dark = withAutomaticColours(plot, automaticPalette(SERIES, 'dark'));
+      expect(dark.traces.map((t) => t.color)).toEqual([
+        SERIES.dark[0],
+        '#123456',
+        SERIES.dark[2],
+        undefined,
+      ]);
+      setHostSeries(SERIES);
+      const light = withAutomaticColours(dark, automaticPalette(SERIES, 'light'));
+      expect(light.traces.map((t) => t.color)).toEqual([
+        SERIES.light[0],
+        '#123456',
+        SERIES.light[2],
+        undefined,
+      ]);
+      // And back to the default when the host's colours go.
+      expect(withAutomaticColours(light, DEF).traces).toEqual(plot.traces);
+      expect(withAutomaticColours(light, automaticPalette(SERIES, 'light'))).toBe(light);
+    });
+
+    it('keeps a slot the curve no longer sits at (a curve before it was removed)', () => {
+      setHostSeries(SERIES);
+      const removed = { traces: [{ color: SERIES.dark[1] }, { color: SERIES.dark[2] }] };
+      const light = withAutomaticColours(removed, automaticPalette(SERIES, 'light'));
+      expect(light.traces.map((t) => t.color)).toEqual([SERIES.light[1], SERIES.light[2]]);
+    });
+
+    it('cycles a default slot the host has no colour for', () => {
+      const far = { traces: [{ color: DEF.colors[10] }] };
+      const to = automaticPalette(SERIES, 'dark');
+      expect(withAutomaticColours(far, to).traces[0].color).toBe(SERIES.dark[10 % 8]);
+    });
+
+    it('takes the slot from the palette in force until now when given', () => {
+      const from: Palette = { id: 'theme', label: 'Theme', colors: ['#010101', '#020202'] };
+      const old = { traces: [{ color: '#020202' }] };
+      expect(withAutomaticColours(old, DEF, from).traces[0].color).toBe(DEF.colors[1]);
+      // Without it the colour is in no automatic list: user-set.
+      expect(withAutomaticColours(old, DEF)).toBe(old);
+    });
+
+    it('leaves a plot that states a palette alone, the default included', () => {
+      const to = automaticPalette(SERIES, 'dark');
+      const pinned = { palette: DEFAULT_PALETTE_ID, traces: [{ color: DEF.colors[0] }] };
+      expect(withAutomaticColours(pinned, to)).toBe(pinned);
+      const mpl = { palette: MPL.id, traces: [{ color: DEF.colors[0] }] };
+      expect(withAutomaticColours(mpl, to)).toBe(mpl);
+    });
+  });
+
+  describe('automaticWireColour', () => {
+    it('without a host: only the default colour of the own index is left out', () => {
+      expect(automaticWireColour(DEF.colors[1], 1, null)).toBeUndefined();
+      expect(automaticWireColour(DEF.colors[1], 0, null)).toBe(DEF.colors[1]);
+      expect(automaticWireColour('#123456', 0, null)).toBe('#123456');
+      // Today's rule is an exact match: another hex case is written.
+      const lower = DEF.colors[1].toLowerCase();
+      expect(automaticWireColour(lower, 1, null)).toBe(lower);
+    });
+
+    it('a host colour at its own index is left out, in either mode', () => {
+      expect(automaticWireColour(SERIES.dark[1], 1, SERIES)).toBeUndefined();
+      expect(automaticWireColour(SERIES.light[1], 1, SERIES)).toBeUndefined();
+      // The index cycles through the host's list.
+      expect(automaticWireColour(SERIES.dark[1], 9, SERIES)).toBeUndefined();
+    });
+
+    it("a host colour of another slot is written as the default's colour of that slot", () => {
+      expect(automaticWireColour(SERIES.dark[2], 1, SERIES)).toBe(DEF.colors[2]);
+      expect(automaticWireColour(SERIES.light[2], 1, SERIES)).toBe(DEF.colors[2]);
+      expect(automaticWireColour('#123456', 1, SERIES)).toBe('#123456');
+    });
+
+    it('a slot the default does not have stays the host colour', () => {
+      const long: HostSeries = {
+        light: Array.from({ length: 14 }, (_, i) => `#0000${(i + 16).toString(16)}`),
+        dark: Array.from({ length: 14 }, (_, i) => `#00${(i + 16).toString(16)}00`),
+      };
+      expect(automaticWireColour(long.dark[13], 0, long)).toBe(long.dark[13]);
+    });
   });
 });
 
@@ -115,17 +269,50 @@ describe('recolour by slot', () => {
       MPL.colors[3],
       undefined,
     ]);
-    const back = withPalette(next, DEFAULT_PALETTE_ID);
+    // Back to automatic: no palette stated.
+    const back = withPalette(next, undefined);
     expect('palette' in back).toBe(false);
     expect(back.traces).toEqual(plot.traces);
+    // The default is a pick like any other: stated, with the same colours.
+    const pinned = withPalette(next, DEFAULT_PALETTE_ID);
+    expect(pinned.palette).toBe(DEFAULT_PALETTE_ID);
+    expect(pinned.traces).toEqual(plot.traces);
   });
 
   it('withPalette is the identity when the palette does not change', () => {
     const plot = { palette: MPL.id, traces: [{ color: MPL.colors[0] }] };
     expect(withPalette(plot, MPL.id)).toBe(plot);
     const plain = { traces: [{ color: DEF.colors[0] }] };
-    expect(withPalette(plain, DEFAULT_PALETTE_ID)).toBe(plain);
+    expect(withPalette(plain, undefined)).toBe(plain);
     expect(withPalette(plain, 'unknown')).toBe(plain);
+    const pinned = { palette: DEFAULT_PALETTE_ID, traces: [{ color: DEF.colors[0] }] };
+    expect(withPalette(pinned, DEFAULT_PALETTE_ID)).toBe(pinned);
+  });
+
+  it('withPalette states the default on a plot that stated none, colours unchanged', () => {
+    const plain = { traces: [{ color: DEF.colors[0] }, { color: '#123456' }] };
+    const pinned = withPalette(plain, DEFAULT_PALETTE_ID);
+    expect(pinned).toEqual({ ...plain, palette: DEFAULT_PALETTE_ID });
+  });
+
+  it('withPalette moves between the theme palette and a stated one by slot', () => {
+    setHostSeries(SERIES);
+    setColorMode('dark');
+    try {
+      const themed: { palette?: string; traces: { color?: string }[] } = {
+        traces: [{ color: SERIES.dark[0] }, { color: SERIES.dark[3] }],
+      };
+      const pinned = withPalette(themed, DEFAULT_PALETTE_ID);
+      expect(pinned.palette).toBe(DEFAULT_PALETTE_ID);
+      expect(pinned.traces.map((t) => t.color)).toEqual([DEF.colors[0], DEF.colors[3]]);
+      const back = withPalette(pinned, undefined);
+      expect('palette' in back).toBe(false);
+      expect(back.traces).toEqual(themed.traces);
+    } finally {
+      setHostSeries(null);
+      window.localStorage.clear();
+      setupColorMode();
+    }
   });
 });
 

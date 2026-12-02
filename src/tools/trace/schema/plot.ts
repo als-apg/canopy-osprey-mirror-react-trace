@@ -48,7 +48,7 @@ import {
   legendPlacementOf,
   withLegendPlacement,
 } from '../plotView';
-import { DEFAULT_PALETTE_ID, withPalette } from '../../../palettes';
+import { DEFAULT_PALETTE_ID, THEME_PALETTE_ID, hostPalette, withPalette } from '../../../palettes';
 import { effectiveBackground } from '../../../plotBackground';
 import { createElement } from 'react';
 import { statisticsFields } from '../../../statistics/fields';
@@ -488,10 +488,20 @@ export function createPlotSchema<
       level: 'L3',
       // The plot's own palette. A pick recolours, by slot, every curve
       // still at a colour of the old palette; user-set colours stay.
-      get: (ctx): string => read(ctx, (p) => p.palette ?? DEFAULT_PALETTE_ID, DEFAULT_PALETTE_ID),
+      // A plot that states none follows the automatic palette: the host
+      // theme's ("Theme") while the host supplies series colours, else the
+      // default. Picking "Theme" states none; picking any other, the default
+      // included, states it.
+      get: (ctx): string =>
+        read(
+          ctx,
+          (p) => p.palette ?? (hostPalette() ? THEME_PALETTE_ID : DEFAULT_PALETTE_ID),
+          DEFAULT_PALETTE_ID
+        ),
       set: (ctx, paletteId: string) => {
         const target = ctx.target;
-        ctx.update((state) => updateBoundPlot(state, target, (p) => withPalette(p, paletteId)));
+        const next = paletteId === THEME_PALETTE_ID ? undefined : paletteId;
+        ctx.update((state) => updateBoundPlot(state, target, (p) => withPalette(p, next)));
       },
       ...plotPaletteDot<S, M, U>(),
       render: ({ value, onChange, id }) =>

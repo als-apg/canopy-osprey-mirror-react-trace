@@ -46,7 +46,16 @@ import { DRAG_MODES, type DragMode } from '../plot/plotToggles';
 import { withAnnotations } from '../tools/trace/drawing/plotDrawings';
 import { TRACE_DEFAULT_DRAG, withLegendPlacement } from '../tools/trace/plotView';
 import type { Axis, LegendPlacement, Plot, PVTrace, RulerMode } from '../types';
-import { colorForIndex, isPaletteId, paletteOf, storedPaletteId, type Palette } from '../palettes';
+import {
+  DEFAULT_PALETTE_ID,
+  automaticWireColour,
+  colorForIndex,
+  getPalette,
+  isPaletteId,
+  storedPaletteId,
+  withAutomaticColours,
+  type Palette,
+} from '../palettes';
 
 export const PLOT_CONFIG_VERSION = 1;
 
@@ -121,7 +130,7 @@ export interface PlotConfig {
   tickFontSize?: number;
   refreshIntervalS?: number;
   archiver?: string;
-  /** The plot's palette id; absent means the default palette. */
+  /** The plot's palette id; absent means the automatic palette (the host theme's, else the default). */
   palette?: string;
   /** Show statistics; written only when on. */
   showStats?: boolean;
@@ -332,19 +341,16 @@ function traceConfig(
   trace: PlotConfigSource['traces'][number],
   index: number,
   axes: readonly Axis[] | undefined,
-  palette: Palette,
-  explicitColor: boolean
+  wireColour: (colour: string, index: number) => string | undefined
 ): TraceConfig {
   const out: TraceConfig = {};
   if (axes && axes.length > 0 && trace.axisId !== undefined) {
     const at = axes.findIndex((a) => a.id === trace.axisId);
     if (at > 0) out.axis = at;
   }
-  if (
-    trace.color !== undefined &&
-    (explicitColor || trace.color !== colorForIndex(palette, index))
-  ) {
-    out.color = trace.color;
+  if (trace.color !== undefined) {
+    const color = wireColour(trace.color, index);
+    if (color !== undefined) out.color = color;
   }
   for (const field of TRACE_FIELDS) {
     const value = trace[field];
@@ -362,9 +368,32 @@ function traceConfig(
 }
 
 /**
+ * Which curve colours a plot of palette `paletteId` writes, and as what:
+ *
+ *   - no palette stated (automatic): `automaticWireColour`, so an automatic
+ *     colour is left out at its own index and written theme-independent at
+ *     another slot, and what is written does not change with the host's theme
+ *     or the colour mode;
+ *   - the default stated: a colour equal to the built-in default's at its
+ *     index is left out;
+ *   - any other palette: every colour, so a reader without the palette key
+ *     still draws them.
+ */
+function wireColourOf(paletteId: string | undefined) {
+  if (paletteId === undefined) return automaticWireColour;
+  if (paletteId === DEFAULT_PALETTE_ID) {
+    const builtIn = getPalette(DEFAULT_PALETTE_ID);
+    return (colour: string, index: number) =>
+      colour === colorForIndex(builtIn, index) ? undefined : colour;
+  }
+  return (colour: string) => colour;
+}
+
+/**
  * The config of `plot`, or undefined when everything is as Trace opens it.
  * Colors are judged against the plot's own palette (`plot.palette`, else the
- * default); `_legacyPalette` is ignored and only kept for older call sites.
+ * automatic one, see `wireColourOf`); `_legacyPalette` is ignored and only
+ * kept for older call sites.
  */
 export function plotConfigOf(
   plot: PlotConfigSource,
@@ -372,7 +401,7 @@ export function plotConfigOf(
 ): PlotConfig | undefined {
   void _legacyPalette;
   const paletteId = storedPaletteId(plot.palette);
-  const palette = paletteOf({ palette: paletteId });
+  const wireColour = wireColourOf(paletteId);
   const config: PlotConfig = { v: PLOT_CONFIG_VERSION };
   for (const field of PLOT_FIELDS) {
     const value = plot[field];
@@ -404,13 +433,7 @@ export function plotConfigOf(
     config.axes = (plot.axes ?? []).map((a, i) => axisConfig(a, i));
   }
   const traces = queryTraces(plot.traces).map((t, i) =>
-    traceConfig(
-      t,
-      i,
-      isDefaultAxisList(plot.axes) ? undefined : plot.axes,
-      palette,
-      paletteId !== undefined
-    )
+    traceConfig(t, i, isDefaultAxisList(plot.axes) ? undefined : plot.axes, wireColour)
   );
   while (traces.length > 0 && Object.keys(traces[traces.length - 1]).length === 0) traces.pop();
   if (traces.length > 0) config.traces = traces;
@@ -719,9 +742,11 @@ export function applyPlotConfig(
     if (stored === undefined) delete out.metrics;
     else out.metrics = stored;
   }
-  // The default palette is stored as absent.
+  // No palette stated is the automatic one; a stated default stays stated.
   const stored = storedPaletteId(palette ?? plot.palette);
   if (stored === undefined) delete out.palette;
   else out.palette = stored;
-  return out;
+  // Under the automatic palette a colour the config states may be an automatic
+  // one at another slot: it follows the automatic palette in force.
+  return withAutomaticColours(out);
 }

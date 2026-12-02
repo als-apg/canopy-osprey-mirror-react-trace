@@ -1,5 +1,7 @@
 // Ported from Python `trace` config.json `color_palettes`.
 // Keep ids in sync with the reference config so saved selections stay valid.
+import { getColorMode, type ColorMode } from '@slaclab/canopy-shell/color-mode';
+import { getHostSeries, type HostSeries } from './state/colorMode';
 
 export interface Palette {
   id: string;
@@ -180,22 +182,118 @@ export function isPaletteId(id: unknown): id is string {
 }
 
 /**
- * The value a plot stores for palette `id`: undefined for the default palette
- * (automatic) and for an unknown id, else the id.
+ * The value a plot stores for palette `id`: the id of a known palette, the
+ * default included (a plot that states it is pinned to the built-in colours);
+ * undefined, the automatic palette, for no id or an unknown one.
  */
 export function storedPaletteId(id: string | undefined): string | undefined {
-  return isPaletteId(id) && id !== DEFAULT_PALETTE_ID ? id : undefined;
+  return isPaletteId(id) ? id : undefined;
 }
 
-/** The palette a plot's curves follow: its own, else the default. */
+// ── The automatic palette ────────────────────────────────────────────────────
+//
+// A plot that states no palette follows the automatic one: the series colours
+// of the embedding host's theme (state/colorMode, one list per colour mode)
+// while the host supplies them, else the built-in default. The theme palette
+// is no entry of `PALETTES` and its id is never stored.
+
+/** The id the picker lists the host theme's palette under; never stored. */
+export const THEME_PALETTE_ID = 'theme';
+
+const themePalettes = new WeakMap<HostSeries, Record<ColorMode, Palette>>();
+
+/**
+ * The host theme's palette in `mode`, or null while the host supplies no
+ * series colours. One object per series and mode, so it compares by identity.
+ */
+export function hostPalette(
+  series: HostSeries | null = getHostSeries(),
+  mode: ColorMode = getColorMode()
+): Palette | null {
+  if (series === null) return null;
+  let byMode = themePalettes.get(series);
+  if (byMode === undefined) {
+    const of = (colors: readonly string[]): Palette => ({
+      id: THEME_PALETTE_ID,
+      label: 'Theme',
+      colors: [...colors],
+    });
+    byMode = { light: of(series.light), dark: of(series.dark) };
+    themePalettes.set(series, byMode);
+  }
+  return byMode[mode];
+}
+
+/** The automatic palette: the host theme's in `mode`, else the built-in default. */
+export function automaticPalette(
+  series: HostSeries | null = getHostSeries(),
+  mode: ColorMode = getColorMode()
+): Palette {
+  return hostPalette(series, mode) ?? getPalette(DEFAULT_PALETTE_ID);
+}
+
+/** The palette a plot's curves follow: the one it states, else the automatic one. */
 export function paletteOf(plot: { palette?: string } | undefined): Palette {
-  return getPalette(plot?.palette ?? DEFAULT_PALETTE_ID);
+  const id = plot?.palette;
+  return isPaletteId(id) ? getPalette(id) : automaticPalette();
+}
+
+function slotIn(colour: string, colors: readonly string[]): number {
+  const c = colour.toLowerCase();
+  return colors.findIndex((p) => p.toLowerCase() === c);
 }
 
 /** The slot (first index) of `colour` in `palette`, case-insensitive; -1 when absent. */
 export function paletteSlot(colour: string, palette: Palette): number {
-  const c = colour.toLowerCase();
-  return palette.colors.findIndex((p) => p.toLowerCase() === c);
+  return slotIn(colour, palette.colors);
+}
+
+/**
+ * The slot of `colour` as an automatic colour: its index in the built-in
+ * default, else in the host's light, else in the host's dark colours; -1 for
+ * any other colour, which is user-set. A colour keeps its slot when the
+ * automatic palette changes, whatever its curve's place in the list is by
+ * then.
+ */
+export function automaticSlot(colour: string, series: HostSeries | null = getHostSeries()): number {
+  const lists = [
+    getPalette(DEFAULT_PALETTE_ID).colors,
+    ...(series ? [series.light, series.dark] : []),
+  ];
+  for (const list of lists) {
+    const slot = slotIn(colour, list);
+    if (slot >= 0) return slot;
+  }
+  return -1;
+}
+
+/**
+ * How the colour of the `index`-th curve of an automatic-palette plot is
+ * written (the `plot=` query, a `.trc.json` file), so that what is written
+ * depends on neither the theme nor the colour mode:
+ *
+ *   - the automatic colour of its own index: undefined, left out;
+ *   - a host colour of another slot (a curve before it was removed): the
+ *     built-in default's colour of that slot, which reads back as automatic at
+ *     that slot under any theme. A slot the default does not have stays the
+ *     host's colour;
+ *   - any other colour, as it is.
+ */
+export function automaticWireColour(
+  colour: string,
+  index: number,
+  series: HostSeries | null = getHostSeries()
+): string | undefined {
+  const builtIn = getPalette(DEFAULT_PALETTE_ID);
+  if (colour === colorForIndex(builtIn, index)) return undefined;
+  if (series === null) return colour;
+  for (const list of [series.light, series.dark]) {
+    const slot = slotIn(colour, list);
+    if (slot < 0) continue;
+    if (slot === index % list.length) return undefined;
+    return slot < builtIn.colors.length ? builtIn.colors[slot] : colour;
+  }
+  return colour;
 }
 
 /**
@@ -214,7 +312,36 @@ interface PalettedPlot {
 }
 
 /**
- * `plot` switched to palette `id` (undefined = default): the stored id is
+ * `plot` with the colours of its automatic curves brought to `to`, the
+ * automatic palette in force: what follows a host theme that arrives or a
+ * colour mode that flips. A curve's slot is its colour's in `from` (the
+ * automatic palette until now) when given, else `automaticSlot`; a colour with
+ * no slot is user-set and stays. A plot that states a palette is left alone.
+ * Unchanged (same object) when no colour moves.
+ */
+export function withAutomaticColours<P extends PalettedPlot>(
+  plot: P,
+  to: Palette = automaticPalette(),
+  from?: Palette
+): P {
+  if (isPaletteId(plot.palette)) return plot;
+  let changed = false;
+  const traces = plot.traces.map((t) => {
+    if (t.color === undefined) return t;
+    const known = from === undefined ? -1 : paletteSlot(t.color, from);
+    const slot = known >= 0 ? known : automaticSlot(t.color);
+    if (slot < 0) return t;
+    const color = colorForIndex(to, slot);
+    // The same colour in another hex case is not a change.
+    if (color.toLowerCase() === t.color.toLowerCase()) return t;
+    changed = true;
+    return { ...t, color };
+  });
+  return changed ? { ...plot, traces } : plot;
+}
+
+/**
+ * `plot` switched to palette `id` (undefined = automatic): the stored id is
  * normalised and every curve still at a colour of the old palette is
  * recoloured by slot. Unchanged (same object) when the palette does not change.
  */

@@ -4,7 +4,7 @@
 // Stamped values (Trace stamps an automatic value into the object, so the
 // state cannot say "automatic" by absence):
 //   - curve Colour — pinned iff the colour is not a member of the palette of
-//     the plot holding the curve (`plot.palette`, else the default);
+//     the plot holding the curve (`plot.palette`, else the automatic one);
 //     reset writes that palette's colour at the curve's position.
 //   - axis Label   — pinned iff it is neither `Y-Axis <n>` nor the stamped
 //     `axis.units`; reset writes `axis.units`, else `Y-Axis <n>` at the axis's
@@ -18,7 +18,7 @@
 // Optional paths: every "undefined = automatic" field of a curve, axis or plot
 // gets its dot from `curveOptional` / `axisOptional` / `plotOptional`. The
 // plot Palette is one too, with a reset that also moves the curves still
-// at a palette colour back to the default palette by slot (`plotPaletteDot`).
+// at a palette colour back to the automatic palette by slot (`plotPaletteDot`).
 //
 // Axis Side has no automatic rule after creation: no dot, no builder.
 // `plotConfigOf` keeps its own open-time baseline for `plot=`; what the wire
@@ -245,8 +245,9 @@ export function plotOptional<S extends TraceDotState, M, Ui extends ToolUi = Too
 }
 
 /**
- * Plot Palette (tool-level target): pinned iff the plot states a palette;
- * reset returns it to the default palette, recolouring by slot every curve
+ * Plot Palette (tool-level target): pinned iff the plot states a palette (the
+ * default included, which pins the built-in colours under a host theme);
+ * reset returns it to the automatic palette, recolouring by slot every curve
  * still at a colour of the old palette.
  */
 export function plotPaletteDot<S extends TraceDotState, M, Ui extends ToolUi = ToolUi>(): Dot<
