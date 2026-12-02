@@ -25,7 +25,7 @@ import { stopPressPropagation, useProjection, type ProjectionStore } from '../..
 /** Badge edge length in CSS pixels. */
 export const AXIS_BADGE_SIZE = 16;
 /** Gap between the badge's bottom edge and the top of the plot grid. */
-const BADGE_GAP = 4;
+export const AXIS_BADGE_GAP = 4;
 
 /**
  * The slice of the plot layout (components/PlotArea `plotLayout()`) the badges
@@ -69,7 +69,7 @@ export function AxisBadges({
     <>
       {manual.map((axis) => {
         const grid = projection.gridOf(axis.id)?.gridRect ?? projection.gridRect;
-        const top = grid.top - BADGE_GAP - AXIS_BADGE_SIZE;
+        const top = grid.top - AXIS_BADGE_GAP - AXIS_BADGE_SIZE;
         const slot = layout.sideIndexMap.get(axis.id) ?? 0;
         const lineX =
           axis.orientation === 'right'
