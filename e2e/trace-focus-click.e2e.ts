@@ -1,12 +1,16 @@
-// A click on a curve in the plot area puts that curve in focus, against the
-// built Trace page with real pointer events, in the default cursor mode with
-// the data tooltip on.
+// With Rulers on "Focused curve" a click on a curve in the plot area, or on
+// its entry in the legend below the plot, puts that curve in focus; in any
+// other mode the first does nothing and the second is the chart's own, which
+// takes the curve off the plot and brings it back. Against the built Trace
+// page with real pointer events, in the default cursor mode with the data
+// tooltip on.
 //
 // Three archived curves, each on its own fixed axis 0..100, drawn as steps
 // from three samples spread over the window: between them each is a level
-// line far from any of its samples. With Rulers on "Focused curve"
-// and the legend beside the plot, the row marked in the table is the curve in
-// focus.
+// line far from any of its samples. With the legend beside the plot, the row
+// marked in the table is the curve in focus. The legend below the plot is
+// read off the canvas: one curve in a pure red no theme uses, so the red
+// pixels above the legend are the curve.
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
@@ -41,9 +45,11 @@ const PLOT = {
   axes: PVS.map(() => ({ autoScale: false, min: 0, max: 100 })),
   traces: PVS.map((_, i) => ({ axis: i, useLive: false })),
 };
-const PAGE = `/?embedded=true&${PVS.map((pv) => `pv=${encodeURIComponent(pv)}`).join('&')}&range=-10m&plot=${encodeURIComponent(
-  JSON.stringify(PLOT)
-)}`;
+const pageFor = (pvs: readonly string[], plot: object): string =>
+  `/?embedded=true&${pvs.map((pv) => `pv=${encodeURIComponent(pv)}`).join('&')}&range=-10m&plot=${encodeURIComponent(
+    JSON.stringify(plot)
+  )}`;
+const PAGE = pageFor(PVS, PLOT);
 
 /** A Mole that holds the three PVs, each level over the window. */
 async function mockSparseMole(page: Page): Promise<void> {
@@ -122,26 +128,33 @@ async function onCurve(page: Page, pv: string, fraction: number) {
   };
 }
 
-test('a click on a curve, far from its samples, puts it in focus', async ({ page }) => {
+/** Open `url` on the mocked backends. */
+async function open(page: Page, url: string): Promise<void> {
   await page.setViewportSize({ width: 1400, height: 800 });
   await page.route(/\/(mole|hare|formula-engine)\//, (route) => route.fulfill({ status: 503 }));
   await mockHare(page);
   await mockSparseMole(page);
-  await page.goto(PAGE);
+  await page.goto(url);
   await waitForWorkbench(page);
+}
+
+/** Arrive as a pointer does, so the data tooltip is up when the press lands. */
+async function clickAt(page: Page, x: number, y: number): Promise<void> {
+  await page.mouse.move(x - 40, y - 30);
+  await page.mouse.move(x, y, { steps: 4 });
+  await page.mouse.down();
+  await page.mouse.up();
+}
+
+test('a click on a curve, far from its samples, puts it in focus', async ({ page }) => {
+  await open(page, PAGE);
   await expect(page.locator('[data-legend-row]')).toHaveCount(3);
   // The first drawn curve is in focus until a click says otherwise.
   await expect(focusedName(page)).toHaveText('SIM:A');
   // The curves are drawn once the chart has laid out its three axes' data.
   await expect(page.locator('[data-axis-badge]')).toHaveCount(1);
 
-  const click = async (x: number, y: number) => {
-    // Arrive as a pointer does, so the data tooltip is up when the press lands.
-    await page.mouse.move(x - 40, y - 30);
-    await page.mouse.move(x, y, { steps: 4 });
-    await page.mouse.down();
-    await page.mouse.up();
-  };
+  const click = (x: number, y: number) => clickAt(page, x, y);
 
   // On the line, and a few pixels off it either way. B and C run close
   // together: 3 px off B, away from C or towards it, is still B.
@@ -163,4 +176,75 @@ test('a click on a curve, far from its samples, puts it in focus', async ({ page
   await click(a.x, (a.y + b.y) / 2);
   await page.waitForTimeout(300);
   await expect(focusedName(page)).toHaveText('SIM:C');
+});
+
+test('without Rulers on "Focused curve" a click on a curve moves no focus', async ({ page }) => {
+  await open(page, pageFor(PVS, { ...PLOT, rulers: undefined }));
+  await expect(page.locator('[data-legend-row]')).toHaveCount(3);
+  await expect(focusedName(page)).toHaveText('SIM:A');
+  // Every axis keeps its ruler: the curves are drawn once all three are laid out.
+  await expect(page.locator('[data-axis-badge]')).toHaveCount(3);
+  for (const pv of ['SIM:C', 'SIM:B']) {
+    const at = await onCurve(page, pv, CLICK_AT);
+    await clickAt(page, at.x, at.y);
+  }
+  await page.waitForTimeout(300);
+  await expect(focusedName(page)).toHaveText('SIM:A');
+});
+
+const RED = '#ff0000';
+/** A curve of this many red pixels or fewer is not drawn. */
+const MIN_PIXELS = 200;
+
+/** The red pixels of the chart above its legend: the one curve's line. */
+function curveInk(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>('[data-chart-host] canvas');
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return 0;
+    // The legend's swatch is red too; it sits in the bottom fifth.
+    const height = Math.floor(canvas.height * 0.8);
+    const data = ctx.getImageData(0, 0, canvas.width, height).data;
+    let pixels = 0;
+    for (let o = 0; o < data.length; o += 4) {
+      if (data[o] > 200 && data[o + 1] < 60 && data[o + 2] < 60) pixels++;
+    }
+    return pixels;
+  });
+}
+
+/** Left-click the one entry of the legend below the plot. */
+async function clickLegendEntry(page: Page): Promise<void> {
+  const box = await wrapper(page).locator('[data-chart-host]').boundingBox();
+  if (box === null) throw new Error('the chart has no box');
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height - 20;
+  await page.mouse.move(x - 30, y - 30);
+  await page.mouse.move(x, y, { steps: 4 });
+  await page.mouse.click(x, y);
+  // Off the entry again, so nothing of a hover is in the picture.
+  await page.mouse.move(x, box.y + box.height / 2, { steps: 4 });
+}
+
+const ONE_CURVE = {
+  v: 1,
+  axes: [{ autoScale: false, min: 0, max: 100 }],
+  traces: [{ axis: 0, useLive: false, color: RED, lineWidth: 3 }],
+};
+
+test('a click on a legend entry below the plot hides and shows its curve', async ({ page }) => {
+  await open(page, pageFor(['SIM:A'], ONE_CURVE));
+  await expect.poll(() => curveInk(page)).toBeGreaterThan(MIN_PIXELS);
+  await clickLegendEntry(page);
+  await expect.poll(() => curveInk(page)).toBe(0);
+  await clickLegendEntry(page);
+  await expect.poll(() => curveInk(page)).toBeGreaterThan(MIN_PIXELS);
+});
+
+test('with Rulers on "Focused curve" that click hides nothing', async ({ page }) => {
+  await open(page, pageFor(['SIM:A'], { ...ONE_CURVE, rulers: 'focus' }));
+  await expect.poll(() => curveInk(page)).toBeGreaterThan(MIN_PIXELS);
+  await clickLegendEntry(page);
+  await page.waitForTimeout(500);
+  expect(await curveInk(page)).toBeGreaterThan(MIN_PIXELS);
 });

@@ -119,7 +119,7 @@ Move the mouse over the plot to see the data tooltip (①) with each trace's val
   <a class="glightbox" href="../images/read_values.png"><img src="../images/read_values.png" alt="Data tooltip and Y-axis zoom area" style="width:70%; border-radius:0.5rem;"></a>
 </div>
 
-The legend below the plot lists the visible traces. Clicking an entry doesn't hide a trace: it puts that trace in focus (see [Rulers](#rulers)). To hide a trace use the eye on its card, or right-click the entry for the trace's menu (see [Right-click menus](../workbench.md#right-click)).
+The legend below the plot lists the visible traces. Clicking an entry takes that trace off the plot, and clicking it again brings it back; the eye on the trace's card stays as it is. With **Rulers** on **Focused curve** a click doesn't hide the trace: it puts that trace in focus (see [Rulers](#rulers)). Right-click an entry for the trace's menu (see [Right-click menus](../workbench.md#right-click)).
 
 **Legend**, in **Display**, sets where the legend sits:
 
@@ -152,7 +152,7 @@ A plot can have several Y-axes, each with its own scale, on the left or right si
 
 A plot with many axes can spend much of its width on rulers. Three settings in **Display** deal with that:
 
-- **Rulers** — **All axes** draws a ruler for every visible axis. **Focused curve** draws one ruler only: that of the trace in focus. The trace in focus is the first visible one until you pick another: click a trace on the plot, or its name in the legend. The traces on other axes stay on the plot, dimmed, each on its own scale.
+- **Rulers** — **All axes** draws a ruler for every visible axis. **Focused curve** draws one ruler only: that of the trace in focus. The trace in focus is the first visible one until you pick another: click a trace on the plot, or its name in the legend. The traces on other axes stay on the plot, dimmed, each on its own scale. With **All axes** a click on a trace on the plot does nothing.
 - **Colour rulers** — draws each ruler in the colour of its trace when every visible trace on that axis has the same colour.
 - **Tidy rulers** — short tick labels (very large and very small values in exponent form), labels that would overlap are left out, and the axis title sits at the top of the ruler instead of along it.
 

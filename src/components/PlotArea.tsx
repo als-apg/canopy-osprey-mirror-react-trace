@@ -448,6 +448,10 @@ export function SinglePlot({
   const sideLegendStacked = sideLegendShown && sideLegendStacks(panelWidth);
   const sideLegendBeside = sideLegendShown && !sideLegendStacked;
   const sideLegendRef = useLatest(sideLegendShown);
+  // Rulers on "Focused curve": a click on a curve, or on its entry in the
+  // legend below the plot, puts it in focus. In any other mode neither click
+  // is touched.
+  const focusMode = plot.rulers === 'focus';
   // The drawing rail stops pointerdown, so the wrapper's focus-on-press never
   // sees a rail press: arming focuses the root here.
   const focusPlotRoot = useCallback(() => {
@@ -543,8 +547,9 @@ export function SinglePlot({
   });
   // What a left-drag in the plot does (the strip's drag mode).
   const dragModeRef = useRef(tracePlotView(plot).drag);
-  // What a click in the plot area reads: the focus writer and the drawn
-  // curves' lines, for the mount-once gesture surface.
+  // What a click in the plot area reads: the focus writer (none unless Rulers
+  // is on "Focused curve") and the drawn curves' lines, for the mount-once
+  // gesture surface.
   const focusClickRef = useRef<{
     onFocusTrace: ((traceId: string) => void) | undefined;
     series: CurveSeries[];
@@ -917,7 +922,8 @@ export function SinglePlot({
         if (all) onApplyXAxisRef.current?.(all);
       },
       dragMode: () => dragModeRef.current,
-      // A click on or near a curve's line puts that curve in focus.
+      // Rulers on "Focused curve": a click on or near a curve's line puts
+      // that curve in focus. In any other mode a click does nothing.
       click(_grid, x, y) {
         const { onFocusTrace: focus, series } = focusClickRef.current;
         const grid = projectionStore.get()?.gridAt(x, y);
@@ -1103,7 +1109,7 @@ export function SinglePlot({
     };
     dragModeRef.current = tracePlotView(plot).drag;
     focusClickRef.current = {
-      onFocusTrace,
+      onFocusTrace: focusMode ? onFocusTrace : undefined,
       // Each curve as the chart draws it (plotOption.ts): stepped or direct,
       // with its dashed now-extension.
       series: drawnTraces(plot).map((t) => {
@@ -1200,8 +1206,9 @@ export function SinglePlot({
     });
   };
   const legendMenu = useLatest(onLegend);
-  // A left-click on a legend entry toggles nothing and puts its curve in focus
-  // (`LegendMenu`, with `blockClick` on the wrapper below).
+  // Rulers on "Focused curve": a left-click on a legend entry toggles nothing
+  // and puts its curve in focus (`LegendMenu`, with `blockClick` on the wrapper
+  // below). In any other mode the click is the chart's, as before.
   const onLegendClick = (name: string) => {
     const trace = plot.traces.find((t) => traceLabel(t, plot.traces) === name);
     if (trace) onFocusTrace?.(trace.id);
@@ -1272,7 +1279,7 @@ export function SinglePlot({
         data-fullscreen={fullscreen ? 'true' : undefined}
         // Focusable so the plot keymap receives keys; no ring.
         tabIndex={0}
-        onClickCapture={(e) => legend.blockClick(e.nativeEvent)}
+        onClickCapture={focusMode ? (e) => legend.blockClick(e.nativeEvent) : undefined}
         style={{
           position: 'relative',
           flex: '1 1 0',
