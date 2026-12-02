@@ -180,7 +180,7 @@ describe('a click in the plot area', () => {
     ['the focused curve', { rulers: 'focus' as const }],
   ])('puts the nearest curve in focus (rulers on %s)', (_name, extra) => {
     const { wrap, onFocusTrace, onUpdateAxis } = mountPlot(makePlot(extra));
-    // A few px off t2's sample at (370, 100): the search is per sample.
+    // A few px off t2's sample at (370, 100).
     click(wrap, 366, 104);
     expect(onFocusTrace).toHaveBeenCalledTimes(1);
     expect(onFocusTrace).toHaveBeenLastCalledWith('t2');
@@ -188,6 +188,22 @@ describe('a click in the plot area', () => {
     expect(onFocusTrace).toHaveBeenLastCalledWith('t1');
     // A click writes no axis.
     expect(onUpdateAxis).not.toHaveBeenCalled();
+  });
+
+  it('on the line between two samples puts that curve in focus', () => {
+    const { wrap, onFocusTrace } = mountPlot(makePlot({ rulers: 'focus' }));
+    // Both samples of t2 are 100 px away along its line.
+    click(wrap, 270, 103);
+    expect(onFocusTrace).toHaveBeenLastCalledWith('t2');
+    click(wrap, 270, 277);
+    expect(onFocusTrace).toHaveBeenLastCalledWith('t1');
+    expect(onFocusTrace).toHaveBeenCalledTimes(2);
+  });
+
+  it('on the dashed extension past the last sample puts that curve in focus', () => {
+    const { wrap, onFocusTrace } = mountPlot(makePlot({ rulers: 'focus' }));
+    click(wrap, 600, 102);
+    expect(onFocusTrace).toHaveBeenLastCalledWith('t2');
   });
 
   it('away from every curve changes nothing', () => {

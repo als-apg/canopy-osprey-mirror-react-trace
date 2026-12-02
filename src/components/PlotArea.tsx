@@ -33,7 +33,7 @@ import {
   stretchFactorX,
   type ProjectionInstance,
 } from '../plot/geometry';
-import { nearestPoint, type NearestSeries } from '../plot/nearestPoint';
+import { nearestCurve, type CurveSeries } from '../plot/nearestCurve';
 import { attachReadoutDrag, createReadoutDock, projectionArea } from '../plot/readoutDock';
 import type { OverlayHandle } from '../annotations/AnnotationLayer';
 import type { Annotation } from '../annotations/model';
@@ -101,6 +101,7 @@ import {
   type GridBand,
 } from './axisHitTest';
 import { drawnTraces, focusedTrace, rulerSettings } from './effectiveRulers';
+import { extensionAnchor } from './traceGaps';
 import {
   notArchivedPvs,
   buildPlotOption,
@@ -543,10 +544,10 @@ export function SinglePlot({
   // What a left-drag in the plot does (the strip's drag mode).
   const dragModeRef = useRef(tracePlotView(plot).drag);
   // What a click in the plot area reads: the focus writer and the drawn
-  // curves' points, for the mount-once gesture surface.
+  // curves' lines, for the mount-once gesture surface.
   const focusClickRef = useRef<{
     onFocusTrace: ((traceId: string) => void) | undefined;
-    series: NearestSeries[];
+    series: CurveSeries[];
   }>({ onFocusTrace: undefined, series: [] });
   // The drawing host: Trace's config (built once per mount; live data read
   // through a ref, frames bumped on traceData) over a document adapting the
@@ -916,13 +917,13 @@ export function SinglePlot({
         if (all) onApplyXAxisRef.current?.(all);
       },
       dragMode: () => dragModeRef.current,
-      // A click in the plot area puts the nearest curve in focus.
+      // A click on or near a curve's line puts that curve in focus.
       click(_grid, x, y) {
         const { onFocusTrace: focus, series } = focusClickRef.current;
         const grid = projectionStore.get()?.gridAt(x, y);
         if (!focus || !grid) return;
-        const hit = nearestPoint(series, grid, x, y);
-        if (hit?.traceId !== undefined) focus(hit.traceId);
+        const hit = nearestCurve(series, grid, x, y);
+        if (hit !== null) focus(hit);
       },
       claimsPointer: (e) => drawingRef.current.host.claimsPointer(e),
       xBandDrag: () => timeBandDrag(),
@@ -1103,11 +1104,23 @@ export function SinglePlot({
     dragModeRef.current = tracePlotView(plot).drag;
     focusClickRef.current = {
       onFocusTrace,
-      series: drawnTraces(plot).map((t) => ({
-        id: t.id,
-        axisId: t.axisId,
-        points: traceData.get(t.id) ?? [],
-      })),
+      // Each curve as the chart draws it (plotOption.ts): stepped or direct,
+      // with its dashed now-extension.
+      series: drawnTraces(plot).map((t) => {
+        const points = traceData.get(t.id) ?? [];
+        const line = t.lineStyle !== 'none';
+        return {
+          id: t.id,
+          axisId: t.axisId,
+          points,
+          step: t.lineType === 'step',
+          line,
+          extension:
+            line && t.showExtensionLine !== false
+              ? extensionAnchor(t, points, archiveResults.get(t.id), liveResults.get(t.id))
+              : undefined,
+        };
+      }),
     };
     gridBandRef.current = { top: GRID_TOP, bottom: GRID_BOTTOM, left: gridLeft, right: gridRight };
     onUpdateAxisRef.current = onUpdateAxis;
