@@ -8,6 +8,9 @@ build/
 # Test coverage
 coverage/
 
+# Playwright run records
+test-results/
+
 # Vite
 .vite/
 
