@@ -20,7 +20,7 @@ ENV VITE_DOCS_URL=$VITE_DOCS_URL
 
 RUN pnpm build
 
-FROM nginx:1.29-alpine
+FROM nginx:1.31-alpine
 
 # dist/ carries a neutral config.json (the built-in site defaults). A
 # deployment sets its own without a rebuild by mounting a file over it, e.g.
