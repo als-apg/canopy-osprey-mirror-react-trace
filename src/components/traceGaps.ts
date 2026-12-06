@@ -24,9 +24,10 @@
 //   read-outs and snapping also read) leaves them out. Only the chart's line
 //   and its extension add them (`withLiveResumes`), as a point the line
 //   resumes from, until the first real sample after the break.
-// - Archive behind live: a raw archive answer of one point (the value held at
-//   the window start for a PV that didn't change in it) is left out when live
-//   has a sample at or before it. Live has the value there, and the archive's
+// - Archive behind live: an archive answer of one point that is the value held
+//   at the window start for a PV that didn't change in it (raw: any one point;
+//   binned: one at the window start) is left out when live has a sample at or
+//   before it. Live has the value there, and the archive's
 //   would otherwise step in at the left edge on every refetch.
 // - Seam (opted in only): when the archive's covered window ends more than
 //   the tail threshold after its last sample, live data that follows is
@@ -270,17 +271,18 @@ export function withLiveResumes(
   return line;
 }
 
-// Whether live already has everything a raw archive answer holds: the answer
-// is one point and live has a sample at or before it. That point is usually
-// the value held at the window start for a PV that didn't change in the
-// window (archiveStore's holdLastBefore). Each refetch puts it at the new
-// window start, where it would stand in front of live's own value until the
-// axis scrolls past it: a step at the left edge, and an autoscale jump, on
-// every refresh whenever the two disagree.
+// Whether live already has everything an archive answer holds: the answer is
+// one point and live has a sample at or before it. A raw point is usually the
+// value held at the window start for a PV that didn't change in the window
+// (archiveStore's holdLastBefore); a binned one counts only when it is that
+// held value (archiveStore's holdBinnedEdge, at the window start), not a bin.
+// Each refetch puts it at the new window start, where it would stand in front
+// of live's own value until the axis scrolls past it: a step at the left edge,
+// and an autoscale jump, on every refresh whenever the two disagree.
 function liveCoversArchive(archive: ArchiveSeriesResult, liveFirstMs: number): boolean {
-  return (
-    archive.mode !== 'binned' && archive.mean.length === 1 && liveFirstMs <= archive.mean[0].time
-  );
+  if (archive.mean.length !== 1 || liveFirstMs > archive.mean[0].time) return false;
+  if (archive.mode !== 'binned') return true;
+  return archive.coverFromNs !== undefined && archive.mean[0].time === nsToMs(archive.coverFromNs);
 }
 
 export function traceLineData(

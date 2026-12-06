@@ -167,6 +167,10 @@ interface InternalEntry {
   // for (see forwardSlide).
   requestedFollowedNow: boolean;
   controller: AbortController | null;
+  // The request for the value at the window start of a binned buffer
+  // (`fetchEdge`), in flight after the buffer it completes has landed. Aborted
+  // wherever `controller` is.
+  edgeController: AbortController | null;
   failure: Failure | null;
   // Signature of the fetch the buffer came from. Set once a fetch under this
   // identity succeeds, so `data.cover*` is real coverage: an archived PV with
@@ -438,6 +442,50 @@ function holdLastBefore(dto: ArchiverDataDTO, window: TimeWindowNs): ArchiverDat
   return { ...dto, samples: [{ ...samples[i - 1], tsNs: window.fromNs }, ...inWindow] };
 }
 
+// A binned answer has no value before its first point: Mole takes
+// `includeLastBefore` for raw requests only. True when that point is later
+// than the window start, or there is none, so the window needs the value from
+// before it (`edgeSample`).
+function binnedNeedsEdge(dto: ArchiverDataDTO, window: TimeWindowNs): boolean {
+  if (dto.mode !== 'binned') return false;
+  const first = dto.points[0] as BinnedPointDTO | undefined;
+  return !first || first.tsNs > window.fromNs;
+}
+
+// The value at `fromNs` from a raw answer asked for with `includeLastBefore`
+// over [fromNs, fromNs]: the last sample at or before it, or null when there
+// is none or it has no numeric value (a disconnect), as `holdLastBefore` and
+// `dtoToData` leave such a value out of a raw window.
+function edgeSample(dto: ArchiverDataDTO, fromNs: number): SampleDTO | null {
+  if (dto.mode !== 'raw') return null;
+  let last: SampleDTO | null = null;
+  for (const s of dto.samples as SampleDTO[]) {
+    if (s.tsNs > fromNs) break;
+    last = s;
+  }
+  return last && typeof last.value === 'number' ? last : null;
+}
+
+// A binned buffer with `sample` held at the window start, as `holdLastBefore`
+// does for a raw one: one point at the start with the sample's value and
+// severity, its band collapsed onto that value. Unchanged when there is no
+// sample or a point already sits at or before the start.
+function holdBinnedEdge(
+  data: ArchiveEntry,
+  sample: SampleDTO | null,
+  window: TimeWindowNs
+): ArchiveEntry {
+  if (!sample || typeof sample.value !== 'number') return data;
+  const time = nsToMs(window.fromNs);
+  if (data.mean.length > 0 && data.mean[0].time <= time) return data;
+  const { value, severity } = sample;
+  return {
+    ...data,
+    mean: [{ time, value, severity }, ...data.mean],
+    band: [{ time, min: value, max: value, severity }, ...data.band],
+  };
+}
+
 // Merge a tail fetch into the buffer: keep buffered points and blanks before
 // the tail (from the window start on), then the fetched samples. The last
 // buffered point at or before the window start is held at the start, as
@@ -500,6 +548,14 @@ function spliceTail(
 
 type Listener = () => void;
 
+// Abort the entry's data request and its window-start request, if in flight.
+// Callers that issue a new fetch set `controller` themselves.
+function abortFetches(entry: InternalEntry): void {
+  entry.controller?.abort();
+  entry.edgeController?.abort();
+  entry.edgeController = null;
+}
+
 export class ArchiveStore {
   private entries = new Map<string, InternalEntry>();
   private snapshot: ReadonlyMap<string, ArchiveEntry> = new Map();
@@ -514,6 +570,11 @@ export class ArchiveStore {
   // is archived, so it's shared by every trace and only ever decreases. Kept
   // across `release()` and `refetchAll()`.
   private rawDecimatedSpanNs = new Map<string, number>();
+  // The value at the start of the last binned window asked about, per (pv,
+  // archiver): null when the archiver had none. A refetch of a window with
+  // the same start (other bins, the end moved, another trace on the PV) reuses
+  // it instead of asking again. Cleared by `refetchAll()`.
+  private edgeByPair = new Map<string, { fromNs: number; sample: SampleDTO | null }>();
   private readonly fetchData: FetchDataFn;
   private readonly now: () => number;
 
@@ -552,7 +613,7 @@ export class ArchiveStore {
   release(traceId: string): void {
     const entry = this.entries.get(traceId);
     if (!entry) return;
-    entry.controller?.abort();
+    abortFetches(entry);
     this.clearRetry(entry);
     this.entries.delete(traceId);
     this.publish();
@@ -569,8 +630,9 @@ export class ArchiveStore {
   refetchAll(): void {
     const hadVerdicts = this.notArchived.size > 0;
     this.notArchived.clear();
+    this.edgeByPair.clear();
     for (const [traceId, entry] of this.entries) {
-      entry.controller?.abort();
+      abortFetches(entry);
       this.clearRetry(entry);
 
       const opts = entry.wanted;
@@ -743,7 +805,7 @@ export class ArchiveStore {
       // New trace (or new identity) for a pair already known not to be
       // archived: show that straight away, no fetch.
       if (existing) {
-        existing.controller?.abort();
+        abortFetches(existing);
         this.clearRetry(existing);
       }
       this.entries.set(traceId, {
@@ -766,6 +828,7 @@ export class ArchiveStore {
         wantedAtMs: askedAtMs,
         requestedFollowedNow: false,
         controller: null,
+        edgeController: null,
         failure: notArchivedFailure(known, spanNs),
         coverSig: null,
         retryTimer: null,
@@ -775,7 +838,7 @@ export class ArchiveStore {
     }
 
     if (existing) {
-      existing.controller?.abort();
+      abortFetches(existing);
       this.clearRetry(existing);
     }
 
@@ -814,6 +877,7 @@ export class ArchiveStore {
       wantedAtMs: askedAtMs,
       requestedFollowedNow: followsNow(opts.window, askedAtMs * 1_000_000),
       controller,
+      edgeController: null,
       failure: sameIdentity ? existing!.failure : null,
       coverSig: sameIdentity ? existing!.coverSig : null,
       retryTimer: null,
@@ -850,8 +914,8 @@ export class ArchiveStore {
           maxPoints: mode.maxPoints,
           // The value at the window start, for a PV archived on change. Full
           // raw requests only: a tail's buffer already has it, and the backend
-          // rejects it for binned ones, so a binned window has no value before
-          // its first point (one bin in, or a sparse PV's first change).
+          // rejects it for binned ones. A binned window gets it from a second,
+          // raw request once its answer shows it's needed (`fetchEdge`).
           includeLastBefore: !tail && !mode.binning ? true : undefined,
         },
         controller.signal
@@ -880,9 +944,21 @@ export class ArchiveStore {
         this.requestAt(traceId, cur.wanted, cur.wantedAtMs);
         return;
       }
-      const data = tail
+      let data = tail
         ? spliceTail(cur.data, dto, tail, opts.window)
         : dtoToData(holdLastBefore(dto, opts.window), resolvedMode, opts.window);
+      // A binned window whose first point is later than its start (or that
+      // has none): hold the value from before it there. Known for this start
+      // already, or asked for once the buffer is on screen.
+      let askEdge = false;
+      if (!tail && binnedNeedsEdge(dto, opts.window)) {
+        const known = this.edgeByPair.get(key);
+        if (known?.fromNs === opts.window.fromNs) {
+          data = holdBinnedEdge(data, known.sample, opts.window);
+        } else {
+          askEdge = true;
+        }
+      }
       if (tail && data.mean.length > mode.maxPoints) {
         // The tail would take the buffer past the raw point budget (the PV
         // got busier since the last full fetch). Fetch the whole window
@@ -900,6 +976,7 @@ export class ArchiveStore {
       cur.failure = null;
       cur.coverSig = cur.fetchSig;
       this.publish();
+      if (askEdge) void this.fetchEdge(traceId, cur, opts, data);
       // The window may have moved on while this was in flight (a forward
       // slide doesn't abort it). One that then stays put gets no other
       // request(), so fetch whatever of the latest window is still missing.
@@ -931,6 +1008,53 @@ export class ArchiveStore {
       this.scheduleRetry(traceId, cur);
       this.publish();
     }
+  }
+
+  // The value at the start of the binned buffer `data` that `entry` just got,
+  // asked of the archiver as a raw request with `includeLastBefore` over
+  // [start, start], which every Mole backend answers, and held there by
+  // `holdBinnedEdge`. The buffer is on screen meanwhile; a failure, or no value
+  // before the start, leaves it as it is (and isn't retried). A new fetch for
+  // the entry, `release()` and `refetchAll()` abort it (`abortFetches`). Called
+  // synchronously after the buffer is published, so `edgeController` is set
+  // before anything can issue that fetch.
+  private async fetchEdge(
+    traceId: string,
+    entry: InternalEntry,
+    opts: RequestOpts,
+    data: ArchiveEntry
+  ): Promise<void> {
+    const fromNs = opts.window.fromNs;
+    const controller = new AbortController();
+    entry.edgeController = controller;
+    let sample: SampleDTO | null;
+    try {
+      const dto = await this.fetchData(
+        opts.pv,
+        { fromNs, toNs: fromNs, archiver: opts.archiver, includeLastBefore: true },
+        controller.signal
+      );
+      sample = edgeSample(dto, fromNs);
+    } catch {
+      if (entry.edgeController === controller) entry.edgeController = null;
+      return;
+    }
+    if (entry.edgeController !== controller) return;
+    entry.edgeController = null;
+    this.edgeByPair.set(registryKey(opts.pv, opts.archiver), { fromNs, sample });
+    // Superseded since: another buffer (or none) is on screen, or the entry
+    // took over a not-archived verdict from another trace.
+    if (
+      this.entries.get(traceId) !== entry ||
+      entry.data.mean !== data.mean ||
+      entry.data.status !== 'ready'
+    ) {
+      return;
+    }
+    const held = holdBinnedEdge(entry.data, sample, opts.window);
+    if (held === entry.data) return;
+    entry.data = held;
+    this.publish();
   }
 
   // After a transient failure, retry the latest request once the backoff
