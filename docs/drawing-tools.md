@@ -142,7 +142,9 @@ twice) draws one that stays. In Trace both show Δ of the value, Δ% against
 the first point, Δt, and the number of samples, mean and σ of the curve
 under the measurement, written as a figure would (`Δy = −186.5`,
 `x̄ = 2950`, `σ = 25.02`). When that curve shows binned archive data, the
-count reads in bins and σ is marked approximate. Select a measurement to
+count reads in bins and σ is marked approximate. The value a curve carries in
+from before the time range is not a sample in the span and is not counted.
+Select a measurement to
 drag its readout by the grip beside it; double-click the grip to put the
 readout back. Its card in **Drawings** is named for the change it measures,
 with the same minus sign (`Measure Δ−21.49 mA / 4 s`).
