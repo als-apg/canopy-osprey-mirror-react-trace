@@ -77,6 +77,17 @@ You can always move a trace yourself: pick a different axis under **Plot on** in
 
 Both switches are in the card's **Data** block; the other settings are under its **More**. With both on, archive data covers the past and live data takes over from the last archived sample. Each trace uses the plot's **Default archiver** (in **Acquisition**) unless you choose a different one under **Archiver**.
 
+### Values From Before the Time Range
+
+A PV that is archived only when it changes can go a long time without a sample. Its value at any time is its last archived sample at or before that time, so Trace reads that sample even when it lies before the time range:
+
+- When the range holds samples, the line is solid from the left edge to the first of them, at the value from before the range.
+- When the range holds no sample, the trace is one dashed line across the whole plot at the last archived value (the **Extend to now** line; with it off, nothing is drawn). It is never a solid line and never a single marker: nothing was measured in the range.
+- Wherever you read such a value, it comes with the time it was archived, not the time at the edge of the plot. The data tooltip shows it as **last archived** with that date and time and how long ago it was (for example **last archived 2026-11-24 08:31:07, 12 d ago**), and **Copy value at cursor** and **Copy reading** name the same time.
+- Statistics and measurements count only samples inside the range, so they leave this value out. **Export CSV** writes it as a row with the time it was archived.
+
+To see silence as a gap instead, turn on **Break on gaps longer than 3× the sample spacing** under the card's **More**. It is meant for a PV that is archived at a steady rate, where a long silence means the recorder stopped. With it on, a range with no sample stays blank, the line starts at the first sample when the silence before it is longer than the threshold (30 s at least), and the line breaks at every later silence of that length. A **Step** trace holds each value until the next sample, so the switch isn't available on it.
+
 ### When a Trace Doesn't Draw
 
 Check the status lines at the end of the card's **Data** block. Each line shows only when it applies:
@@ -160,7 +171,7 @@ Zooming or panning the plot stops it from following the current time and turns *
 
 See [Moving through time](../drawing-tools.md#navigation) and [Scaling the Y axes](../drawing-tools.md#axes) for every gesture. Zooming or panning time stops following the current time (see [Returning to the Full Range](#returning-to-the-full-range)). Zooming or moving a Y-axis switches it from **Auto-scale** to fixed limits; double-click the axis to undo it.
 
-Move the mouse over the plot to see the data tooltip (①) with each trace's value at that time. Each value is the sample nearest the pointer, and the time in parentheses shows how far that sample is from the pointer (for example **+2s**). The tooltip follows the pointer; turn **Dock data tooltip** on in **Display** to keep it in a corner of the plot instead, where its grip moves it. Crosshair lines are on in a new plot; turn **Crosshair** off in **Display** to hide them, or click **Data tooltip** on the drawing rail to hide the tooltip.
+Move the mouse over the plot to see the data tooltip (①) with each trace's value at that time. Each value is the sample nearest the pointer, and the time in parentheses shows how far that sample is from the pointer (for example **+2s**). A value from before the time range shows when it was last archived instead (see [Values From Before the Time Range](#values-from-before-the-time-range)). The tooltip follows the pointer; turn **Dock data tooltip** on in **Display** to keep it in a corner of the plot instead, where its grip moves it. Crosshair lines are on in a new plot; turn **Crosshair** off in **Display** to hide them, or click **Data tooltip** on the drawing rail to hide the tooltip.
 
 <div style="text-align:center; margin:1.5rem 0;">
   <a class="glightbox" href="../images/read_values.png"><img src="../images/read_values.png" alt="Data tooltip and Y-axis zoom area" style="width:70%; border-radius:0.5rem;"></a>
@@ -233,7 +244,7 @@ Click a trace's card to change how it looks. In its **Signal** block, **Label** 
 - **② Line** — **Step** (holds each value until the next sample; the default) or **Line** (straight lines between samples).
 - **Width** — 0.5 to 20 px.
 - **③ Dash** — solid, dashed, dotted, and mixed patterns, or **None** to show only markers.
-- **④ Extend to now** — draw a dashed line from the last value to the end of the time range.
+- **④ Extend to now** — draw a dashed line from the last value to the end of the time range. A trace with no sample in the range is this line alone, at its last archived value.
 - **Alarm coloring** — tint the live curve by each sample's alarm severity.
 
 <div style="text-align:center; margin:1.5rem 0;">
@@ -365,7 +376,7 @@ A share link is Trace's address with `?config=<slug>`, where the slug is the sho
 
 ## Export and Print
 
-- **Export CSV** — downloads one CSV file per plot, named after the plot title. Each row has the PV name, the time (in nanoseconds and as a date), and the value. Archive and formula data are included; traces with only live data are not. For ranges longer than 30 minutes, the archive values are the averaged bins shown on the plot.
+- **Export CSV** — downloads one CSV file per plot, named after the plot title. Each row has the PV name, the time (in nanoseconds and as a date), and the value. Archive and formula data are included; traces with only live data are not. For ranges longer than 30 minutes, the archive values are the averaged bins shown on the plot. A trace's last archived value from before the range, when the plot draws it, is a row with the time it was archived.
 - **Export PNG** (++cmd+i++ / ++ctrl+i++) — downloads an image of each plot on screen: the active plot in tab view, every plot in grid view, or the fullscreen plot.
 - **Print** (++cmd+p++ / ++ctrl+p++) — prints the plots on screen, arranged in a grid on the page.
 

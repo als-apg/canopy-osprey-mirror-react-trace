@@ -10,13 +10,25 @@
 //   recorded on change, so a long silence is a held value, not an outage; the
 //   line breaks only at INVALID samples. (The Appliance's disconnect marker,
 //   `cnxlostepsecs`, would be another, but Mole's samples do not carry it.)
+// - Held value: an archive buffer's first point can be the archiver's last
+//   sample before the window, held at the window start with its own time in
+//   `heldFrom` (archiveStore). The value at a time is the last archived sample
+//   at or before it, so the line is solid from the left edge to the first
+//   sample in the window, and a window with no sample is the dashed
+//   now-extension alone, across the whole plot. The held point is a point the
+//   line starts from, never a sample at the window start: it draws no symbol
+//   (`heldFrom()` tells the series builder), read-outs give its own time, and
+//   the statistics leave it out.
 // - Archive, opted in (`breakOnGaps`, never on a Step curve): for a recorder
 //   that writes on a fixed grid, `[t_prev + 1 ms, null]` is inserted wherever
 //   the spacing to the next sample exceeds
 //   `max(30 s, 3 × median of the ≤ 11 spacings centred on it)` (upper middle
 //   for an even count; the global median under 5 points, the 30 s floor alone
 //   under 3). The min/max band goes through the same rules, so its nulls sit
-//   at the same t as the mean's.
+//   at the same t as the mean's. Silence is a gap here, so the held value is
+//   left out (line, band, samples and extension) when no sample follows it in
+//   the window, or when the first one comes more than the threshold after the
+//   held sample's own time: a window with no sample stays blank.
 // - Live (Hare monitors): silence means "unchanged", so there is no spacing
 //   rule. A null appears only at a recorded disconnect (`LiveEntry.breaks`).
 // - Live resumes (`LiveEntry.resumes`): where the PV reported connected again
@@ -102,6 +114,20 @@ function gapIndices(times: readonly number[]): Set<number> {
 interface Sampled {
   time: number;
   severity?: WireAlarmSeverity;
+  heldFrom?: number;
+}
+
+// The line points made from a held value (a buffer's first point with
+// `heldFrom`), with the time the value was sampled at.
+const heldPoints = new WeakMap<LinePoint, number>();
+
+/**
+ * When the value of a held line point was sampled (ms, before the window);
+ * undefined for every other point. A held point is the archive's value at the
+ * window start, where the line starts from: not a sample taken there.
+ */
+export function heldFrom(p: LinePoint): number | undefined {
+  return heldPoints.get(p);
 }
 
 // `points` as line data: INVALID runs break the line (one null at the run's
@@ -119,7 +145,9 @@ function toLineData<P extends Sampled>(
       if (!inInvalid) out.push([p.time, null]);
       inInvalid = true;
     } else {
-      out.push([p.time, y(p)]);
+      const point: LinePoint = [p.time, y(p)];
+      if (p.heldFrom !== undefined) heldPoints.set(point, p.heldFrom);
+      out.push(point);
       inInvalid = false;
     }
     if (gaps.has(i)) out.push([p.time + 1, null]);
@@ -127,8 +155,30 @@ function toLineData<P extends Sampled>(
   return out;
 }
 
+// A point's own time: where a held value was sampled, not where it is held.
+const sampledAt = (p: Sampled): number => p.heldFrom ?? p.time;
+
+// The buffers whose held value an opted-in curve leaves out, with what is left.
+const unheldCache = new WeakMap<readonly Sampled[], readonly Sampled[]>();
+
+// `points` as a curve opted in to gap breaks shows them: without the held
+// value when silence follows it, that is, when no sample comes after it or the
+// first one comes more than the gap threshold after the held sample's own
+// time. The same array when it has no held value or keeps it.
+function withoutSilentHold<P extends Sampled>(points: readonly P[]): readonly P[] {
+  if (points[0]?.heldFrom === undefined) return points;
+  let shown = unheldCache.get(points) as readonly P[] | undefined;
+  if (!shown) {
+    const silent = points.length < 2 || gapIndices(points.map(sampledAt)).has(0);
+    shown = silent ? points.slice(1) : points;
+    unheldCache.set(points, shown);
+  }
+  return shown;
+}
+
 function withArchiveGaps<P extends Sampled>(points: readonly P[], y: (p: P) => number) {
-  return toLineData(points, y, gapIndices(points.map((p) => p.time)));
+  const shown = withoutSilentHold(points);
+  return toLineData(shown, y, gapIndices(shown.map(sampledAt)));
 }
 
 /**
@@ -195,7 +245,7 @@ export function archiveTailStale(archive: ArchiveSeriesResult | undefined): bool
   // The threshold after the last sample is the last spacing's. The last 7
   // samples hold every spacing its window looks at (and all of them under 7
   // points), so the slice gives the same threshold.
-  const tail = mean.slice(-(LOCAL_HALF_WINDOW + 2)).map((p) => p.time);
+  const tail = mean.slice(-(LOCAL_HALF_WINDOW + 2)).map(sampledAt);
   const threshold = gapThresholds(tail).at(-1) ?? GAP_FLOOR_MS;
   return nsToMs(archive.coverToNs) - mean[mean.length - 1].time > threshold;
 }
@@ -285,6 +335,18 @@ function liveCoversArchive(archive: ArchiveSeriesResult, liveFirstMs: number): b
   return archive.coverFromNs !== undefined && archive.mean[0].time === nsToMs(archive.coverFromNs);
 }
 
+// The archive samples `trace` shows, or null when it shows none: the buffer,
+// which for a curve opted in to gap breaks goes without a held value that
+// silence follows (`withoutSilentHold`).
+function shownArchive(
+  trace: PVTrace,
+  archive: ArchiveSeriesResult | undefined
+): readonly ArchivePlotPoint[] | null {
+  if (!trace.useArchive || !archive) return null;
+  const mean = breaksOnGaps(trace) ? withoutSilentHold(archive.mean) : archive.mean;
+  return mean.length > 0 ? mean : null;
+}
+
 export function traceLineData(
   trace: PVTrace,
   archive: ArchiveSeriesResult | undefined,
@@ -299,13 +361,15 @@ export function traceLineData(
   // Archive feeds the past, live the present; with both on, archive runs up to
   // its last sample and live takes over afterwards (de-duped at the seam).
   const gaps = breaksOnGaps(trace);
-  const archivePts =
-    trace.useArchive && archive && archive.mean.length > 0 ? archiveLine(archive.mean, gaps) : null;
+  // The archive's samples as this curve shows them: an opted-in curve leaves
+  // a held value out when silence follows it, which can leave none.
+  const mean = shownArchive(trace, archive);
+  const archivePts = mean ? archiveLine(archive!.mean, gaps) : null;
   const livePts = trace.useLive && live && live.points.length > 0 ? liveLine(live) : null;
 
-  if (archivePts && livePts) {
+  if (archivePts && mean && livePts) {
     if (liveCoversArchive(archive!, live!.points[0].time)) return livePts;
-    const seamMs = archive!.mean[archive!.mean.length - 1].time;
+    const seamMs = mean[mean.length - 1].time;
     let head = 0;
     while (head < livePts.length && livePts[head][0] <= seamMs) head++;
     const rest = livePts.slice(head);
@@ -336,7 +400,7 @@ export function traceSamples(
   if (trace.kind === 'formula') {
     return formula ? formula.points.map(([time, value]) => ({ time, value })) : [];
   }
-  const archivePts = trace.useArchive && archive && archive.mean.length > 0 ? archive.mean : null;
+  const archivePts = shownArchive(trace, archive);
   const livePts = trace.useLive && live && live.points.length > 0 ? live.points : null;
   if (archivePts && livePts) {
     if (liveCoversArchive(archive!, livePts[0].time)) return livePts;

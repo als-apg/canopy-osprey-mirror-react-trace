@@ -677,7 +677,7 @@ export function createPvCurveSchema<
       level: 'L3',
       when: archive,
       disabled: (ctx) => (curve(ctx)?.lineType === 'step' ? STEP_HOLDS_REASON : false),
-      help: 'At least 30 s. Off, the line breaks only at INVALID samples and disconnects.',
+      help: 'At least 30 s. On, a time range with no sample stays blank. Off, the line breaks only at INVALID samples and disconnects, and holds the last archived value.',
       get: (ctx) => curve(ctx)?.breakOnGaps === true,
       set: (ctx, on) => patch(ctx, { breakOnGaps: on ? true : undefined }),
       ...curveOptional<S, M, U>('breakOnGaps'),

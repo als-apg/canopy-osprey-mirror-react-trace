@@ -178,7 +178,8 @@ On a signal:
   one of them: the names are copied one per line, and Hide and Remove act on
   all of them.
 - **Copy value at cursor** (Trace: the value at the last time you pointed at
-  in the plot, else the latest), **Copy this shot** (Waveform: the array, one
+  in the plot, else the latest; a value from before the time range is named
+  with the time it was last archived), **Copy this shot** (Waveform: the array, one
   value per line), **Copy fit** (Correlation, while the fit is on).
 - Waveform: **Use as reference** (moves the PV to Reference) and **Take
   snapshot as reference**. Correlation: **Use as X**, which swaps it with the

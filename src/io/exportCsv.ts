@@ -1,6 +1,7 @@
 import type { Plot, PVTrace } from '../types';
 import type { ArchiveSeriesResult } from '../hooks/useArchiveSeries';
 import type { FormulaSeriesResult } from '../hooks/useFormulaSeries';
+import { sampleTime } from '../state/archiveStore';
 import { traceLabel } from '../traceLabel';
 import { safeFilename } from './filename';
 
@@ -57,9 +58,12 @@ function buildPlotRows(
     if (!result || result.mean.length === 0) continue;
     const pv = csvField(trace.pvName);
     for (const sample of result.mean) {
+      // The value held at the window start is a real archived sample, taken
+      // before the window: its row carries the time it was taken at.
+      const timeMs = sampleTime(sample);
       // ArchivePlotPoint.time is ms; convert to ns for the canonical column.
-      const ns = Math.round(sample.time * 1_000_000);
-      const iso = new Date(sample.time).toISOString();
+      const ns = Math.round(timeMs * 1_000_000);
+      const iso = new Date(timeMs).toISOString();
       rows.push(`${pv},${ns},${iso},${formatValue(sample.value)}`);
     }
   }

@@ -52,6 +52,10 @@ empties the history; it is never saved.
 | Correlation | a Y PV                                          | the points on screen where X and that Y are both valid                      | `x`, `y`, `y1…y8`, `t` (s to the newest row), `n`                                                          |
 | Waveform    | a drawn live curve                              | its elements in the element range, after Δ when Δ is on                     | `y`, `i` (element index), `x` (X axis PV), `r`, `s`, `d` (reference, its σ, raw − reference), `y1…y8`, `n` |
 
+In Trace, a curve's last archived value from before the time range, which the
+plot draws from the left edge, is not a sample inside the window: it is left
+out of `y`, `t` and `n`.
+
 `y1`, `y2`… name another row by its position in the tool's **Signals** list
 (hidden or undrawn entries count), so a
 metric can compare curves: `mean(y) - mean(y1)`. In Correlation every row

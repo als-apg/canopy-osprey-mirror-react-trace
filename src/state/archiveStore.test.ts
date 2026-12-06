@@ -440,6 +440,11 @@ describe('archiveStore: value at the window start', () => {
       [win.fromNs / 1e6, 7],
       [T0_MS - 10_000, 8],
     ]);
+    // The held point keeps the time it was sampled at; a sample has none.
+    expect(h.store.getSnapshot().get('t1')!.mean).toEqual([
+      { time: win.fromNs / 1e6, value: 7, severity: 'NO_ALARM', heldFrom: T0_MS - 60_000 },
+      { time: T0_MS - 10_000, value: 8, severity: 'NO_ALARM' },
+    ]);
   });
 
   it('draws a PV that did not change in the window as its prior value', async () => {
@@ -448,6 +453,7 @@ describe('archiveStore: value at the window start', () => {
     ask(h, win);
     await flush();
     expect(meanOf(h)).toEqual([[win.fromNs / 1e6, 1]]);
+    expect(h.store.getSnapshot().get('t1')!.mean[0].heldFrom).toBe(T0_MS - 3_600_000);
   });
 
   it('holds nothing when the prior sample has no numeric value', async () => {
@@ -475,6 +481,8 @@ describe('archiveStore: value at the window start', () => {
     ask(h, win);
     await flush();
     expect(meanOf(h)).toEqual([[win.fromNs / 1e6, 8]]);
+    // A sample at the start is a sample there, not a held value.
+    expect(h.store.getSnapshot().get('t1')!.mean[0].heldFrom).toBeUndefined();
   });
 
   it('keeps the held value at the left edge as a now-tracking window slides', async () => {
@@ -495,6 +503,27 @@ describe('archiveStore: value at the window start', () => {
     const entry = h.store.getSnapshot().get('t1')!;
     expect(entry.mean.map((p) => p.value)).toEqual([7, 8]);
     expect(entry.mean[0].time).toBe(entry.coverFromNs / 1e6);
+    // Re-held at each new start by the tail splices, its sample time unchanged.
+    expect(entry.mean.map((p) => p.heldFrom)).toEqual([T0_MS - 60_000, undefined]);
+  });
+
+  it('marks a sample the window slid past as held from its own time', async () => {
+    // In the first window; the start then moves past it.
+    const h = setup(
+      onChangeFetch([
+        [T0_NS - 25e9, 7],
+        [T0_NS + 60e9, 8],
+      ])
+    );
+    await drift(h, { spanS: 30, steps: 100 });
+    const entry = h.store.getSnapshot().get('t1')!;
+    expect(entry.coverFromNs / 1e6).toBeGreaterThan(T0_MS - 25_000);
+    expect(entry.mean[0]).toEqual({
+      time: entry.coverFromNs / 1e6,
+      value: 7,
+      severity: 'NO_ALARM',
+      heldFrom: T0_MS - 25_000,
+    });
   });
 
   // A window sliding 3 s. On a 10 s window the tail's overlap reaches back past
@@ -759,8 +788,22 @@ describe('archiveStore: value at the start of a binned window', () => {
     expect(entry.mode).toBe('binned');
     // At the window start, as the raw path holds it, with the sample's severity.
     const fromMs = win.fromNs / 1e6;
-    expect(entry.mean).toEqual([{ time: fromMs, value: 5, severity: 'MINOR' }]);
-    expect(entry.band).toEqual([{ time: fromMs, min: 5, max: 5, severity: 'MINOR' }]);
+    // The sample's own time stays on the point, in the mean and in the band.
+    const heldFrom = T0_MS - 12 * 86_400_000;
+    expect(entry.mean).toEqual([{ time: fromMs, value: 5, severity: 'MINOR', heldFrom }]);
+    expect(entry.band).toEqual([{ time: fromMs, min: 5, max: 5, severity: 'MINOR', heldFrom }]);
+  });
+
+  it('marks no sample that sits exactly at the window start as held', async () => {
+    const win = windowAt(T0_MS, HOUR_S);
+    // No bin in the window; the raw request finds a sample at its first instant.
+    const h = setup(async (pv, params, signal) => {
+      const dto = await moleFetch([[win.fromNs, 5]])(pv, params, signal);
+      return dto.mode === 'binned' ? { ...dto, points: [] } : dto;
+    });
+    ask(h, win);
+    await flush();
+    expect(entryOf(h).mean).toEqual([{ time: win.fromNs / 1e6, value: 5, severity: 'MINOR' }]);
   });
 
   it('holds it up to a first point later than the start', async () => {
@@ -782,6 +825,10 @@ describe('archiveStore: value at the start of a binned window', () => {
       [5, 5],
       [5, 7],
     ]);
+    // Only the held point carries a sample time of its own; a bin never does.
+    const heldFrom = T0_MS - 2 * HOUR_S * 1000;
+    expect(entryOf(h).mean.map((p) => p.heldFrom)).toEqual([heldFrom, undefined]);
+    expect(entryOf(h).band.map((b) => b.heldFrom)).toEqual([heldFrom, undefined]);
   });
 
   it('asks nothing more when the first point sits at the start', async () => {

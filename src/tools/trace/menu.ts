@@ -18,7 +18,7 @@ import { createContext } from 'react';
 import { toDatetimeLocal, type TimeWindowNs } from '../../api/time';
 import { capturePlotPng } from '../../capturePlot';
 import { serializeTraceQuery } from '../../embed/query';
-import { traceLineData, type LinePoint } from '../../components/traceGaps';
+import { heldFrom, traceLineData, type LinePoint } from '../../components/traceGaps';
 import type { ArchiveSeriesResult } from '../../hooks/useArchiveSeries';
 import type { FormulaSeriesResult } from '../../hooks/useFormulaSeries';
 import type { LiveSeriesResult } from '../../hooks/useLiveSeries';
@@ -116,10 +116,15 @@ export function traceMenuWriters(input: TraceMenuInput): ContextMenuWriters {
       if (sample === null || sample[1] === null) return null;
       const units = axisOf(plot, trace.axisId)?.units;
       const value = numberText(sample[1]);
+      // A held value was archived before the window, not at its start, where
+      // the line carries it from: it is named with its own date and time.
+      const held = heldFrom(sample);
+      const when =
+        held === undefined ? `at ${clockText(sample[0])}` : `(last archived ${dateTime(held)})`;
       return {
         label: cursor === undefined ? 'Copy latest value' : 'Copy value at cursor',
         text: value,
-        what: `${s.pv} = ${value}${units ? ` ${units}` : ''} at ${clockText(sample[0])}`,
+        what: `${s.pv} = ${value}${units ? ` ${units}` : ''} ${when}`,
       };
     },
     openIn: (s) => openInChoices('trace', s.pv, { range: holding(s)?.xAxis.timeRange }),
@@ -180,6 +185,11 @@ export interface TracePointInput {
   resetView(): void;
   /** Sets the plot's rulers or legend; absent leaves Rulers › and Legend › out. */
   onPlotLayout?: (patch: Partial<PlotLayout>) => void;
+  /**
+   * The plot's line data (SinglePlot's `traceData`), which tells a reading
+   * that landed on a held value: it is dated with the sample's own time.
+   */
+  traceData?: ReadonlyMap<string, readonly LinePoint[]>;
 }
 
 /** Rulers › and Legend ›: each setting's choices, the plot's current one selected. */
@@ -247,11 +257,18 @@ export function tracePointMenu(p: PlotPoint, input: TracePointInput): PointMenu 
     trace.kind === 'formula' || trace.pvName.trim() === ''
       ? []
       : [{ id: trace.id, pv: trace.pvName }];
+  // The snap landed on the value held at the window start (the line's first
+  // point): the reading carries the time it was archived at, not the edge's.
+  const first = input.traceData?.get(trace.id)?.[0];
+  const held = first !== undefined && first[0] === hit.t ? heldFrom(first) : undefined;
   return {
     signals,
     reading: {
-      header: `${clockText(hit.t)} · ${value} · ${name}`,
-      text: `${name}\t${dateTime(hit.t)}\t${value}`,
+      header:
+        held === undefined
+          ? `${clockText(hit.t)} · ${value} · ${name}`
+          : `last archived ${dateTime(held)} · ${value} · ${name}`,
+      text: `${name}\t${dateTime(held ?? hit.t)}\t${value}`,
     },
     writers,
   };

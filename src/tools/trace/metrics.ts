@@ -6,8 +6,10 @@
 // = the default list), the tool-level object being the active plot.
 // Rows: every curve of the plot in layer order — so `y<k>` is the k-th layer
 // — the visible ones with their points inside the plot's view window (the
-// panned dataZoom window, else the resolved time range), gap markers dropped,
-// the invisible ones hidden rows with no values. Columns: `y` (the values),
+// panned dataZoom window, else the resolved time range), gap markers dropped
+// and so is the archive's value held at the window start (traceGaps
+// `heldFrom`), which was sampled before the window; the invisible ones hidden
+// rows with no values. Columns: `y` (the values),
 // `t` (seconds relative to the window end, ≤ 0); a referenced curve `y<k>`
 // is sampled at its own times, so it is resampled onto this curve's times,
 // sample-and-hold (`resampleVar: 't'`), before it is used; `n` the samples
@@ -15,7 +17,7 @@
 // axis unit text (`y`), that per second (`y/s`), or none.
 
 import { nsToMs, type TimeWindowNs } from '../../api/time';
-import { traceLineData } from '../../components/traceGaps';
+import { heldFrom, traceLineData } from '../../components/traceGaps';
 import { axisUnitText } from '../../embed/plotConfig';
 import type { ArchiveSeriesResult } from '../../hooks/useArchiveSeries';
 import type { FormulaSeriesResult } from '../../hooks/useFormulaSeries';
@@ -142,8 +144,10 @@ export function traceStatFrame(
     const y: number[] = [];
     const t: number[] = [];
     let newest: number | undefined;
-    for (const [ms, value] of data) {
-      if (value === null || ms < fromMs || ms > toMs) continue;
+    for (const point of data) {
+      const [ms, value] = point;
+      // A held value was sampled before the window: it is no sample in it.
+      if (value === null || ms < fromMs || ms > toMs || heldFrom(point) !== undefined) continue;
       y.push(value);
       t.push((ms - toMs) / 1000);
       newest = ms;
