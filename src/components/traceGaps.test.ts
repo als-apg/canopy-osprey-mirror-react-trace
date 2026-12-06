@@ -494,9 +494,21 @@ describe('a held start value with live behind it', () => {
     ]);
   });
 
-  it('leaves a binned answer as it was', () => {
+  it('leaves a binned answer of one bin as it was', () => {
     const l = live(grid(fromMs - 2 * S, S, 30), [], true, 5);
+    // The window starts before the bin: the bin is data, not a held value.
+    const bin = { ...held(), mode: 'binned' as const, coverFromNs: (fromMs - 60 * S) * 1e6 };
+    expect(traceLineData(t, bin, l, undefined)[0]).toEqual([fromMs, -15]);
     expect(traceLineData(t, { ...held(), mode: 'binned' }, l, undefined)[0]).toEqual([fromMs, -15]);
+  });
+
+  it('drops a binned window held value once live reaches back to it', () => {
+    // A binned window with no point gets the value before it at its start.
+    const binned = { ...held(), mode: 'binned' as const, coverFromNs: fromMs * 1e6 };
+    const l = live(grid(fromMs - 2 * S, S, 30), [], true, 5);
+    expect(traceLineData(t, binned, l, undefined)).toEqual(pts(grid(fromMs - 2 * S, S, 30), 5));
+    const after = live(grid(now - 10 * S, S, 10), [], true, 5);
+    expect(traceLineData(t, binned, after, undefined)[0]).toEqual([fromMs, -15]);
   });
 });
 

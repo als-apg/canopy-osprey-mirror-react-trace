@@ -683,6 +683,278 @@ describe('archiveStore: value at the window start', () => {
   });
 });
 
+// A binned window gets the value from before it at its left edge too, from a
+// second, raw request over [start, start] with `includeLastBefore`.
+describe('archiveStore: value at the start of a binned window', () => {
+  // A PV archived on change, served like Mole: binned, one bin per change in
+  // [from, to]; raw, the changes in [from, to] plus the last one before `from`
+  // when asked. `includeLastBefore` with binning is a 400, as in Mole.
+  function moleFetch(changes: Array<[tsNs: number, value: number | null]>): Impl {
+    return async (_pv, params) => {
+      const toNs = params.toNs ?? params.fromNs;
+      const inWindow = changes.filter(([t]) => t >= params.fromNs && t <= toNs);
+      const base = { pv: PV, archiver: 'test', from: params.fromNs, to: toNs };
+      if (params.binning) {
+        if (params.includeLastBefore) {
+          throw new CanopyError('bad_request', 400, 'only supported in raw mode');
+        }
+        return {
+          ...base,
+          mode: 'binned',
+          binning: 'auto',
+          binSizeNs: null,
+          targetBuckets: params.maxPoints ?? 0,
+          points: inWindow
+            .filter((c): c is [number, number] => c[1] !== null)
+            .map(([tsNs, v]) => ({
+              tsNs,
+              binNs: 1e9,
+              mean: v,
+              stdDev: 0,
+              min: v - 1,
+              max: v + 1,
+              count: 1,
+              severity: 'NO_ALARM' as const,
+            })),
+        };
+      }
+      const before = changes.filter(([t]) => t < params.fromNs).slice(-1);
+      return {
+        ...base,
+        mode: 'raw',
+        decimated: false,
+        samples: [...(params.includeLastBefore ? before : []), ...inWindow].map(
+          ([tsNs, value]) => ({
+            tsNs,
+            value,
+            severity: 'MINOR' as const,
+            source: 'archive' as const,
+          })
+        ),
+      };
+    };
+  }
+
+  const T0_NS = T0_MS * 1e6;
+  const HOUR_S = 3600;
+  const ask = (h: Harness, window: TimeWindowNs, bins?: number) =>
+    h.store.request('t1', { pv: PV, archiver: undefined, bins, window });
+  const entryOf = (h: Harness) => h.store.getSnapshot().get('t1')!;
+  const meanOf = (h: Harness) => entryOf(h).mean.map((p) => [p.time, p.value]);
+  const calls = (h: Harness) => h.fetchData.mock.calls.map((c) => c[1]);
+  const edgeCalls = (h: Harness) => calls(h).filter((p) => !p.binning);
+
+  it('holds the last value before a window with no point', async () => {
+    // Last archived twelve days ago.
+    const h = setup(moleFetch([[T0_NS - 12 * 86_400e9, 5]]));
+    const win = windowAt(T0_MS, HOUR_S);
+    ask(h, win);
+    await flush();
+    expect(calls(h)).toEqual([
+      expect.objectContaining({ binning: 'auto', includeLastBefore: undefined }),
+      { fromNs: win.fromNs, toNs: win.fromNs, archiver: undefined, includeLastBefore: true },
+    ]);
+    const entry = entryOf(h);
+    expect(entry.status).toBe('ready');
+    expect(entry.mode).toBe('binned');
+    // At the window start, as the raw path holds it, with the sample's severity.
+    const fromMs = win.fromNs / 1e6;
+    expect(entry.mean).toEqual([{ time: fromMs, value: 5, severity: 'MINOR' }]);
+    expect(entry.band).toEqual([{ time: fromMs, min: 5, max: 5, severity: 'MINOR' }]);
+  });
+
+  it('holds it up to a first point later than the start', async () => {
+    const h = setup(
+      moleFetch([
+        [T0_NS - 2 * HOUR_S * 1e9, 5],
+        [T0_NS - 600e9, 6],
+      ])
+    );
+    const win = windowAt(T0_MS, HOUR_S);
+    ask(h, win);
+    await flush();
+    expect(edgeCalls(h)).toHaveLength(1);
+    expect(meanOf(h)).toEqual([
+      [win.fromNs / 1e6, 5],
+      [T0_MS - 600_000, 6],
+    ]);
+    expect(entryOf(h).band.map((b) => [b.min, b.max])).toEqual([
+      [5, 5],
+      [5, 7],
+    ]);
+  });
+
+  it('asks nothing more when the first point sits at the start', async () => {
+    const win = windowAt(T0_MS, HOUR_S);
+    const h = setup(
+      moleFetch([
+        [T0_NS - 2 * HOUR_S * 1e9, 5],
+        [win.fromNs, 6],
+        [T0_NS - 600e9, 7],
+      ])
+    );
+    ask(h, win);
+    await flush();
+    expect(calls(h)).toHaveLength(1);
+    expect(meanOf(h)).toEqual([
+      [win.fromNs / 1e6, 6],
+      [T0_MS - 600_000, 7],
+    ]);
+  });
+
+  it('shows the binned answer first, without waiting for the value', async () => {
+    const main = moleFetch([
+      [T0_NS - 2 * HOUR_S * 1e9, 5],
+      [T0_NS - 600e9, 6],
+    ]);
+    let answerEdge: () => void = () => {};
+    const h = setup((pv, params, signal) =>
+      params.binning
+        ? main(pv, params, signal)
+        : new Promise((resolve) => {
+            answerEdge = () => resolve(main(pv, params, signal));
+          })
+    );
+    const win = windowAt(T0_MS, HOUR_S);
+    ask(h, win);
+    await flush();
+    expect(entryOf(h).status).toBe('ready');
+    expect(meanOf(h)).toEqual([[T0_MS - 600_000, 6]]);
+    answerEdge();
+    await flush();
+    expect(meanOf(h)).toEqual([
+      [win.fromNs / 1e6, 5],
+      [T0_MS - 600_000, 6],
+    ]);
+  });
+
+  it('renders the binned answer as it is when the extra request fails', async () => {
+    const main = moleFetch([[T0_NS - 600e9, 6]]);
+    const h = setup((pv, params, signal) =>
+      params.binning ? main(pv, params, signal) : Promise.reject(unavailable())
+    );
+    ask(h, windowAt(T0_MS, HOUR_S));
+    await flush();
+    expect(edgeCalls(h)).toHaveLength(1);
+    const entry = entryOf(h);
+    expect(entry.status).toBe('ready');
+    expect(entry.error).toBeUndefined();
+    expect(meanOf(h)).toEqual([[T0_MS - 600_000, 6]]);
+    // Not retried, and the main fetch isn't either.
+    await idle(h, 60_000, 1000);
+    expect(calls(h)).toHaveLength(2);
+    expect(h.published.t1.filter((s) => s === 'error')).toEqual([]);
+  });
+
+  it('holds nothing when the archiver has no value before the window', async () => {
+    const h = setup(moleFetch([[T0_NS - 600e9, 6]]));
+    ask(h, windowAt(T0_MS, HOUR_S));
+    await flush();
+    expect(edgeCalls(h)).toHaveLength(1);
+    expect(meanOf(h)).toEqual([[T0_MS - 600_000, 6]]);
+  });
+
+  it('holds nothing when the value before the window is not numeric', async () => {
+    const h = setup(
+      moleFetch([
+        [T0_NS - 2 * HOUR_S * 1e9, 5],
+        [T0_NS - 1.5 * HOUR_S * 1e9, null],
+      ])
+    );
+    ask(h, windowAt(T0_MS, HOUR_S));
+    await flush();
+    expect(edgeCalls(h)).toHaveLength(1);
+    expect(meanOf(h)).toEqual([]);
+  });
+
+  it('asks once per window start, not again for other bins', async () => {
+    const h = setup(moleFetch([[T0_NS - 2 * HOUR_S * 1e9, 5]]));
+    const win = windowAt(T0_MS, HOUR_S);
+    ask(h, win);
+    await flush();
+    ask(h, win, 1000);
+    await flush();
+    expect(calls(h).filter((p) => p.binning)).toHaveLength(2);
+    expect(edgeCalls(h)).toHaveLength(1);
+    expect(meanOf(h)).toEqual([[win.fromNs / 1e6, 5]]);
+    // A manual refresh asks again.
+    h.store.refetchAll();
+    await flush();
+    expect(edgeCalls(h)).toHaveLength(2);
+  });
+
+  it('aborts the extra request with the trace', async () => {
+    const main = moleFetch([[T0_NS - 2 * HOUR_S * 1e9, 5]]);
+    let edgeSignal: AbortSignal | undefined;
+    const h = setup((pv, params, signal) => {
+      if (params.binning) return main(pv, params, signal);
+      edgeSignal = signal;
+      return new Promise(() => {});
+    });
+    ask(h, windowAt(T0_MS, HOUR_S));
+    await flush();
+    expect(edgeSignal?.aborted).toBe(false);
+    h.store.release('t1');
+    expect(edgeSignal?.aborted).toBe(true);
+  });
+
+  it('aborts the extra request when the window moves to another fetch', async () => {
+    const changes: Array<[number, number]> = [[T0_NS - 3 * HOUR_S * 1e9, 5]];
+    const main = moleFetch(changes);
+    const signals: AbortSignal[] = [];
+    const answers: Array<() => void> = [];
+    const h = setup((pv, params, signal) => {
+      if (params.binning) return main(pv, params, signal);
+      signals.push(signal!);
+      return new Promise((resolve) => answers.push(() => resolve(main(pv, params, signal))));
+    });
+    ask(h, { fromNs: T0_NS - HOUR_S * 1e9, toNs: T0_NS });
+    await flush();
+    // Panned an hour back: a new binned fetch, and its own extra request.
+    ask(h, { fromNs: T0_NS - 2 * HOUR_S * 1e9, toNs: T0_NS - HOUR_S * 1e9 });
+    expect(signals[0].aborted).toBe(true);
+    await flush();
+    expect(signals).toHaveLength(2);
+    expect(signals[1].aborted).toBe(false);
+    // The first one answering anyway doesn't touch the new buffer.
+    answers[0]();
+    await flush();
+    expect(meanOf(h)).toEqual([]);
+    answers[1]();
+    await flush();
+    expect(meanOf(h)).toEqual([[(T0_NS - 2 * HOUR_S * 1e9) / 1e6, 5]]);
+  });
+
+  it('asks nothing extra for a tail fetch', async () => {
+    // A raw window sliding with now: the first request has the value, every
+    // tail extends that buffer.
+    const h = setup(
+      moleFetch([
+        [T0_NS - 60e9, 7],
+        [T0_NS + 3e9, 8],
+      ])
+    );
+    await drift(h, { spanS: 30, steps: 100 });
+    const all = calls(h);
+    expect(all.length).toBeGreaterThan(2);
+    expect(all.filter((p) => p.toNs === p.fromNs)).toEqual([]);
+    expect(all.map((p) => p.includeLastBefore)).toEqual([
+      true,
+      ...all.slice(1).map(() => undefined),
+    ]);
+    expect(entryOf(h).mean.map((p) => p.value)).toEqual([7, 8]);
+  });
+
+  it('leaves a raw window to includeLastBefore, with no extra request', async () => {
+    const h = setup(moleFetch([[T0_NS - 3600e9, 1]]));
+    const win = windowAt(T0_MS, 5);
+    ask(h, win);
+    await flush();
+    expect(calls(h)).toHaveLength(1);
+    expect(meanOf(h)).toEqual([[win.fromNs / 1e6, 1]]);
+  });
+});
+
 describe('archiveStore: other failures back off', () => {
   async function failureTimes(
     error: () => Error,
