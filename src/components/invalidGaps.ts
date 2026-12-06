@@ -7,11 +7,13 @@ import type { AlarmSeverity } from '../api/types';
 // the tooltip still shows them.
 
 // One plotted sample. Archive and live points carry severity; formula curves
-// and the mock seed don't.
+// and the mock seed don't. `heldFrom`: the archive's value held at the window
+// start (`time`), sampled at this time before the window (archiveStore).
 export interface PlotSample {
   time: number;
   value: number;
   severity?: AlarmSeverity;
+  heldFrom?: number;
 }
 
 export function isInvalid(p: { severity?: AlarmSeverity }): boolean {

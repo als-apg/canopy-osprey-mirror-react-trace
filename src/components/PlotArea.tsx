@@ -1348,6 +1348,7 @@ export function SinglePlot({
         drawingsHidden: annotationsHidden === true,
         resetView,
         onPlotLayout,
+        traceData,
       }),
   });
   // A right-click on a legend entry: that curve's menu.

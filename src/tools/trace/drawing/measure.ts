@@ -4,7 +4,9 @@
 // mean / σ over the adopted curve's samples inside [t0, t1]. The statistics go
 // through the shared library: a one-row `StatFrame` sliced from the curve's
 // line data, evaluated with the trace catalog's `n`, `mean` and `std` presets
-// (sample σ). `traceStatFrame` is not used: it needs the whole Plot and every
+// (sample σ). The archive's value held at the window start is not a sample in
+// the span (it was taken before the window) and is left out. `traceStatFrame`
+// is not used: it needs the whole Plot and every
 // result map, while the measure only has one curve's line.
 //
 // Adopted curve: the anchor's snapped `traceId` when that curve has line data,
@@ -17,7 +19,7 @@
 // counts bins and σ is approximate. The Layers label (`objName`) takes the
 // same flag, so the two never disagree.
 //
-import type { LinePoint } from '../../../components/traceGaps';
+import { heldFrom, type LinePoint } from '../../../components/traceGaps';
 import { evaluateMetrics, type StatFrame } from '../../../statistics/evaluate';
 import { presetMetric, presetOf, type Metric } from '../../../statistics/model';
 import { TRACE_METRICS } from '../metrics';
@@ -122,8 +124,11 @@ function slice(
 ): StatFrame['rows'][number]['columns'] {
   const y: number[] = [];
   const t: number[] = [];
-  for (const [tm, v] of line) {
+  for (const point of line) {
+    const [tm, v] = point;
     if (tm < lo || tm > hi || v === null || !Number.isFinite(v)) continue;
+    // The archive's value held at the window start was sampled before it.
+    if (heldFrom(point) !== undefined) continue;
     y.push(v);
     t.push((tm - hi) / 1000);
   }

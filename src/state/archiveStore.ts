@@ -77,10 +77,19 @@ export function isNotArchivedError(info: { code: string }): boolean {
 
 // `severity` is per sample (raw) or per bin (binned). PlotArea breaks the line
 // at INVALID points. Mole currently reports every bin as NO_ALARM.
+//
+// `heldFrom`: set on the value held at the window start, and only there (the
+// buffer's first point). The point is the archiver's last sample before the
+// window: `time` is the window start, where the line starts from, and
+// `heldFrom` is when the sample was taken (ms). It rides on the point, not
+// beside the buffer, so that whatever picks the point up (the read-out's
+// nearest sample, a tail splice) has the sample's own time with it. Readers
+// show `heldFrom`, never `time`, for such a point (`sampleTime`).
 export interface ArchivePlotPoint {
   time: number;
   value: number;
   severity: AlarmSeverity;
+  heldFrom?: number;
 }
 
 export interface ArchiveBandPoint {
@@ -88,6 +97,12 @@ export interface ArchiveBandPoint {
   min: number;
   max: number;
   severity: AlarmSeverity;
+  heldFrom?: number;
+}
+
+/** When a point was sampled (ms): its own time, or `heldFrom` for a held value. */
+export function sampleTime(p: { time: number; heldFrom?: number }): number {
+  return p.heldFrom ?? p.time;
 }
 
 export type ArchiveStatus = 'loading' | 'ready' | 'error';
@@ -380,17 +395,27 @@ function blankTimes(samples: SampleDTO[], fromMs = -Infinity): number[] {
   return times;
 }
 
+// `heldFromNs`: the first sample of a raw answer is the value held at the
+// window start (`holdLastBefore`), taken at this time.
 function dtoToData(
   dto: ArchiverDataDTO,
   mode: 'raw' | 'binned',
-  window: TimeWindowNs
+  window: TimeWindowNs,
+  heldFromNs?: number
 ): ArchiveEntry {
   if (dto.mode === 'raw') {
     const mean: ArchivePlotPoint[] = [];
-    for (const s of dto.samples as SampleDTO[]) {
-      if (typeof s.value === 'number') {
-        mean.push({ time: nsToMs(s.tsNs), value: s.value, severity: s.severity });
-      }
+    const samples = dto.samples as SampleDTO[];
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i];
+      if (typeof s.value !== 'number') continue;
+      const point: ArchivePlotPoint = {
+        time: nsToMs(s.tsNs),
+        value: s.value,
+        severity: s.severity,
+      };
+      if (i === 0 && heldFromNs !== undefined) point.heldFrom = nsToMs(heldFromNs);
+      mean.push(point);
     }
     return {
       status: 'ready',
@@ -428,18 +453,26 @@ function dtoToData(
 // last sample before the window. Move it to the window start, so a PV that is
 // archived on change has a value from the left edge, not from its first change
 // in the window (or none at all if it didn't change). Dropped if a sample sits
-// exactly at the start.
-function holdLastBefore(dto: ArchiverDataDTO, window: TimeWindowNs): ArchiverDataDTO {
-  if (dto.mode !== 'raw') return dto;
+// exactly at the start. `heldFromNs` is the moved sample's own time, which
+// `dtoToData` keeps on the point.
+function holdLastBefore(
+  dto: ArchiverDataDTO,
+  window: TimeWindowNs
+): { dto: ArchiverDataDTO; heldFromNs?: number } {
+  if (dto.mode !== 'raw') return { dto };
   const samples = dto.samples;
   let i = 0;
   while (i < samples.length && samples[i].tsNs < window.fromNs) i++;
-  if (i === 0) return dto;
+  if (i === 0) return { dto };
   const inWindow = samples.slice(i);
   if (inWindow.length > 0 && inWindow[0].tsNs === window.fromNs) {
-    return { ...dto, samples: inWindow };
+    return { dto: { ...dto, samples: inWindow } };
   }
-  return { ...dto, samples: [{ ...samples[i - 1], tsNs: window.fromNs }, ...inWindow] };
+  const last = samples[i - 1];
+  return {
+    dto: { ...dto, samples: [{ ...last, tsNs: window.fromNs }, ...inWindow] },
+    heldFromNs: last.tsNs,
+  };
 }
 
 // A binned answer has no value before its first point: Mole takes
@@ -468,8 +501,9 @@ function edgeSample(dto: ArchiverDataDTO, fromNs: number): SampleDTO | null {
 
 // A binned buffer with `sample` held at the window start, as `holdLastBefore`
 // does for a raw one: one point at the start with the sample's value and
-// severity, its band collapsed onto that value. Unchanged when there is no
-// sample or a point already sits at or before the start.
+// severity, its band collapsed onto that value, and the sample's own time as
+// `heldFrom` (none for a sample exactly at the start). Unchanged when there is
+// no sample or a point already sits at or before the start.
 function holdBinnedEdge(
   data: ArchiveEntry,
   sample: SampleDTO | null,
@@ -479,18 +513,20 @@ function holdBinnedEdge(
   const time = nsToMs(window.fromNs);
   if (data.mean.length > 0 && data.mean[0].time <= time) return data;
   const { value, severity } = sample;
+  const held = sample.tsNs < window.fromNs ? { heldFrom: nsToMs(sample.tsNs) } : {};
   return {
     ...data,
-    mean: [{ time, value, severity }, ...data.mean],
-    band: [{ time, min: value, max: value, severity }, ...data.band],
+    mean: [{ time, value, severity, ...held }, ...data.mean],
+    band: [{ time, min: value, max: value, severity, ...held }, ...data.band],
   };
 }
 
 // Merge a tail fetch into the buffer: keep buffered points and blanks before
 // the tail (from the window start on), then the fetched samples. The last
 // buffered point at or before the window start is held at the start, as
-// `holdLastBefore` does for a full fetch, unless a real sample sits there or a
-// blank comes after it, up to the start. The tail can start at the window start
+// `holdLastBefore` does for a full fetch (with the time it was sampled at as
+// `heldFrom`), unless a real sample sits there or a blank comes after it, up
+// to the start. The tail can start at the window start
 // (a short window, or one whose end moved out with its start fixed), so that
 // point is taken before the tail cuts the buffer off, and the checks run after
 // the merge. Coverage becomes [window start, window end].
@@ -529,7 +565,10 @@ function spliceTail(
   if (blanks[0] === fromMs) blankBefore = fromMs;
 
   if (before && before.time > blankBefore && mean[0]?.time !== fromMs) {
-    mean.unshift({ ...before, time: fromMs });
+    const sampledAt = sampleTime(before);
+    const held: ArchivePlotPoint = { ...before, time: fromMs };
+    if (sampledAt < fromMs) held.heldFrom = sampledAt;
+    mean.unshift(held);
   }
   return {
     status: 'ready',
@@ -944,9 +983,13 @@ export class ArchiveStore {
         this.requestAt(traceId, cur.wanted, cur.wantedAtMs);
         return;
       }
-      let data = tail
-        ? spliceTail(cur.data, dto, tail, opts.window)
-        : dtoToData(holdLastBefore(dto, opts.window), resolvedMode, opts.window);
+      let data: ArchiveEntry;
+      if (tail) {
+        data = spliceTail(cur.data, dto, tail, opts.window);
+      } else {
+        const held = holdLastBefore(dto, opts.window);
+        data = dtoToData(held.dto, resolvedMode, opts.window, held.heldFromNs);
+      }
       // A binned window whose first point is later than its start (or that
       // has none): hold the value from before it there. Known for this start
       // already, or asked for once the buffer is on screen.

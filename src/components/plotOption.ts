@@ -10,6 +10,7 @@ import {
   formatValue,
   type ChartTheme,
 } from '@slaclab/canopy-charts';
+import { formatDuration } from '../annotations/catalog/format';
 import { isColorLiteral } from '../annotationTheme';
 import { effectiveBackground } from '../plotBackground';
 import type { Axis, Plot, PVTrace } from '../types';
@@ -46,6 +47,7 @@ import {
   bandLineData,
   breaksOnGaps,
   extensionAnchor,
+  heldFrom,
   isResumePoint,
   nearestSample,
   traceLineData,
@@ -96,6 +98,15 @@ function formatTimeOffset(deltaMs: number): string {
   if (abs < 3_600_000) return `${sign}${Math.round(abs / 60_000)}m`;
   if (abs < 86_400_000) return `${sign}${(abs / 3_600_000).toFixed(1)}h`;
   return `${sign}${(abs / 86_400_000).toFixed(1)}d`;
+}
+
+/**
+ * How the read-out dates a held value (the archive's last sample before the
+ * window): when it was archived and how long before `nowMs` that was, as
+ * "last archived 2026-11-24 08:31:07, 12 d 3 h ago".
+ */
+export function lastArchivedText(sampledMs: number, nowMs: number): string {
+  return `last archived ${formatCrosshairTime(sampledMs)}, ${formatDuration(nowMs - sampledMs)} ago`;
 }
 
 // The alarm severities a read-out names. Anything else a sample carries (one
@@ -500,8 +511,8 @@ export function useTraceData(
   );
 }
 
-// A step line's hold point, or a live resume point: not a sample, so it never
-// draws a symbol.
+// A step line's hold point, a live resume point, or the archive's value held
+// at the window start: not a sample there, so it never draws a symbol.
 interface HoldPoint {
   value: [number, number];
   symbol: 'none';
@@ -522,10 +533,14 @@ const XY_DIMENSIONS = ['x', 'y'];
  * preprocessors. With breaks it stays point data, and a step line (`hold`)
  * first holds its last value up to each break, so the step reaches the gap.
  * A live resume point (traceGaps `withLiveResumes`) becomes a hold point on
- * either line type, so the line resumes there without a sample's symbol.
+ * either line type, so the line resumes there without a sample's symbol. So
+ * does, with `symbols` (the series draws them), the archive's value held at
+ * the window start (traceGaps `heldFrom`), which only ever comes first: the
+ * line starts from it, and a window with nothing else shows no lone point.
  */
-function toSeriesData(points: readonly LinePoint[], hold: boolean): SeriesData {
-  const resumes = points.some(isResumePoint);
+function toSeriesData(points: readonly LinePoint[], hold: boolean, symbols: boolean): SeriesData {
+  const held = symbols && points.length > 0 && heldFrom(points[0]) !== undefined;
+  const resumes = held || points.some(isResumePoint);
   if (!resumes && !points.some((p) => p[1] === null)) {
     const out = new Float64Array(points.length * 2);
     for (let i = 0; i < points.length; i++) {
@@ -538,7 +553,7 @@ function toSeriesData(points: readonly LinePoint[], hold: boolean): SeriesData {
   const out: (LinePoint | HoldPoint)[] = [];
   let prev: number | null = null;
   for (const p of points) {
-    if (isResumePoint(p)) {
+    if (isResumePoint(p) || (held && p === points[0])) {
       out.push({ value: [p[0], p[1] as number], symbol: 'none' });
     } else {
       if (hold && p[1] === null && prev !== null) {
@@ -555,7 +570,7 @@ function toSeriesData(points: readonly LinePoint[], hold: boolean): SeriesData {
 // mutated, when their samples change), with the cut it was built for.
 const seriesCache = new WeakMap<
   readonly LinePoint[],
-  { start: number; end: number; hold: boolean; data: SeriesData }
+  { start: number; end: number; hold: boolean; symbols: boolean; data: SeriesData }
 >();
 
 /**
@@ -590,18 +605,27 @@ function cutLine(
 function seriesData(
   data: readonly LinePoint[],
   hold: boolean,
-  window?: { fromMs: number; toMs: number }
+  window?: { fromMs: number; toMs: number },
+  // The series draws a symbol per point (see toSeriesData).
+  symbols = false
 ): SeriesData {
   const [start, end] = cutBounds(data, window);
   const cached = seriesCache.get(data);
-  if (cached && cached.start === start && cached.end === end && cached.hold === hold) {
+  if (
+    cached &&
+    cached.start === start &&
+    cached.end === end &&
+    cached.hold === hold &&
+    cached.symbols === symbols
+  ) {
     return cached.data;
   }
   const built = toSeriesData(
     start === 0 && end === data.length ? data : data.slice(start, end),
-    hold
+    hold,
+    symbols
   );
-  seriesCache.set(data, { start, end, hold, data: built });
+  seriesCache.set(data, { start, end, hold, symbols, data: built });
   return built;
 }
 
@@ -915,7 +939,7 @@ export function buildPlotOption({
           type: 'line',
           dimensions: XY_DIMENSIONS,
           yAxisIndex,
-          data: seriesData(drawn, step, cut),
+          data: seriesData(drawn, step, cut, trace.showSymbol),
           step: step ? 'end' : false,
           lineStyle: {
             color: trace.color,
@@ -1091,8 +1115,15 @@ export function buildPlotOption({
             sample?.severity !== undefined && SHOWN_SEVERITIES.has(sample.severity)
               ? ` ${sample.severity}`
               : '';
+          // A held value was not measured where it is drawn from (the window
+          // start): it reads with its sample's own time, not an offset.
+          const when = !sample
+            ? ''
+            : sample.heldFrom !== undefined
+              ? lastArchivedText(sample.heldFrom, Date.now())
+              : formatTimeOffset(sample.time - cursorMs);
           const valueCell = sample
-            ? `${escapeHtml(formatValue(sample.value))}${severity} <span style="color:${theme.tooltipMuted}">(${formatTimeOffset(sample.time - cursorMs)})</span>`
+            ? `${escapeHtml(formatValue(sample.value))}${severity} <span style="color:${theme.tooltipMuted}">(${when})</span>`
             : `<span style="color:${theme.tooltipMuted}">no data</span>`;
           // The tooltip is HTML: escape the label (PV names and display names are
           // user text) and the value, name only a known severity, and use the
