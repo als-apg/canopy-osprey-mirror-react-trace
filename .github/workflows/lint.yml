@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   lint:
-    uses: slaclab/swapps-ci-helpers/.github/workflows/js-check.yml@ab0c25cb9b7ee308b967e43bcd885ed15b179b1f
+    uses: slaclab/swapps-ci-helpers/.github/workflows/js-check.yml@9981c0e24b671a3e3e013a9245454bf8b8f91168
     with:
       node-version: "23.11.0"
       check-command: "pnpm run lint && pnpm run format:check && pnpm run typecheck"
