@@ -45,6 +45,7 @@ import { PAGE_KEYS } from './pageKeys';
 import { parseTraceQuery, type TraceQuery, type TraceQueryXAxis } from './query';
 import { applyPlotConfig, axisDefaults, PLOT_DEFAULTS, TRACE_DEFAULTS } from './plotConfig';
 import { withCurveCreation, withPlotCreation, type TraceCreation } from '../tools/trace/creation';
+import { configStoreEnabled } from '../api/configStore';
 
 export const INITIAL_PLOT_ID = 'plot-1';
 export const INITIAL_AXIS_ID = 'y-axis-1';
@@ -65,11 +66,23 @@ export function plotQuery(search: string): string {
 /** The query key of a config-store link. */
 export const CONFIG_LINK_KEY = 'config';
 
-/** The slug a config-store link names (`config=<slug>`), or null; a blank value names none. */
-export function configLinkSlug(search: string): string | null {
+function linkSlug(search: string): string | null {
   const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
   const slug = params.get(CONFIG_LINK_KEY)?.trim();
   return slug ? slug : null;
+}
+
+/**
+ * The slug a config-store link names (`config=<slug>`), or null; a blank value
+ * names none, and in a build without a config store no link is one.
+ */
+export function configLinkSlug(search: string): string | null {
+  return configStoreEnabled() ? linkSlug(search) : null;
+}
+
+/** The slug of a config-store link a build without a config store ignores, or null. */
+export function configLinkWithoutStore(search: string): string | null {
+  return configStoreEnabled() ? null : linkSlug(search);
 }
 
 /**

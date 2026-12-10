@@ -21,7 +21,9 @@ source wins, key by key:
 3. **Canopy's site settings**: the document at
    `GET <Canopy base>/magpie/v1/settings/trace`, with the same shape as
    `config.json`. An administrator can change it at runtime, so it wins over
-   the file. While it is unset, Canopy answers 404.
+   the file. While it is unset, Canopy answers 404. A build with
+   `VITE_CANOPY_CONFIG_STORE=off` (a deployment without Magpie) does not ask
+   for it.
 4. **The user's own choices**: their palette pick, their theme, and any
    setting they changed on a plot.
 5. **What a file, link or host query says.**

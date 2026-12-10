@@ -54,6 +54,11 @@ before forwarding, like the container's nginx. `VITE_CANOPY_BASE_PATH=..` is for
 that serves the modules beside Trace: a page at `/x/y/trace/` then calls `/x/y/mole/...`.
 The dev server treats `..` as unset.
 
+`VITE_CANOPY_CONFIG_STORE=off` builds Trace for a deployment without Magpie's config store:
+Trace asks for no site settings document (its defaults come from `config.json` alone), hides
+the **Config store** action, and ignores a `?config=` link (its plot keys open instead).
+Unset, the config store is used as before.
+
 Trace uses two Canopy keys:
 
 - `CANOPY_API_KEY` for Mole, Hare, the Formula Engine, Magpie and Vole:

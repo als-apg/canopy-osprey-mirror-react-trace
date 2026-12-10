@@ -11,6 +11,7 @@ import {
   buildInitialPlots,
   configLinkIgnores,
   configLinkSlug,
+  configLinkWithoutStore,
   initialSelection,
   plotQuery,
   rangeSpanMs,
@@ -152,6 +153,21 @@ describe('live retention', () => {
 
 describe('a config-store link', () => {
   const PRESET = 'pv=SIM:A&pv=SIM:B&range=-15m';
+
+  it('is no link when the build has no config store: the plot keys open', () => {
+    vi.stubEnv('VITE_CANOPY_CONFIG_STORE', 'off');
+    try {
+      const search = `?config=abc123&${PRESET}`;
+      expect(configLinkSlug(search)).toBeNull();
+      expect(configLinkIgnores(search)).toEqual([]);
+      expect(configLinkWithoutStore(search)).toBe('abc123');
+      const [plot] = buildInitialPlots(search);
+      expect(plot.traces.map((t) => t.pvName)).toEqual(['SIM:A', 'SIM:B']);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(configLinkWithoutStore('?config=abc123')).toBeNull();
+  });
 
   it('names its slug; a blank or absent one names none', () => {
     expect(configLinkSlug('?config=abc123')).toBe('abc123');

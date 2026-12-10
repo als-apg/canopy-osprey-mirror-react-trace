@@ -79,6 +79,7 @@ import {
   INITIAL_PLOT_ID,
   configLinkIgnores,
   configLinkSlug,
+  configLinkWithoutStore,
   CONFIG_LINK_KEY,
   initialSelection,
   rangeSpanMs,
@@ -270,9 +271,12 @@ export function TraceApp() {
   });
   // A config-store link (`?config=<slug>`): the stored workspace the effect
   // below loads at startup, and the link's plot keys it ignores. Read once.
+  // In a build without a config store such a link is no link: its plot keys
+  // open, and `unstored` names the slug ignored.
   const [configLink] = useState(() => ({
     slug: configLinkSlug(window.location.search),
     ignores: configLinkIgnores(window.location.search),
+    unstored: configLinkWithoutStore(window.location.search),
   }));
   // The plots and the active plot are one record: the workbench's single
   // writer (`update`) transforms both at once.
@@ -1016,7 +1020,13 @@ export function TraceApp() {
   // alone. The fetch aborts on unmount.
   const configLinkNoted = useRef(false);
   useEffect(() => {
-    const { slug, ignores } = configLink;
+    const { slug, ignores, unstored } = configLink;
+    if (unstored !== null && !configLinkNoted.current) {
+      configLinkNoted.current = true;
+      console.info(
+        `Trace: this deployment has no config store; the link's config ${unstored} is ignored.`
+      );
+    }
     if (slug === null) return;
     if (ignores.length > 0 && !configLinkNoted.current) {
       configLinkNoted.current = true;
