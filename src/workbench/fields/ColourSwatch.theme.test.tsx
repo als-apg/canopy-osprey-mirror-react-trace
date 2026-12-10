@@ -69,4 +69,16 @@ describe('ColourSwatch with a theme colour', () => {
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe('#ff8800');
   });
+
+  it('a theme colour never puts a value attribute on the input', () => {
+    paintSwatches('');
+    const error = vi.spyOn(console, 'error');
+    const warn = vi.spyOn(console, 'warn');
+    const { input, swatch } = mount('var(--cds-text-primary)');
+    expect(input.getAttribute('value')).toBeNull();
+    fireEvent.click(swatch);
+    expect(input.getAttribute('value')).toBeNull();
+    expect(error).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
 });

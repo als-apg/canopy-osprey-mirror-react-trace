@@ -1,11 +1,12 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  ALLOW_FILE,
   DEFAULT_FILES,
   GUARDED_TREES,
   NAMED_COLOURS,
@@ -300,6 +301,15 @@ describe('guarded trees', () => {
     expect(keys.slice(0, DEFAULT_FILES.length)).toEqual(DEFAULT_FILES.map(keyOf));
     expect(keys).toEqual(expect.arrayContaining(treeFiles(GUARDED_TREES[0])));
     expect(keys.some((key: string) => /\.test\.tsx?$/.test(key))).toBe(false);
+  });
+
+  // The same check as a no-argument run, so `vitest run` alone holds the rule.
+  it("the repository's own chrome passes the no-argument run", () => {
+    const result = check(defaultFiles(), {
+      full: true,
+      allowText: readFileSync(ALLOW_FILE, 'utf8'),
+    });
+    expect(result.errors).toEqual([]);
   });
 });
 
