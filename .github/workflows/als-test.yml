@@ -1,0 +1,88 @@
+# ALS build, not for upstream. The lockfile names an ALS build of the Canopy
+# SDK (`0.3.1-als.N`) that no registry serves, so Test and Lint & Format fail
+# at `pnpm install` on this repository. This job installs that SDK from the
+# packs of the matching release of als-apg/canopy-osprey-mirror-sdk-js, as
+# the payload build does, and then runs the repository's own commands.
+name: ALS Test
+
+on:
+  push:
+    branches: [osprey]
+  pull_request:
+    branches: [osprey]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test, lint, format, typecheck
+    runs-on: ubuntu-latest
+    env:
+      SDK_REPO: als-apg/canopy-osprey-mirror-sdk-js
+      HUSKY: '0'
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        with:
+          node-version: '22'
+
+      - name: Fetch and verify the SDK packs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(node -p "require('./package.json').dependencies['@slaclab/canopy-client']")"
+          echo "SDK $version"
+          SDK_PACKS="$RUNNER_TEMP/sdk-packs"
+          echo "SDK_PACKS=$SDK_PACKS" >> "$GITHUB_ENV"
+          mkdir -p "$SDK_PACKS"
+          gh release download "v$version" -R "$SDK_REPO" -D "$SDK_PACKS" \
+            -p SHA512SUMS -p 'slaclab-canopy-*.tgz'
+          cd "$SDK_PACKS"
+          sha512sum -c SHA512SUMS
+          ls slaclab-canopy-*.tgz
+
+      # Every @slaclab/canopy-* package is overridden by its pack, so the
+      # lockfile is re-resolved, not frozen. No package scripts run.
+      - name: Install dependencies
+        run: |
+          : > .npmrc
+          names=()
+          {
+            echo
+            echo "overrides:"
+            for pack in "$SDK_PACKS"/slaclab-canopy-*.tgz; do
+              name="$(basename "$pack")"
+              name="${name#slaclab-}"
+              name="${name%%-[0-9]*.tgz}"
+              names+=("$name")
+              echo "  '@slaclab/$name': file:$pack"
+            done
+            echo
+            echo "minimumReleaseAgeExclude:"
+            for name in "${names[@]}"; do
+              echo "  - '@slaclab/$name'"
+            done
+          } >> pnpm-workspace.yaml
+          env -u TRACE pnpm install --no-frozen-lockfile --ignore-scripts --ignore-pnpmfile
+
+      - name: Test
+        run: env -u TRACE pnpm test
+
+      - name: Lint
+        run: env -u TRACE pnpm run lint
+
+      - name: Format
+        run: env -u TRACE pnpm run format:check
+
+      - name: Typecheck
+        run: env -u TRACE pnpm run typecheck

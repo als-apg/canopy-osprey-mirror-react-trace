@@ -183,6 +183,27 @@ describe.each([
   });
 });
 
+describe('Config store without a config store', () => {
+  const ids = (configStore?: boolean) =>
+    traceActions({
+      handlers: handlers(),
+      capabilities: traceCapabilities({ elog: true, configStore }),
+      embedded: false,
+      bugUrl: 'b',
+      docsUrl: 'd',
+    }).map((a) => a.id);
+
+  it('is hidden when the build has no config store', () => {
+    expect(ids(false)).not.toContain('config-store');
+    expect(ids(false)).toContain('save');
+  });
+
+  it('is there when the build has one, and by default', () => {
+    expect(ids(true)).toContain('config-store');
+    expect(ids()).toContain('config-store');
+  });
+});
+
 describe('Post to e-log without a logbook', () => {
   it.each([false, true])('is hidden, not disabled (embedded=%s)', (embedded) => {
     setup({ embedded, elog: false });

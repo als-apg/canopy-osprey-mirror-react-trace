@@ -1,6 +1,13 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
-import { saveConfig, getConfig, listConfigs, updateConfig, deleteConfig } from './magpie';
+import {
+  saveConfig,
+  getConfig,
+  listConfigs,
+  updateConfig,
+  deleteConfig,
+  getSiteSettings,
+} from './magpie';
 import { CanopyError } from './client';
 
 // A real Response: the SDK's canopyFetch reads the body as text.
@@ -23,6 +30,22 @@ function spyFetch(body: unknown, ok = true, status = 200) {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+describe('getSiteSettings', () => {
+  it('reads the settings document when the build has a config store', async () => {
+    const { captured } = spyFetch({ plot: {} });
+    await expect(getSiteSettings()).resolves.toEqual({ plot: {} });
+    expect(captured.url).toBe('/magpie/v1/settings/trace');
+  });
+
+  it('resolves null without a request when the build has none', async () => {
+    vi.stubEnv('VITE_CANOPY_CONFIG_STORE', 'off');
+    const { mock } = spyFetch({ plot: {} });
+    await expect(getSiteSettings()).resolves.toBeNull();
+    expect(mock).not.toHaveBeenCalled();
+  });
 });
 
 describe('saveConfig', () => {

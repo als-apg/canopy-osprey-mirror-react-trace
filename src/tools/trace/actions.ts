@@ -9,7 +9,8 @@
 // table of its own.
 //
 // Post to e-log is *hidden* when the deployment has no logbook (the `elog`
-// capability); any other action that is temporarily unusable stays visible
+// capability), and Config store when the build has no config store (the
+// `configStore` capability); any other action that is temporarily unusable stays visible
 // and is *disabled with its reason*, supplied by the caller.
 //
 // Under the host bar (a host that draws the tool's tile bar) the report
@@ -177,7 +178,7 @@ export const TRACE_ACTION_SPECS: Readonly<
 
 export interface TraceActionsOptions extends StandardActionsOptions {
   handlers: TraceActionHandlers;
-  /** Trace's capability record; `elog: false` hides Post to e-log. */
+  /** Trace's capability record; `elog: false` hides Post to e-log, `configStore: false` Config store. */
   capabilities: TraceCapabilities;
   /** Reasons an action is temporarily unusable; such an action stays visible, disabled. */
   disabled?: Partial<Record<TraceActionId, string | false>>;
@@ -199,6 +200,8 @@ export function traceActions(options: TraceActionsOptions): Action[] {
     hidden: (id) =>
       // No logbook, no Post to e-log.
       (id === 'post-elog' && !capabilities.elog) ||
+      // No config store, no Config store.
+      (id === 'config-store' && !capabilities.configStore) ||
       // The view-mode toggle exists only in the host's tile bar, with a mode
       // to toggle; standalone the plot area's Tab view / Grid view pair is it.
       (id === 'view-mode' && !(hostBar && viewMode !== undefined)),

@@ -359,7 +359,12 @@ describe('dot shape', () => {
 
 describe('traceCapabilities', () => {
   it('elog passes through', () => {
-    expect(traceCapabilities({ elog: true })).toEqual({ elog: true });
-    expect(traceCapabilities({ elog: false })).toEqual({ elog: false });
+    expect(traceCapabilities({ elog: true }).elog).toBe(true);
+    expect(traceCapabilities({ elog: false }).elog).toBe(false);
+  });
+
+  it('configStore passes through, on by default', () => {
+    expect(traceCapabilities({ elog: true })).toEqual({ elog: true, configStore: true });
+    expect(traceCapabilities({ elog: true, configStore: false }).configStore).toBe(false);
   });
 });

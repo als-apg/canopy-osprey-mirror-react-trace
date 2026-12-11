@@ -10,10 +10,12 @@
 // `var(--cds-text-primary)`) is given to the swatch as is, and the input gets
 // the colour the swatch shows, read back as `#rrggbb` after layout and again
 // when the picker opens, so the picker starts at that colour. The input is
-// one element throughout: replacing it when the value changes form would take
-// keyboard focus with it (primary+Z in the sidebar then misses the edit).
+// uncontrolled: its value is set after layout, so it never holds a colour of
+// ours, only the field's value or the one the swatch shows. It is one element
+// throughout: replacing it when the value changes form would take keyboard
+// focus with it (primary+Z in the sidebar then misses the edit).
 
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 
 const HEX = /^#[0-9a-f]{6}$/i;
 
@@ -60,12 +62,12 @@ export function ColourSwatch({
   const inputRef = useRef<HTMLInputElement>(null);
   const swatchRef = useRef<HTMLButtonElement>(null);
   const isHex = HEX.test(value);
-  // The colour a non-hex value paints the swatch with, as #rrggbb.
-  const [shown, setShown] = useState('#000000');
+  // The input holds the value, or for a non-hex value the colour it paints
+  // the swatch with, as #rrggbb; unreadable leaves the input as it is.
   useLayoutEffect(() => {
-    if (isHex) return;
-    const hex = shownHex(swatchRef.current);
-    if (hex !== null) setShown(hex);
+    const input = inputRef.current;
+    if (!input) return;
+    input.value = isHex ? value : (shownHex(swatchRef.current) ?? input.value);
   }, [isHex, value]);
   const openPicker = () => {
     const input = inputRef.current;
@@ -73,10 +75,7 @@ export function ColourSwatch({
     if (!isHex) {
       // The theme may have changed since layout: start at what is shown now.
       const hex = shownHex(swatchRef.current);
-      if (hex !== null) {
-        setShown(hex);
-        input.value = hex;
-      }
+      if (hex !== null) input.value = hex;
     }
     if (typeof input.showPicker === 'function') {
       try {
@@ -95,7 +94,6 @@ export function ColourSwatch({
       <input
         ref={inputRef}
         type="color"
-        value={isHex ? value : shown}
         onChange={(e) => onChange(e.target.value)}
         disabled={disabled}
         tabIndex={-1}

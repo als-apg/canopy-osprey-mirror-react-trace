@@ -229,6 +229,23 @@ describe('a ?config= link', () => {
     expect(window.location.search).toBe('?embedded=true&config=abc123');
   });
 
+  it('is ignored with one console.info when the build has no config store', () => {
+    vi.stubEnv('VITE_CANOPY_CONFIG_STORE', 'off');
+    try {
+      openAt('?config=abc123&pv=SIM:A');
+      mount({ strict: true });
+      expect(configCalls).toEqual([]);
+      expect(info).toHaveBeenCalledTimes(1);
+      expect(String(info.mock.calls[0][0])).toContain('abc123');
+      expect(String(info.mock.calls[0][0])).toContain('no config store');
+      expect(currentPlots()[0].traces.map((t) => t.pvName)).toEqual(['SIM:A']);
+      expect(window.location.search).toBe('?config=abc123&pv=SIM:A');
+      expect(() => actionButton('Config store')).toThrow();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('does nothing without a slug', () => {
     openAt('?config=&pv=SIM:A');
     mount();

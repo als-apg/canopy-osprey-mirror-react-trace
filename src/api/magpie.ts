@@ -1,4 +1,5 @@
 import { canopyFetch } from './client';
+import { configStoreEnabled } from './configStore';
 import type { ConfigDTO, PagedResult } from './types';
 
 // The magpie config store is app-scoped: every path carries the consuming app,
@@ -69,9 +70,11 @@ export async function deleteConfig(slug: string): Promise<void> {
 /**
  * The site settings document (src/site), or null when there is none: magpie
  * answers 404 while it is unset, and any other failure (an error status, no
- * Canopy, an abort) counts as none too.
+ * Canopy, an abort) counts as none too. A build without a config store
+ * (`configStoreEnabled`) asks for none.
  */
 export async function getSiteSettings(signal?: AbortSignal): Promise<unknown> {
+  if (!configStoreEnabled()) return null;
   try {
     return await canopyFetch<unknown>(SETTINGS, { signal });
   } catch {
