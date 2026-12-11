@@ -153,6 +153,10 @@ export default defineConfig(({ mode }) => {
     },
     test: {
       passWithNoTests: true,
+      // Each test file runs in its own worker and imports its module tree
+      // cold, and some cases start a Node process. In a full parallel run on
+      // a busy host that alone can pass vitest's 5 s default.
+      testTimeout: 30_000,
       // Node >= 25 ships a global localStorage that shadows jsdom's; turn it
       // off in the test workers so the tests see jsdom's Storage.
       execArgv: ['--no-experimental-webstorage'],
