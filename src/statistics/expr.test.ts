@@ -222,7 +222,9 @@ describe('on the oracle frame, stats.ts and the language agree', () => {
     pass(); // warm up the JIT
     const start = performance.now();
     pass();
-    expect(performance.now() - start).toBeLessThan(50);
+    // Under 50 ms on an idle machine. The bound catches a pass that grows
+    // worse than linear in the rows, not the load of a parallel test run.
+    expect(performance.now() - start).toBeLessThan(500);
   });
 });
 
