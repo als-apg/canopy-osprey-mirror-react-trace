@@ -25,6 +25,11 @@ import {
 
 const SCRIPT = fileURLToPath(new URL('./check-chrome-literals.mjs', import.meta.url));
 
+// A command-line case starts a Node process that loads TypeScript. In a full
+// parallel run on a busy host one start can take seconds, so these cases get
+// more than vitest's 5 s default.
+const PROCESS_TIMEOUT = 30_000;
+
 // Fixture input: file name -> text. `check` reads through `read`, so no
 // fixture ever touches the working tree.
 const FIXTURES: Record<string, string> = {
@@ -391,7 +396,7 @@ describe('workbench import allow-list (lint)', () => {
   });
 });
 
-describe('command line', () => {
+describe('command line', { timeout: PROCESS_TIMEOUT }, () => {
   const cli = (...args: string[]) =>
     spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', cwd: '/' });
 
@@ -577,7 +582,7 @@ describe('check reads the syntax from the extension', () => {
   });
 });
 
-describe('command line, by file type', () => {
+describe('command line, by file type', { timeout: PROCESS_TIMEOUT }, () => {
   let dir: string;
   beforeAll(() => {
     dir = mkdtempSync(path.join(os.tmpdir(), 'chrome-literals-cli-'));
@@ -761,7 +766,7 @@ describe('colour functions and colour names', () => {
     });
   });
 
-  it('fails check() and the command line for them', () => {
+  it('fails check() and the command line for them', { timeout: PROCESS_TIMEOUT }, () => {
     const files: Record<string, string> = {
       'Name.css': '.a {\n  color: red;\n}\n',
       'Fn.tsx': "export const o = { color: 'rgb(1, 2, 3)' };\n",
