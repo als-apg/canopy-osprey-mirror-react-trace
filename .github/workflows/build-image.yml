@@ -17,7 +17,7 @@ concurrency:
 jobs:
   build-image:
     name: Build and publish GHCR image
-    uses: slaclab/swapps-ci-helpers/.github/workflows/build-ghcr-image.yml@ab0c25cb9b7ee308b967e43bcd885ed15b179b1f # v1.1.7
+    uses: slaclab/swapps-ci-helpers/.github/workflows/build-ghcr-image.yml@9981c0e24b671a3e3e013a9245454bf8b8f91168 # v1.1.9
     permissions:
       contents: read
       packages: write
