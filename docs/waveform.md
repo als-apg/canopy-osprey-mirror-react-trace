@@ -175,6 +175,48 @@ panel, the Metrics editor and the expression language are described on the
 In the URL `stats=1` turns the panel on, `dist=1` the distribution block,
 and repeated `m=` keys carry the metric list when it differs from the default.
 
+## Curves from the host page { #host-curves }
+
+A page that embeds Waveform can draw its own curves in it: a result it
+computed, or a waveform no channel carries. A curve named `host:<id>` is a
+_host curve_, where `<id>` is 1 to 64 letters, digits, `_`, `.` or `-`. You
+use the name wherever a PV goes, in `pv`, `ref` or `xs`, and mix host curves
+with PVs freely. The tool never asks the control system for a host curve. The
+host posts its frames:
+
+```js
+frame.contentWindow.postMessage(
+  {
+    type: 'canopy:waveform-frames',
+    frames: [
+      { id: 'kicker', values: [0.1, 0.4, 0.2], unit: 'A' },
+      { id: 't', values: [-2, 0, 2], unit: 'µs' },
+    ],
+  },
+  location.origin
+);
+```
+
+Each entry is one new frame of its curve, exactly as a new reading is of a
+PV, so persistence, averaging, the rolling mean, Δ, statistics and export
+treat a host curve like any other. `values` is a list of numbers or a numeric
+typed array of at most 1,000,000 elements. `unit` is optional and stays until
+an entry gives another; a host curve without one has no unit. A host curve
+given as `xs` places the elements, for example on a time axis the host knows
+and no channel carries; label the axis with `xl`.
+
+The tool keeps the newest frame of each host curve, for up to 32 curves, so
+the host need not wait for the tool to ask: answer `canopy:trace-ready` with
+your newest frames and post each new one after that. Until its first frame
+arrives a host curve's card reads **waiting for the host**. An entry that
+does not fit (an id outside the pattern, values that are not all numbers, too
+many elements) is dropped and the others in the message are drawn. The
+message follows the rule of every host message: the tool takes it only when
+the page is opened with `embedded=true` and the message comes from the
+embedding page at the tool's own origin
+([Embedding in a host](workbench.md#embedding)). On a page that is not
+embedded a host curve stays waiting.
+
 ## What the canvas tells you
 
 When nothing can be drawn, the canvas shows the first of these messages that

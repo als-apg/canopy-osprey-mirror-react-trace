@@ -112,7 +112,7 @@ lists (Trace: **Add formula**, **Add axis**).
 
 ## Embedding in a host { #embedding }
 
-A host page can embed a tool in an iframe of the same origin. Two query keys
+A host page can embed a tool in an iframe of the same origin. Three query keys
 on the iframe's URL tell the tool how it is embedded; the tool reads them once
 when it loads:
 
@@ -127,8 +127,14 @@ when it loads:
   so the host can draw and invoke them. Trace's counter still shows, alone,
   above the panel and canvas. Trace's **Search PVs…** and **Config store…**
   go in the host's menu.
+- `side=0` (only together with `embedded=true`): the properties panel opens
+  collapsed to its rail, for a tile too narrow to hold the panel and the
+  plot. It applies only while the browser has no arrangement stored for the
+  page. Once the operator expands, collapses or resizes the panel, that
+  choice is stored and opens the next time, and the key itself stores
+  nothing.
 
-The tool and the host talk through nine messages. Every message is posted
+The tool and the host talk through ten messages. Every message is posted
 with `postMessage` at the page's own origin, and the tool accepts a message
 only when it comes from `window.parent` at that same origin.
 
@@ -143,6 +149,7 @@ only when it comes from `window.parent` at that same origin.
 | `canopy:trace-theme`      | host → tool | `embedded=true`: after `canopy:trace-ready` and when the host theme changes | `mode` (`light` or `dark`); `theme` (optional host theme id, ignored when invalid); `series` (optional)    |
 | `canopy:trace-query`      | tool → host | `embedded=true`: 500 ms after the last change to Trace's first plot         | `query` (Trace's link query, no leading `?`)                                                               |
 | `canopy:trace-open`       | tool → host | `embedded=true`: the operator opens another tool                            | `tool` (registry id); `query` (that tool's query, no leading `?`)                                          |
+| `canopy:waveform-frames`  | host → tool | `embedded=true`, Waveform only: the host has a new frame of a host curve    | `frames`: a list of `{id, values, unit?}` ([Curves from the host page](waveform.md#host-curves))           |
 
 `series` of `canopy:trace-theme` carries the host theme's chart colours:
 `{light: [...], dark: [...]}`, two lists of colour literals (hex, `rgb()` or

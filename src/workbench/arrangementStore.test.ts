@@ -244,3 +244,49 @@ describe('writes', () => {
     expect(() => store.flush()).not.toThrow();
   });
 });
+
+describe('opening collapsed when the page asks for it (side=0)', () => {
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('opens collapsed with nothing stored, and writes nothing', () => {
+    const store = createArrangementStore({ collapsedByDefault: true });
+    expect(store.initial).toEqual({ ...DEFAULT_ARRANGEMENT, collapsed: true });
+    store.flush();
+    vi.runAllTimers();
+    expect(stored()).toBeNull();
+  });
+
+  it('keeps a stored arrangement, expanded or collapsed', () => {
+    seed({ ...SAVED, collapsed: false });
+    expect(createArrangementStore({ collapsedByDefault: true }).initial.collapsed).toBe(false);
+  });
+
+  it('opens collapsed over a corrupt value, which is removed', () => {
+    seed('{not json');
+    expect(createArrangementStore({ collapsedByDefault: true }).initial.collapsed).toBe(true);
+    expect(stored()).toBeNull();
+  });
+
+  it('reads the request from the page keys: embedded=true and side=0', () => {
+    window.history.replaceState(null, '', '/?embedded=true&side=0');
+    expect(createArrangementStore().initial.collapsed).toBe(true);
+    window.history.replaceState(null, '', '/?side=0');
+    expect(createArrangementStore().initial.collapsed).toBe(false);
+    window.history.replaceState(null, '', '/?embedded=true&side=1');
+    expect(createArrangementStore().initial.collapsed).toBe(false);
+  });
+
+  it('remembers the operator expanding the panel', () => {
+    window.history.replaceState(null, '', '/?embedded=true&side=0');
+    const store = createArrangementStore();
+    store.write({ collapsed: false });
+    store.flush();
+    expect(createArrangementStore().initial.collapsed).toBe(false);
+  });
+
+  it('loadArrangement stays expanded by default', () => {
+    expect(loadArrangement(window.localStorage, ARRANGEMENT_BASE_KEY)).toEqual(DEFAULT_ARRANGEMENT);
+  });
+});

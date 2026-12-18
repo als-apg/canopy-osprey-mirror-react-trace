@@ -5,6 +5,7 @@ import {
   CANVAS_NONE_DRAWABLE,
   CANVAS_WAITING,
   ELEMENT_LABEL,
+  HOST_WAITING,
   META_MISSING,
   META_WAITING,
   NOT_IN_SNAPSHOT,
@@ -184,6 +185,18 @@ describe('live row status and chips', () => {
       input({ state: state({ pvs: [A] }), meta, rings: { [A]: ring(null, { connected: false }) } })
     );
     expect(m.live[0]).toMatchObject({ status: 'error', chip: 'disconnected', drawable: false });
+  });
+
+  it('reads a host curve without a frame as waiting for the host, not as an error', () => {
+    const H = 'host:kicker';
+    const m = deriveWaveformModel(
+      input({
+        state: state({ pvs: [H] }),
+        meta: { [H]: { egu: '' } },
+        rings: { [H]: ring(null, { connected: false }) },
+      })
+    );
+    expect(m.live[0]).toMatchObject({ status: 'pending', chip: HOST_WAITING, drawable: false });
   });
 
   it('reads a connected empty array as an informational "empty"', () => {

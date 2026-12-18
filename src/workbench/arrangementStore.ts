@@ -16,8 +16,14 @@
 // Pending writes are flushed on `pagehide` (while connected) and on
 // disconnect.
 //
+// With nothing stored (or a corrupt value), `initial` is the defaults, and
+// collapsed when the page asks for that (`side=0`, embedding.ts). That is only
+// the opening picture: it is written by no one until a gesture.
+//
 // A stored value is validated on read; a corrupt one yields the defaults and
 // is removed at mount. `readArrangement` is the pure reader (no side effects).
+
+import { sideCollapsedPage } from './embedding';
 
 export interface Arrangement {
   v: 1;
@@ -79,24 +85,27 @@ function sanitize(patch: ArrangementPatch): ArrangementPatch {
   return out;
 }
 
-type Read = { value: Arrangement; corrupt: boolean };
+/** `stored`: the key holds a valid arrangement. */
+type Read = { value: Arrangement; corrupt: boolean; stored: boolean };
 
 function readRaw(storage: Storage | null, key: string): Read {
   let raw: string | null;
   try {
     raw = storage?.getItem(key) ?? null;
   } catch {
-    return { value: DEFAULT_ARRANGEMENT, corrupt: false };
+    return { value: DEFAULT_ARRANGEMENT, corrupt: false, stored: false };
   }
-  if (raw === null) return { value: DEFAULT_ARRANGEMENT, corrupt: false };
+  if (raw === null) return { value: DEFAULT_ARRANGEMENT, corrupt: false, stored: false };
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return { value: DEFAULT_ARRANGEMENT, corrupt: true };
+    return { value: DEFAULT_ARRANGEMENT, corrupt: true, stored: false };
   }
   const value = validate(parsed);
-  return value === null ? { value: DEFAULT_ARRANGEMENT, corrupt: true } : { value, corrupt: false };
+  return value === null
+    ? { value: DEFAULT_ARRANGEMENT, corrupt: true, stored: false }
+    : { value, corrupt: false, stored: true };
 }
 
 /** Pure reader: the stored arrangement, or the defaults when absent or corrupt. */
@@ -104,9 +113,16 @@ export function readArrangement(storage: Storage | null, key: string): Arrangeme
   return readRaw(storage, key).value;
 }
 
-/** Mount-time reader: like `readArrangement`, but removes a corrupt value. */
-export function loadArrangement(storage: Storage | null, key: string): Arrangement {
-  const { value, corrupt } = readRaw(storage, key);
+/**
+ * Mount-time reader: like `readArrangement`, but removes a corrupt value, and
+ * with nothing usable stored opens collapsed when `collapsedByDefault`.
+ */
+export function loadArrangement(
+  storage: Storage | null,
+  key: string,
+  collapsedByDefault = false
+): Arrangement {
+  const { value, corrupt, stored } = readRaw(storage, key);
   if (corrupt) {
     try {
       storage?.removeItem(key);
@@ -114,7 +130,7 @@ export function loadArrangement(storage: Storage | null, key: string): Arrangeme
       // Storage unavailable: nothing to clean.
     }
   }
-  return value;
+  return !stored && collapsedByDefault ? { ...value, collapsed: true } : value;
 }
 
 // --- the store ----------------------------------------------------------------
@@ -137,6 +153,12 @@ export interface ArrangementStoreOptions {
   debounceMs?: number;
   /** The window whose `pagehide` flushes; defaults to the global window. */
   win?: Window;
+  /** Open collapsed when nothing is stored; by default what the page asks for (`side=0`). */
+  collapsedByDefault?: boolean;
+}
+
+function pageAsksCollapsed(): boolean {
+  return typeof window !== 'undefined' && sideCollapsedPage();
 }
 
 function defaultStorage(): Storage | null {
@@ -152,7 +174,7 @@ export function createArrangementStore(options: ArrangementStoreOptions = {}): A
   const key = options.key ?? arrangementKey();
   const debounceMs = options.debounceMs ?? WRITE_DEBOUNCE_MS;
   const win = options.win ?? (typeof window === 'undefined' ? undefined : window);
-  const initial = loadArrangement(storage, key);
+  const initial = loadArrangement(storage, key, options.collapsedByDefault ?? pageAsksCollapsed());
 
   let pending: ArrangementPatch | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
