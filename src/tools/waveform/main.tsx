@@ -1,7 +1,8 @@
 // The Waveform tool's app entry (waveform.html), the third page beside
 // Trace's index.html and correlation.html in the same build. It opens with the
 // state its URL query carries (query.ts) and, while embedded, reports state
-// changes back to the host (stateOut.ts) over Trace's bridge.
+// changes back to the host (stateOut.ts) over Trace's bridge, and draws the
+// curves the host posts to it (hostCurves.ts).
 
 import '../../bootstrap';
 import { StrictMode } from 'react';
@@ -11,6 +12,7 @@ import { CanopyProvider } from '@slaclab/canopy-react';
 import { canopyConnection } from '../../api/connection';
 import { WaveformApp } from './App';
 import { hareServiceOptions } from '../shared/canopyServices';
+import { HostCurveSource, installHostFrames, withHostCurves } from './hostCurves';
 import { startPage } from '../../site/load';
 
 // The page's one Hare connection, opened once (outside React so StrictMode's
@@ -18,12 +20,18 @@ import { startPage } from '../../site/load';
 const hare = new HarePVService(hareServiceOptions());
 hare.connect();
 
+// The curves the embedding page supplies itself (`host:<id>`): heard from the
+// first message on, so a frame the host posts before the first render is kept.
+const hostCurves = new HostCurveSource();
+installHostFrames(hostCurves);
+const service = withHostCurves(hare, hostCurves);
+
 // The site defaults first (src/site), so the first render opens with them.
 void startPage(() =>
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <CanopyProvider connection={canopyConnection}>
-        <WaveformApp hare={hare} />
+        <WaveformApp hare={service} />
       </CanopyProvider>
     </StrictMode>
   )

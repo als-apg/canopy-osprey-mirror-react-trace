@@ -40,6 +40,7 @@
 
 import type { RowStatus } from '../../workbench/types';
 import { ringCapacity } from './frames';
+import { isHostCurve } from './hostCurves';
 import type { WaveformState } from './query';
 
 /**
@@ -194,6 +195,18 @@ export const ROLLING_COLLECTING = 'collecting';
 export const LENGTH_MISMATCH = 'length mismatch';
 /** A PV in its metadata window: the axis unit waits for it. */
 export const META_WAITING = 'waiting for metadata';
+/** A host curve without a frame yet: the host has not posted one. */
+export const HOST_WAITING = 'waiting for the host';
+
+/**
+ * How a curve without a connection reads before its first frame: a PV is
+ * disconnected, an error; a host curve is waiting for the host's first frame.
+ */
+function unconnected(pv: string): { status: RowStatus; chip: string } {
+  return isHostCurve(pv)
+    ? { status: 'pending', chip: HOST_WAITING }
+    : { status: 'error', chip: 'disconnected' };
+}
 /** A PV whose metadata window ended with nothing reported. */
 export const META_MISSING = 'no metadata';
 
@@ -304,8 +317,8 @@ export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
       chip = STRING_WAVEFORM;
       message = stringWaveformMessage(ref.pv);
     } else if (length === null) {
-      status = summary !== undefined && !summary.connected ? 'error' : 'pending';
-      chip = summary !== undefined && !summary.connected ? 'disconnected' : null;
+      if (summary !== undefined && !summary.connected) ({ status, chip } = unconnected(ref.pv));
+      else status = 'pending';
       // A hidden reference has no listener: its window says nothing about it.
       const gate = hidden ? null : metaGate(ref.pv);
       if (gate === 'waiting') chip = META_WAITING;
@@ -405,8 +418,7 @@ export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
       return row;
     }
     if (!summary.connected) {
-      row.status = 'error';
-      row.chip = 'disconnected';
+      Object.assign(row, unconnected(pv));
       return row;
     }
     if (summary.numeric === false) {
@@ -485,7 +497,7 @@ export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
     if (summary === undefined || (summary.connected && length === null)) {
       chip = CANVAS_WAITING;
       status = 'pending';
-    } else if (!summary.connected) chip = 'disconnected';
+    } else if (!summary.connected) ({ status, chip } = unconnected(state.xs));
     else if (length === 0) chip = 'empty';
     else if (summary.numeric === false) chip = 'not numeric';
     else if (!candidates.has(length)) chip = `length ${length} matches no curve`;
