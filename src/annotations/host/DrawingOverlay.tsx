@@ -61,6 +61,8 @@ export interface DrawingRailForProps {
   view?: PlotView;
   /** Patches the plot's view settings in the tool's state. */
   onView?: (patch: Partial<PlotView>) => void;
+  /** Told how many columns the rail has (`railRight` gives the gutter it covers). */
+  onColumns?: (columns: number) => void;
 }
 
 /**
@@ -68,7 +70,7 @@ export interface DrawingRailForProps {
  * only when the document has a hide-all writer, the view toggles only with a
  * view and its writer. Nothing while the host's drawing tools are off.
  */
-export function DrawingRailFor({ host, focusRoot, view, onView }: DrawingRailForProps) {
+export function DrawingRailFor({ host, focusRoot, view, onView, onColumns }: DrawingRailForProps) {
   const { document: doc, config } = host;
   if (host.toolsOff) return null;
   return (
@@ -81,6 +83,7 @@ export function DrawingRailFor({ host, focusRoot, view, onView }: DrawingRailFor
       onView={onView}
       focusRoot={focusRoot}
       catalog={config.catalog}
+      onColumns={onColumns}
     />
   );
 }

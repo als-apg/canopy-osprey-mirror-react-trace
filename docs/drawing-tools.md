@@ -78,6 +78,11 @@ The drawing rail sits on the plot. Its tools stand in groups: lines
 (horizontal, vertical, trend), areas (time range, box), then measure and
 note. Hover any button for its name and key.
 
+The rail never leaves its plot. When the plot is too short for one column of
+buttons, as in a small tile or a grid cell, the rail wraps onto two or more
+columns of about equal height, and the groups keep their order: read down the
+first column, then the next.
+
 Pick a tool, then:
 
 - **Horizontal line**, **Vertical line** and **Note** place with one click.

@@ -487,8 +487,12 @@ describe('health line', () => {
       <WaveformPlot state={s} model={modelOf(s, {})} frames={frames({})} hare="connecting" />
     );
     expect(screen.getByTestId('waveform-health').textContent).toBe('Connecting to live data…');
-    rerender(<WaveformPlot state={s} model={modelOf(s, {})} frames={frames({})} hare="idle" />);
-    expect(screen.getByTestId('waveform-health').textContent).toBe('Not connected to live data');
+  });
+
+  it('shows no line while the page has no connection', () => {
+    const s = stateWith({});
+    render(<WaveformPlot state={s} model={modelOf(s, {})} frames={frames({})} hare="idle" />);
+    expect(screen.queryByTestId('waveform-health')).toBeNull();
   });
 });
 

@@ -15,6 +15,7 @@ import {
   toolCodeFragment,
   trailId,
   heldId,
+  waveformGridLeft,
   waveformPlotOption,
   type WaveformPlotFrames,
   type WaveformPlotInput,
@@ -72,6 +73,8 @@ interface Build {
   widthPx?: number;
   buffers?: WaveformPlotBuffers;
   rings?: Record<string, WaveformRingSummary>;
+  railRight?: number;
+  chartSize?: { width: number; height: number };
 }
 
 function input(b: Build = {}): WaveformPlotInput {
@@ -107,6 +110,10 @@ function input(b: Build = {}): WaveformPlotInput {
     widthPx: b.widthPx ?? 2000,
     theme: drawingThemeFor('dark'),
     ...(b.buffers ? { buffers: b.buffers } : {}),
+    ...(b.railRight !== undefined ? { railRight: b.railRight } : {}),
+    ...(b.chartSize ? { chartSize: b.chartSize } : {}),
+    // 10 px per character, so a test knows every entry's width.
+    measureText: (text) => text.length * 10,
   };
 }
 
@@ -318,6 +325,98 @@ describe('axes', () => {
     expect((o.legend as { show: boolean }).show).toBe(false);
     expect((o.yAxis as { splitLine: { show: boolean } }).splitLine.show).toBe(false);
     expect((o.xAxis as { axisPointer: { show: boolean } }).axisPointer.show).toBe(true);
+  });
+
+  it('the left gutter starts past the drawing rail', () => {
+    const left = (b: Build) => (waveformPlotOption(input(b)).grid as { left: number }).left;
+    expect(left({})).toBe(64);
+    expect(left({ railRight: 0 })).toBe(64);
+    // One column of buttons ends at 32, two at 58: the tick labels keep 56 px.
+    expect(left({ railRight: 32 })).toBe(88);
+    expect(left({ railRight: 58 })).toBe(114);
+    expect(waveformGridLeft(32)).toBe(88);
+  });
+
+  describe('the legend above the plot', () => {
+    interface LegendLike {
+      type: string;
+      width?: number;
+      top: number;
+    }
+    // Two entries: 32 px of icon and gap each, 80 px of text, 8 px between.
+    const two: Build = {
+      state: { pvs: ['WF:AAAAA', 'WF:BBBBB'] },
+      frames: { live: { 'WF:AAAAA': { frame: ramp(8) }, 'WF:BBBBB': { frame: ramp(8) } } },
+    };
+    const top = (b: Build) => (waveformPlotOption(input(b)).grid as { top: number }).top;
+    const legend = (b: Build) => waveformPlotOption(input(b)).legend as LegendLike;
+
+    it('is one row at ECharts’ own width while the chart is not measured', () => {
+      expect(top(two)).toBe(36);
+      expect(legend(two)).toMatchObject({ type: 'plain', top: 4 });
+      expect(legend(two).width).toBeUndefined();
+    });
+
+    it('is no wider than what keeps it clear of the rail on both sides', () => {
+      const size = { width: 500, height: 400 };
+      expect(legend({ ...two, chartSize: size, railRight: 32 }).width).toBe(500 - 2 * 40);
+      expect(legend({ ...two, chartSize: size, railRight: 58 }).width).toBe(500 - 2 * 66);
+      expect(legend({ ...two, chartSize: size }).width).toBe(500 - 2 * 5);
+    });
+
+    it('pushes the grid down a row for each row it wraps onto', () => {
+      // 232 px hold both entries (112 + 8 + 112); 231 px wrap the second.
+      const fits = { ...two, railRight: 32, chartSize: { width: 232 + 80, height: 400 } };
+      const wraps = { ...two, railRight: 32, chartSize: { width: 231 + 80, height: 400 } };
+      expect(top(fits)).toBe(36);
+      expect(top(wraps)).toBe(36 + 22);
+      expect(legend(wraps).type).toBe('plain');
+    });
+
+    it('pages on one row when its rows would take more than their share of the height', () => {
+      const short = { ...two, railRight: 32, chartSize: { width: 231 + 80, height: 100 } };
+      expect(legend(short).type).toBe('scroll');
+      expect(top(short)).toBe(36);
+    });
+
+    it('pages when an entry is wider than the room clear of the rail', () => {
+      // An entry is 112 px; with a rail the legend's width is the chart's less 80.
+      const at = (width: number) =>
+        legend({ ...two, railRight: 32, chartSize: { width, height: 400 } }).type;
+      expect(at(112 + 80)).toBe('plain');
+      expect(at(111 + 80)).toBe('scroll');
+    });
+
+    it('gives the Y axis unit a band of its own under a legend that reaches over it', () => {
+      // The unit "V" (10 px) is centred on the grid's left edge, 88 px in with
+      // a rail: a row of 232 px clears it in a chart of 232 + 2 × (88 + 5 + 8).
+      const unit: Build = {
+        ...two,
+        railRight: 32,
+        rings: { 'WF:AAAAA': ring(8), 'WF:BBBBB': ring(8) },
+      };
+      const withUnit = (width: number): WaveformPlotInput => {
+        const base = input({ ...unit, chartSize: { width, height: 400 } });
+        return { ...base, model: { ...base.model, unit: 'V' } };
+      };
+      const topOf = (i: WaveformPlotInput) => (waveformPlotOption(i).grid as { top: number }).top;
+      expect(topOf(withUnit(232 + 2 * 101))).toBe(36);
+      expect(topOf(withUnit(232 + 2 * 101 - 1))).toBe(36 + 16);
+      // Wrapped rows reach over the unit: a row's pitch per extra row, then the band.
+      expect(topOf(withUnit(231 + 80))).toBe(36 + 22 + 16);
+      // No unit, no band.
+      expect(top({ ...two, railRight: 32, chartSize: { width: 231 + 80, height: 400 } })).toBe(58);
+    });
+
+    it('leaves the grid alone when the legend is off', () => {
+      const off: Build = {
+        ...two,
+        state: { ...two.state, legend: false },
+        railRight: 32,
+        chartSize: { width: 200, height: 400 },
+      };
+      expect(top(off)).toBe(36);
+    });
   });
 
   it('the tooltip works without the crosshair, and hides on its own toggle', () => {

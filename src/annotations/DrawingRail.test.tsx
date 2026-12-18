@@ -220,12 +220,12 @@ describe('DrawingRail', () => {
       />
     );
     const rail = container.querySelector('[data-drawing-rail]')!;
-    const seq = [...rail.children]
-      .filter((el) => !el.hasAttribute('data-rail-tip'))
-      .map(
-        (el) =>
-          el.getAttribute('data-drawing-tool') ?? el.getAttribute('data-drawing-toggle') ?? '|'
-      );
+    const columns = [...rail.children].filter((el) => !el.hasAttribute('data-rail-tip'));
+    expect(columns).toHaveLength(1);
+    expect(rail.getAttribute('data-rail-columns')).toBe('1');
+    const seq = [...columns[0].children].map(
+      (el) => el.getAttribute('data-drawing-tool') ?? el.getAttribute('data-drawing-toggle') ?? '|'
+    );
     expect(seq).toEqual([
       'hline',
       'vline',
@@ -245,6 +245,65 @@ describe('DrawingRail', () => {
       '|',
       'hide',
     ]);
+  });
+
+  it('wraps onto columns in a plot too short for one, and says how many', () => {
+    // The plot box the rail is placed in is 260 px high.
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(260);
+    const onColumns = vi.fn();
+    const { container } = render(
+      <div>
+        <DrawingRail
+          catalog={BUILTIN_CATALOG}
+          prefs={DEFAULT_TOOL_PREFS}
+          onPrefs={() => {}}
+          onHiddenChange={() => {}}
+          view={{ tooltip: true, drag: 'pan' }}
+          onView={() => {}}
+          onColumns={onColumns}
+        />
+      </div>
+    );
+    const rail = container.querySelector('[data-drawing-rail]')!;
+    expect(rail.getAttribute('data-rail-columns')).toBe('2');
+    expect(rail.children).toHaveLength(2);
+    expect(onColumns).toHaveBeenLastCalledWith(2);
+    // Every button, once, in the rail's order; no column starts or ends with a separator.
+    const names = [...rail.querySelectorAll('button')].map(
+      (b) => b.getAttribute('data-drawing-tool') ?? b.getAttribute('data-drawing-toggle')
+    );
+    expect(names).toEqual([
+      'hline',
+      'vline',
+      'trend',
+      'trange',
+      'box',
+      'note',
+      'measure',
+      'magnet',
+      'stay',
+      'tooltip',
+      'drag',
+      'hide',
+    ]);
+    for (const column of rail.children) {
+      expect(column.firstElementChild!.tagName).toBe('BUTTON');
+      expect(column.lastElementChild!.tagName).toBe('BUTTON');
+    }
+  });
+
+  it('is one column where the plot is not measured, and says so', () => {
+    const onColumns = vi.fn();
+    render(
+      <DrawingRail
+        catalog={BUILTIN_CATALOG}
+        prefs={DEFAULT_TOOL_PREFS}
+        onPrefs={() => {}}
+        onColumns={onColumns}
+      />
+    );
+    expect(onColumns).toHaveBeenCalledTimes(1);
+    expect(onColumns).toHaveBeenCalledWith(1);
   });
 
   it('shows a tooltip after a short rest, and at once when moving along the rail', () => {

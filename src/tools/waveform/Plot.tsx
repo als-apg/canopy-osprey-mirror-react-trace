@@ -32,6 +32,9 @@
 //     drawing. A new drawing is stamped with the rendered x and Δ; while the
 //     chosen X source is not drawn yet the rail stays armed but a press
 //     places nothing, and the status line says why.
+//   - The rail never leaves the stage and nothing is drawn under it: it
+//     reports its columns (it wraps in a short stage), and the option's left
+//     gutter and legend follow its right edge.
 
 import { attachReadoutDrag, createReadoutDock, projectionArea } from '../../plot/readoutDock';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -39,6 +42,7 @@ import { init, type EChartsType } from 'echarts';
 import type { HareConnectionStatus } from '@slaclab/canopy-client';
 import { drawingThemeFor, type ChartDrawingTheme } from '../../annotationTheme';
 import { WAVEFORM_CATALOG } from '../../annotations/catalog';
+import { railRight } from '../../annotations/railMetrics';
 import type { HostConfig } from '../../annotations/catalog/types';
 import { VALUE_X_AXIS } from '../../annotations/catalog/xAxis';
 import { nearestPoint } from '../../plot/nearestPoint';
@@ -255,8 +259,13 @@ export function WaveformPlot({
   const chart = useRef<EChartsType | null>(null);
   const last = useRef<Published | null>(null);
   const buffers = useRef(new WaveformPlotBuffers());
-  // The chart host's CSS width (0 until first measured), for the sampling rule.
-  const [cssWidth, setCssWidth] = useState(0);
+  // The chart host's CSS size (0 until first measured): the width for the
+  // sampling rule, both for the legend's rows.
+  const [cssSize, setCssSize] = useState({ width: 0, height: 0 });
+  const cssWidth = cssSize.width;
+  // The drawing rail's columns; its right edge is where the left gutter starts.
+  const [railColumnCount, setRailColumnCount] = useState(1);
+  const railEdge = state.drawingTools === false ? 0 : railRight(railColumnCount);
   const onChartRef = useRef(onChart);
   useEffect(() => {
     onChartRef.current = onChart;
@@ -415,7 +424,7 @@ export function WaveformPlot({
         size = { w, h };
         instance.resize();
         if (laidOut.get() !== null) projection.finished();
-        setCssWidth(w);
+        setCssSize({ width: w, height: h });
       });
       ro.observe(el);
     }
@@ -446,6 +455,9 @@ export function WaveformPlot({
       theme: chartTheme,
       buffers: buffers.current,
       readoutDock,
+      railRight: railEdge,
+      chartSize: cssSize,
+      fontFamily,
     });
     if (fontFamily) option.textStyle = { fontFamily };
     const next: Published = {
@@ -454,7 +466,7 @@ export function WaveformPlot({
     };
     instance.setOption(option, setOptionArgs(last.current, next));
     last.current = next;
-  }, [state, model, frames, cssWidth, chartTheme, fontFamily, readoutDock]);
+  }, [state, model, frames, cssWidth, cssSize, railEdge, chartTheme, fontFamily, readoutDock]);
 
   // The statistics frame follows the publish; the strips tick on its clock.
   const statFrame = useMemo(
@@ -487,7 +499,13 @@ export function WaveformPlot({
           </div>
         )}
         <Layers host={drawingHost} />
-        <Rail host={drawingHost} focusRoot={focusStage} view={view} onView={onView} />
+        <Rail
+          host={drawingHost}
+          focusRoot={focusStage}
+          view={view}
+          onView={onView}
+          onColumns={setRailColumnCount}
+        />
       </div>
       <WaveformDrawingStatus
         host={drawingHost}

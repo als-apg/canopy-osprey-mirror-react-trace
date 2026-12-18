@@ -77,6 +77,13 @@ describe('WaveformHealthLine', () => {
     expect(line.textContent).toBe('Live data connected · history limited for TEST:WAVEFORM');
   });
 
+  it('shows nothing while the page has no connection, and the notice alone when there is one', () => {
+    const { rerender } = render(<WaveformHealthLine status="idle" />);
+    expect(screen.queryByTestId('waveform-health')).toBeNull();
+    rerender(<WaveformHealthLine status="idle" notice="history limited for host:a" />);
+    expect(screen.getByTestId('waveform-health').textContent).toBe('history limited for host:a');
+  });
+
   it('keeps its text and role while the connection is lost', () => {
     render(<WaveformHealthLine status="disconnected" />);
     const line = screen.getByTestId('waveform-health');
