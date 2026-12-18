@@ -3,6 +3,7 @@
 // each. The rules are listed in plotOption.ts.
 
 import { echartsLineType } from '../../curveStyle';
+import type { TextMeasurer } from '../../components/legendLayout';
 import type { ReadoutDock } from '../../plot/readoutDock';
 import { decimateInto, decimateXInto, freshIndex, hasNaN, WaveformPlotBuffers } from './decimate';
 import { elementSpan, type ElementSpan } from './frames';
@@ -75,6 +76,17 @@ export interface WaveformPlotInput {
   buffers?: WaveformPlotBuffers;
   /** The read-out dock (the plot's): the tooltip docks in a free corner and its grip moves it. */
   readoutDock?: ReadoutDock;
+  /**
+   * The x of the drawing rail's right edge when the plot shows one
+   * (`railRight`), so the grid and the legend clear it; 0 or absent without.
+   */
+  railRight?: number;
+  /** The chart's size in CSS px, for the legend's rows; absent or 0 = not measured, one row. */
+  chartSize?: { width: number; height: number };
+  /** The family the chart draws its text in (the host contract), for measuring the legend. */
+  fontFamily?: string;
+  /** Measures the legend's texts; the canvas by default. */
+  measureText?: TextMeasurer;
 }
 
 function own<T>(record: Readonly<Record<string, T>>, key: string): T | undefined {

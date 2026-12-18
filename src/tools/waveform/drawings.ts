@@ -21,13 +21,12 @@ import {
   readProjectionFrame,
   type GateInstance,
 } from '../../plot/projectionGate';
+import { WAVEFORM_GRID_INSETS } from './plotOption';
 
 /** The axis id every Waveform drawing names: the one y axis. */
 export const WAVEFORM_AXIS_ID = 'y';
 
-/** The insets of `waveformPlotOption`'s grid, the fallback when the model has no rect. */
-export const WAVEFORM_GRID_INSETS = { left: 64, right: 24, top: 36, bottom: 48 } as const;
-
+/** The fallback when the chart's model has no grid rect: the option's plain insets. */
 const LAYOUT: ProjectionLayout = {
   axisIndexMap: new Map([[WAVEFORM_AXIS_ID, 0]]),
   gridTop: WAVEFORM_GRID_INSETS.top,

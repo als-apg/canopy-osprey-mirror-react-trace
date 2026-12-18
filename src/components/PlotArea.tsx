@@ -42,7 +42,7 @@ import type { OverlayHandle } from '../annotations/AnnotationLayer';
 import type { Annotation } from '../annotations/model';
 import { AxisBadges } from '../tools/trace/plot/AxisBadges';
 import { DrawingRail } from '../annotations/DrawingRail';
-import { RAIL_RIGHT } from '../annotations/railMetrics';
+import { RAIL_RIGHT, railRight as railRightOf } from '../annotations/railMetrics';
 import { PlotTabName } from './PlotTabName';
 import { AxisMenu, TimeBandMenu } from '../tools/trace/plot/menus';
 import { BUILTIN_CATALOG } from '../annotations/catalog';
@@ -481,6 +481,10 @@ export function SinglePlot({
   // the drawing colours layered on (annotationTheme.ts).
   const { colorMode } = useColorMode();
   const theme = useDrawingTheme();
+  // The x of the rail's right edge. The rail wraps onto more columns in a plot
+  // too short for one, and says so.
+  const [railEdge, setRailEdge] = useState(RAIL_RIGHT);
+  const handleRailColumns = useCallback((columns: number) => setRailEdge(railRightOf(columns)), []);
   // The drawing rail mounts unless Display › Drawing tools is off or nothing
   // drives it; while it does, the left gutter widens so the outermost Y axis
   // name clears it, in the option and the hit-zones alike.
@@ -489,7 +493,7 @@ export function SinglePlot({
     (onAnnotationPrefs !== undefined ||
       onAnnotationsHidden !== undefined ||
       onPlotView !== undefined);
-  const railRight = railShown ? RAIL_RIGHT : 0;
+  const railRight = railShown ? railEdge : 0;
   // Embedded in a host tile (the page query does not change while mounted).
   const [embedded] = useState(isEmbedded);
   const visibleAxes = plot.axes.filter((a) => a.visible);
@@ -1505,6 +1509,7 @@ export function SinglePlot({
             focusRoot={focusPlotRoot}
             view={plotView}
             onView={onPlotView}
+            onColumns={handleRailColumns}
           />
         ) : (
           <DrawingRail
@@ -1515,6 +1520,7 @@ export function SinglePlot({
             view={plotView}
             onView={onPlotView}
             focusRoot={focusPlotRoot}
+            onColumns={handleRailColumns}
           />
         )}
         {contextMenuAxis && contextMenu?.kind === 'axis' && (

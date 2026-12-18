@@ -134,6 +134,11 @@ when it loads:
   choice is stored and opens the next time, and the key itself stores
   nothing.
 
+In a short tile the drawing rail wraps onto more columns instead of leaving
+the plot ([Drawing](drawing-tools.md#drawing)). When you want the whole width
+for the plot, hide the rail in the link
+([Hiding the rail](drawing-tools.md#hiding-the-rail)).
+
 The tool and the host talk through ten messages. Every message is posted
 with `postMessage` at the page's own origin, and the tool accepts a message
 only when it comes from `window.parent` at that same origin.

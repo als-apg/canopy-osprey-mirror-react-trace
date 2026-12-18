@@ -11,6 +11,7 @@ import {
   legendHeight,
   legendLayout,
   legendRowCount,
+  legendRowWidth,
   legendTextWidths,
 } from './legendLayout';
 
@@ -52,6 +53,21 @@ describe('legendRowCount', () => {
     const widths = entries(10, 140);
     const rows = [1600, 1400, 800, 590, 300, 280].map((w) => legendRowCount(widths, w));
     expect(rows).toEqual([1, 2, 2, 4, 5, 10]);
+  });
+});
+
+describe('legendRowWidth', () => {
+  it('is the entries side by side: 32 px of icon and gap each, 8 px between', () => {
+    expect(legendRowWidth([])).toBe(0);
+    expect(legendRowWidth([80])).toBe(112);
+    expect(legendRowWidth([80, 80])).toBe(232);
+  });
+
+  it('is the least inner width that keeps the entries on one row', () => {
+    const widths = [80, 40, 61.5];
+    const width = legendRowWidth(widths);
+    expect(legendRowCount(widths, width + 10)).toBe(1);
+    expect(legendRowCount(widths, width + 10 - 1)).toBe(2);
   });
 });
 
@@ -118,6 +134,12 @@ describe('legendTextWidths', () => {
     const fonts: string[] = [];
     legendTextWidths(['a'], undefined, (_, font) => (fonts.push(font), 1));
     expect(fonts).toEqual(['11px sans-serif']);
+  });
+
+  it('measures at another size when given one', () => {
+    const fonts: string[] = [];
+    legendTextWidths(['a'], 'IBM Plex Sans', (_, font) => (fonts.push(font), 1), 12);
+    expect(fonts).toEqual(['12px IBM Plex Sans']);
   });
 
   it('is null where text cannot be measured', () => {

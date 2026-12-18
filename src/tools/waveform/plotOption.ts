@@ -43,6 +43,15 @@
 //   - The reference draws dashed or as a shaded band; it is not drawn in Δ
 //     mode, where each live curve subtracts it (its own entry for a snapshot).
 //   - Only what the model marks drawable is drawn.
+//   - Nothing is drawn under the drawing rail: the grid's left gutter starts
+//     past the rail's right edge (`waveformGridLeft`), and the legend, centred
+//     above the plot, is no wider than what keeps it clear of the rail.
+//   - The legend never runs into the plot: a legend that wraps at the
+//     chart's width pushes the grid down a row per extra row, and one that
+//     would take more than its share of the height pages on one row instead
+//     (Trace's rule, components/legendLayout). The Y axis's unit, drawn
+//     above the grid's left edge, gets a band of its own under a legend that
+//     reaches over it.
 //
 //   - A curve's dash is Trace's pattern for the same wire value
 //     (`echartsLineType`), so a dash reads the same in every tool.
@@ -50,6 +59,14 @@
 // The chart source comes from this same builder: the option without
 // series, printed through `codeFragment` with data elided.
 
+import {
+  LEGEND_PADDING,
+  legendLayout,
+  legendRowWidth,
+  legendTextWidths,
+  ONE_ROW_LEGEND,
+  type LegendLayout,
+} from '../../components/legendLayout';
 import { tooltipOption } from '../../plot/readoutDock';
 import type { EChartsOption } from 'echarts';
 import { codeFragment } from '../codeFragment';
@@ -128,6 +145,9 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
     if (d.kind === 'trail' || d.kind === 'band-lo' || d.kind === 'band-hi') continue;
     if (!legendNames.includes(d.name)) legendNames.push(d.name);
   }
+  const railRight = input.railRight ?? 0;
+  const gridLeft = waveformGridLeft(railRight);
+  const legend = topLegend(legendNames, input, railRight, gridLeft);
 
   return {
     animation: false,
@@ -138,8 +158,10 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
       // a right-click reaches an entry (the signal's menu); a left-click
       // toggles nothing (Plot.tsx).
       ...LEGEND_MENU_OPTION,
-      top: 4,
-      textStyle: { color: theme.legend },
+      type: legend.layout.scroll ? 'scroll' : 'plain',
+      top: LEGEND_TOP,
+      ...(legend.width === undefined ? {} : { width: legend.width }),
+      textStyle: { color: theme.legend, fontSize: LEGEND_FONT_SIZE },
     },
     // The tooltip and the crosshair are independent: the axis pointers are the
     // crosshair, the strip's tooltip toggle shows or hides the read-out box.
@@ -151,7 +173,11 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
       borderColor: theme.tooltipBorder,
       textStyle: { color: theme.tooltipText },
     },
-    grid: { left: 64, right: 24, top: 36, bottom: 48 },
+    grid: {
+      ...WAVEFORM_GRID_INSETS,
+      left: gridLeft,
+      top: WAVEFORM_GRID_INSETS.top + legend.layout.extraInset + legend.unitBand,
+    },
     dataset: { dimensions: [X_COLUMN, ...drawn.map((d) => d.id)], source },
     xAxis: {
       type: 'value',
@@ -172,6 +198,87 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
     },
     series: quietLegendHover(series),
   } as EChartsOption;
+}
+
+// ------------------------------------------------------------------ layout
+
+/** The grid's insets without a drawing rail and with a legend of one row. */
+export const WAVEFORM_GRID_INSETS = { left: 64, right: 24, top: 36, bottom: 48 } as const;
+
+/** The room the Y axis's tick labels have between the rail (or the plot's edge) and the grid. */
+const Y_LABEL_ROOM = 56;
+
+/**
+ * The grid's left inset. The drawing rail floats over the left gutter, so
+ * with a rail whose right edge is at `railRight` the tick labels get their
+ * room to the right of it; without one the gutter is the plain inset.
+ */
+export function waveformGridLeft(railRight = 0): number {
+  return Math.max(WAVEFORM_GRID_INSETS.left, railRight + Y_LABEL_ROOM);
+}
+
+/** The legend's distance from the chart's top edge. */
+const LEGEND_TOP = 4;
+/** The legend's text size (ECharts' default, stated so the rows are measured at it). */
+const LEGEND_FONT_SIZE = 12;
+/** Between the drawing rail's right edge and the legend's nearest entry. */
+const LEGEND_RAIL_CLEARANCE = 8;
+
+/** Between the legend's last row and the Y axis's unit, when the row reaches over it. */
+const UNIT_BAND = 16;
+/** Between the unit and a legend entry beside it, on the same line. */
+const UNIT_CLEARANCE = 8;
+
+/** The legend above the plot, as the option draws it. */
+interface TopLegend {
+  /** The width the entries wrap in; absent while the chart is not measured. */
+  width?: number;
+  layout: LegendLayout;
+  /** What the grid's top inset grows by so the Y axis's unit clears the legend's last row. */
+  unitBand: number;
+}
+
+/**
+ * The legend above the plot in a chart of the input's size: the width its
+ * entries wrap in, and the rows they take there. The legend is centred on the
+ * chart, so the width leaves the rail's extent free on both sides. The Y
+ * axis's unit is drawn above the grid's left edge (`gridLeft`), on the line of
+ * the legend's last row: a legend that reaches that far gets the grid moved
+ * down by a band, so the two never share a line. Not measured (no size, no
+ * canvas) is one row at ECharts' own width.
+ */
+function topLegend(
+  names: readonly string[],
+  input: WaveformPlotInput,
+  railRight: number,
+  gridLeft: number
+): TopLegend {
+  const size = input.chartSize;
+  if (!input.state.legend || size === undefined || !(size.width > 0)) {
+    return { layout: ONE_ROW_LEGEND, unitBand: 0 };
+  }
+  const clear = railRight > 0 ? railRight + LEGEND_RAIL_CLEARANCE : LEGEND_PADDING;
+  const width = Math.max(0, Math.floor(size.width - 2 * clear));
+  const measured = legendTextWidths(
+    [...names, input.model.unit ?? ''],
+    input.fontFamily,
+    input.measureText,
+    LEGEND_FONT_SIZE
+  );
+  if (measured === null) return { width, layout: ONE_ROW_LEGEND, unitBand: 0 };
+  const widths = measured.slice(0, names.length);
+  const unitWidth = measured[names.length];
+  // `legendLayout` takes the chart's width and leaves the legend's padding out itself.
+  const wrapped = legendLayout(widths, width + 2 * LEGEND_PADDING, size.height);
+  // ECharts draws an entry wider than the row past the row's ends, which is
+  // where the rail is: such a legend pages, which clips it to its width.
+  const fits = widths.every((w) => legendRowWidth([w]) <= width);
+  const layout: LegendLayout = fits ? wrapped : { rows: 1, scroll: true, extraInset: 0 };
+  if (unitWidth === 0 || names.length === 0) return { width, layout, unitBand: 0 };
+  // One row that ends short of the unit on both sides shares its line with it.
+  const beside = size.width - 2 * (gridLeft + unitWidth / 2 + UNIT_CLEARANCE);
+  const besideUnit = layout.rows === 1 && !layout.scroll && legendRowWidth(widths) <= beside;
+  return { width, layout, unitBand: besideUnit ? 0 : UNIT_BAND };
 }
 
 // ------------------------------------------------------------ chart source

@@ -12,6 +12,11 @@
 // own groups: magnet and keep-drawing, the data tooltip and drag mode, then
 // hide-all.
 //
+// The rail stays inside the plot's box. In a plot too short for one column of
+// buttons it wraps onto as many columns as it needs (`railColumns`), and tells
+// the plot how many (`onColumns`), so the plot's left gutter can clear it
+// (`railRight`).
+//
 // Every button has a fast tooltip: its name, and its key when it has one
 // (Alt+H V L R B N M for the built-ins), shown beside the rail
 // {@link TIP_DELAY} ms after the pointer or focus arrives, and at once while
@@ -30,18 +35,21 @@
 // No colour literals here (src/annotations is literal-guarded): canopy/Carbon
 // variables only.
 import {
-  Fragment,
+  useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ComponentType,
   type CSSProperties,
+  type ReactElement,
+  type RefObject,
 } from 'react';
 import type { Catalog } from './catalog/types';
 import { stopNativeEvents } from '../plot/geometry';
-import { RAIL_LEFT } from './railMetrics';
+import { RAIL_BUTTON, RAIL_GAP, RAIL_LEFT, railColumns, type RailEntry } from './railMetrics';
 import { PLOT_TOGGLES, type PlotView } from '../plot/plotToggles';
 import type { AnnotationToolPrefs } from './tools';
 
@@ -62,6 +70,8 @@ export interface DrawingRailProps {
   focusRoot?: () => void;
   /** The tools the plot offers; absent = the built-in tools. */
   catalog: Catalog;
+  /** Told how many columns the rail has, on mount and when the number changes. */
+  onColumns?: (columns: number) => void;
 }
 
 type Icon = ComponentType<{ size?: number }>;
@@ -104,13 +114,19 @@ const RAIL_STYLE: CSSProperties = {
   top: '50%',
   transform: 'translateY(-50%)',
   display: 'flex',
-  flexDirection: 'column',
-  gap: 2,
+  alignItems: 'flex-start',
+  gap: RAIL_GAP,
   padding: 2,
   border: '1px solid var(--cds-border-subtle)',
   borderRadius: 2,
   background: 'var(--cds-layer)',
   zIndex: 2,
+};
+
+const COLUMN_STYLE: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: RAIL_GAP,
 };
 
 const SEPARATOR_STYLE: CSSProperties = {
@@ -149,8 +165,8 @@ const buttonStyle = (pressed: boolean, disabled: boolean): CSSProperties => ({
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',
-  width: 24,
-  height: 24,
+  width: RAIL_BUTTON,
+  height: RAIL_BUTTON,
   padding: 0,
   margin: 0,
   border: 'none',
@@ -249,6 +265,29 @@ function useRailTip() {
   return { shown, point };
 }
 
+/**
+ * The height of the box the rail is placed in (its containing block), followed
+ * with a ResizeObserver. 0 where nothing is laid out, as in jsdom.
+ */
+function usePlotHeight(rail: RefObject<HTMLElement | null>): number {
+  const [height, setHeight] = useState(0);
+  useLayoutEffect(() => {
+    const el = rail.current;
+    const box = el?.offsetParent ?? el?.parentElement;
+    if (!box) return;
+    const measure = () => {
+      const h = Math.round(box.clientHeight);
+      setHeight((prev) => (prev === h ? prev : h));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [rail]);
+  return height;
+}
+
 export function DrawingRail({
   prefs,
   onPrefs,
@@ -258,6 +297,7 @@ export function DrawingRail({
   onView,
   focusRoot,
   catalog,
+  onColumns,
 }: DrawingRailProps) {
   const tools = useMemo(() => railToolsIn(catalog), [catalog]);
   const patch = (p: Partial<AnnotationToolPrefs>) => {
@@ -279,57 +319,76 @@ export function DrawingRail({
   const { shown, point } = useRailTip();
   const tipId = useId();
   const describedBy = (text: string) => (shown?.text === text ? tipId : undefined);
+  const root = useRef<HTMLDivElement | null>(null);
+  const setRoot = useCallback((el: HTMLDivElement | null) => {
+    root.current = el;
+    stopRailPresses(el);
+  }, []);
+  const plotHeight = usePlotHeight(root);
+
+  // The rail's entries, top to bottom: a separator between two groups.
+  const entries: (ReactElement | null)[] = [];
+  const separator = () => entries.push(null);
+  tools.forEach(({ kind, icon, group, label, shortcut }, i) => {
+    const armed = prefs.tool === kind;
+    if (i > 0 && tools[i - 1].group !== group) separator();
+    entries.push(
+      <Toggle
+        key={kind}
+        label={label}
+        tip={{ text: label, shortcut }}
+        pressed={armed}
+        disabled={!onPrefs}
+        icon={icon}
+        onTip={point}
+        describedBy={describedBy(label)}
+        data={{ 'data-drawing-tool': kind }}
+        onToggle={() => patch({ tool: armed ? 'cursor' : kind })}
+      />
+    );
+  });
+  toggles.forEach(({ spec, click }, i) => {
+    const title = spec.title(values);
+    if (i === 0 || toggles[i - 1].spec.group !== spec.group) separator();
+    entries.push(
+      <Toggle
+        key={spec.toggle}
+        label={spec.label}
+        tip={{ text: title, shortcut: '' }}
+        pressed={spec.pressed(values)}
+        disabled={!click}
+        icon={spec.icon(values)}
+        onTip={point}
+        describedBy={describedBy(title)}
+        data={{ 'data-drawing-toggle': spec.toggle }}
+        onToggle={() => click?.()}
+      />
+    );
+  });
+  const kinds = entries.map((e): RailEntry => (e === null ? 'separator' : 'button'));
+  const columns = railColumns(kinds, plotHeight);
+  const columnCount = columns.length;
+  useLayoutEffect(() => {
+    onColumns?.(columnCount);
+  }, [onColumns, columnCount]);
+
   return (
     <div
-      ref={stopRailPresses}
+      ref={setRoot}
       data-drawing-rail=""
+      data-rail-columns={columnCount}
       role="toolbar"
       aria-label="Drawing tools"
       aria-orientation="vertical"
       style={RAIL_STYLE}
     >
-      {tools.map(({ kind, icon, group, label, shortcut }, i) => {
-        const armed = prefs.tool === kind;
-        return (
-          <Fragment key={kind}>
-            {i > 0 && tools[i - 1].group !== group && (
-              <div aria-hidden="true" style={SEPARATOR_STYLE} />
-            )}
-            <Toggle
-              label={label}
-              tip={{ text: label, shortcut }}
-              pressed={armed}
-              disabled={!onPrefs}
-              icon={icon}
-              onTip={point}
-              describedBy={describedBy(label)}
-              data={{ 'data-drawing-tool': kind }}
-              onToggle={() => patch({ tool: armed ? 'cursor' : kind })}
-            />
-          </Fragment>
-        );
-      })}
-      {toggles.map(({ spec, click }, i) => {
-        const title = spec.title(values);
-        return (
-          <Fragment key={spec.toggle}>
-            {(i === 0 || toggles[i - 1].spec.group !== spec.group) && (
-              <div aria-hidden="true" style={SEPARATOR_STYLE} />
-            )}
-            <Toggle
-              label={spec.label}
-              tip={{ text: title, shortcut: '' }}
-              pressed={spec.pressed(values)}
-              disabled={!click}
-              icon={spec.icon(values)}
-              onTip={point}
-              describedBy={describedBy(title)}
-              data={{ 'data-drawing-toggle': spec.toggle }}
-              onToggle={() => click?.()}
-            />
-          </Fragment>
-        );
-      })}
+      {columns.map((column) => (
+        <div key={column[0]} style={COLUMN_STYLE}>
+          {column.map(
+            (i) => entries[i] ?? <div key={`sep-${i}`} aria-hidden="true" style={SEPARATOR_STYLE} />
+          )}
+        </div>
+      ))}
       {shown && (
         <div id={tipId} role="tooltip" data-rail-tip="" style={tipStyle(shown.top)}>
           <span>{shown.text}</span>

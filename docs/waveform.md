@@ -238,6 +238,23 @@ up (**Connecting to live data…**, **Live data connection lost —
 reconnecting…**) and the X-axis PV when it cannot be used. The line is absent
 while there is nothing to report, and on a page that has not connected yet.
 
+## The legend and the plot's left edge { #plot-room }
+
+Nothing is drawn over the curves or the axis labels, at any size of the page
+or the tile:
+
+- The drawing rail floats over the plot's left edge, and the Y axis starts to
+  the right of it. In a short plot the rail takes two or more columns
+  ([Drawing](drawing-tools.md#drawing)) and the axis moves right with it.
+  Hide the rail (**Display → Drawing tools**, or `rail=0` in the link) and
+  the plot gets that width back.
+- The legend wraps onto as many rows as its entries need, and the plot starts
+  below the last row. When the rows would take more than about a third of the
+  plot's height, or one entry is wider than the plot, the legend shows one
+  row with arrows to page through it.
+- The Y axis's unit stands above the axis. A legend that reaches over it
+  pushes the plot down by one more line, so the two never overlap.
+
 ## Drawings
 
 Waveform draws lines, boxes, notes and measurements like Trace; see

@@ -32,7 +32,7 @@ export const LEGEND_BOTTOM = 8;
 /** The legend's text size (`legend.textStyle.fontSize`, plotOption.ts). */
 export const LEGEND_FONT_SIZE = 11;
 /** Space inside the legend's box, on every side. */
-const PADDING = 5;
+export const LEGEND_PADDING = 5;
 /**
  * An entry without its text, at its widest: the 25 px icon, 1 px of a line
  * icon's stroke before it, the 5 px gap to the text, and 1 px for the
@@ -74,7 +74,7 @@ export const ONE_ROW_LEGEND: LegendLayout = { rows: 1, scroll: false, extraInset
  */
 export function legendRowCount(textWidths: readonly number[], chartWidth: number): number {
   if (!(chartWidth > 0)) return 1;
-  const maxWidth = chartWidth - 2 * PADDING;
+  const maxWidth = chartWidth - 2 * LEGEND_PADDING;
   let rows = 1;
   let x = 0;
   for (const textWidth of textWidths) {
@@ -88,9 +88,15 @@ export function legendRowCount(textWidths: readonly number[], chartWidth: number
   return rows;
 }
 
+/** The width of entries with texts `textWidths` px wide on one row, the gaps between them included. */
+export function legendRowWidth(textWidths: readonly number[]): number {
+  const entries = textWidths.reduce((sum, textWidth) => sum + ENTRY_CHROME + textWidth, 0);
+  return entries + Math.max(0, textWidths.length - 1) * ITEM_GAP;
+}
+
 /** The height of the legend's box with `rows` rows, its padding included. */
 export function legendHeight(rows: number): number {
-  return 2 * PADDING + rows * ROW_HEIGHT + (rows - 1) * ITEM_GAP;
+  return 2 * LEGEND_PADDING + rows * ROW_HEIGHT + (rows - 1) * ITEM_GAP;
 }
 
 /** What `rows` rows add to the grid's one-row bottom inset: nothing for one, a row's pitch for each further. */
@@ -144,15 +150,16 @@ export const measureCanvasText: TextMeasurer = (text, font) => {
 
 /**
  * The widths of the legend's entry `texts` in the family the chart draws them
- * in (`fontFamily`, ECharts' own default until the host font has loaded).
- * Null when they cannot be measured.
+ * in (`fontFamily`, ECharts' own default until the host font has loaded) at
+ * `fontSize` px. Null when they cannot be measured.
  */
 export function legendTextWidths(
   texts: readonly string[],
   fontFamily: string | undefined,
-  measure: TextMeasurer = measureCanvasText
+  measure: TextMeasurer = measureCanvasText,
+  fontSize: number = LEGEND_FONT_SIZE
 ): number[] | null {
-  const font = `${LEGEND_FONT_SIZE}px ${fontFamily ?? 'sans-serif'}`;
+  const font = `${fontSize}px ${fontFamily ?? 'sans-serif'}`;
   const widths: number[] = [];
   for (const text of texts) {
     const width = measure(text, font);
