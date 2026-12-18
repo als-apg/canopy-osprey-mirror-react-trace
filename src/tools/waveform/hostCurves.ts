@@ -20,6 +20,8 @@
 // To everything downstream a host curve is a PV: the controller listens to it
 // through the same service interface (`withHostCurves`), so persistence, the
 // rolling reference, Δ, statistics, export and the X source work unchanged.
+// The same interface opens the page's Hare connection, on the first name that
+// is not a host curve; a page of host curves alone has none.
 // Before its first frame a host curve reports disconnected, with no unit; the
 // model words that as waiting for the host (model.ts).
 
@@ -181,14 +183,32 @@ interface HareLike {
   readonly status: HareConnectionStatus;
 }
 
+/** The page's Hare service before it is connected. */
+interface LazyHare extends HareLike {
+  connect(): void;
+}
+
 /**
  * `hare` with the host curves in front: a `host:<id>` name is served by
  * `source` and never reaches Hare; every other name goes to Hare unchanged.
+ *
+ * `hare` is handed over unconnected, and is connected when the first name
+ * that is not a host curve is listened to: a curve, a reference or an X
+ * source in the state, or a name typed into an add row. A page whose curves
+ * all come from the host therefore opens no connection, and its status stays
+ * `idle`. Once opened the connection is kept.
  */
-export function withHostCurves(hare: HareLike, source: HostCurveSource): HareLike {
+export function withHostCurves(hare: LazyHare, source: HostCurveSource): HareLike {
+  let connected = false;
   return {
-    subscribe: (pvName, listener) =>
-      isHostCurve(pvName) ? source.subscribe(pvName, listener) : hare.subscribe(pvName, listener),
+    subscribe: (pvName, listener) => {
+      if (isHostCurve(pvName)) return source.subscribe(pvName, listener);
+      if (!connected) {
+        connected = true;
+        hare.connect();
+      }
+      return hare.subscribe(pvName, listener);
+    },
     getMeta: (pvName) => (isHostCurve(pvName) ? source.getMeta(pvName) : hare.getMeta(pvName)),
     get status() {
       return hare.status;

@@ -217,6 +217,11 @@ embedding page at the tool's own origin
 ([Embedding in a host](workbench.md#embedding)). On a page that is not
 embedded a host curve stays waiting.
 
+A host curve needs no live-data connection, so a page whose curves all come
+from the host opens none and shows no connection message. The tool connects
+when you add the first channel, in the properties panel or through the link,
+and stays connected from then on.
+
 ## What the canvas tells you
 
 When nothing can be drawn, the canvas shows the first of these messages that
@@ -227,6 +232,11 @@ applies:
 3. **No curve can be drawn — see the Waveforms list**, with counts. Each row
    says why it is not drawn.
 4. **waiting for data**.
+
+Above the canvas, one line reports the live-data connection while it is not
+up (**Connecting to live data…**, **Live data connection lost —
+reconnecting…**) and the X-axis PV when it cannot be used. The line is absent
+while there is nothing to report, and on a page that has not connected yet.
 
 ## Drawings
 

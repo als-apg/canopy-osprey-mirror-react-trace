@@ -22,8 +22,19 @@ import { WaveformController } from './WaveformController';
 
 const message = (frames: unknown) => ({ type: HOST_FRAMES_MESSAGE, frames });
 
-function fakeHare(): FakeHare & { status: 'connected' } {
-  return Object.assign(new FakeHare(), { status: 'connected' as const });
+/** A fake Hare that counts `connect()` and reports `idle` until the first one. */
+class LazyFakeHare extends FakeHare {
+  connects = 0;
+  connect(): void {
+    this.connects += 1;
+  }
+  get status(): 'idle' | 'connected' {
+    return this.connects === 0 ? 'idle' : 'connected';
+  }
+}
+
+function fakeHare(): LazyFakeHare {
+  return new LazyFakeHare();
 }
 
 describe('isHostCurve', () => {
@@ -160,6 +171,45 @@ describe('withHostCurves', () => {
     expect(service.getMeta('SR:WF')).toBeUndefined();
     expect(service.status).toBe('connected');
   });
+
+  it('opens no connection while every name listened to is a host curve', () => {
+    const hare = fakeHare();
+    const source = new HostCurveSource();
+    const service = withHostCurves(hare, source);
+
+    const stop = service.subscribe('host:a', () => {});
+    service.subscribe('host:t', () => {});
+    service.getMeta('host:a');
+    stop();
+    expect(hare.connects).toBe(0);
+    expect(hare.subscribed()).toEqual([]);
+    expect(service.status).toBe('idle');
+  });
+
+  it('connects once, before the first channel is listened to, and keeps the connection', () => {
+    const hare = fakeHare();
+    const order: string[] = [];
+    const connect = hare.connect.bind(hare);
+    hare.connect = () => {
+      order.push('connect');
+      connect();
+    };
+    const subscribe = hare.subscribe.bind(hare);
+    hare.subscribe = (pv, listener) => {
+      order.push(`subscribe ${pv}`);
+      return subscribe(pv, listener);
+    };
+    const service = withHostCurves(hare, new HostCurveSource());
+
+    service.subscribe('host:a', () => {});
+    expect(order).toEqual([]);
+    const stop = service.subscribe('SR:WF', () => {});
+    expect(order).toEqual(['connect', 'subscribe SR:WF']);
+    expect(service.status).toBe('connected');
+    stop();
+    service.subscribe('SR:OTHER', () => {});
+    expect(hare.connects).toBe(1);
+  });
 });
 
 describe('installHostFrames', () => {
@@ -264,6 +314,27 @@ describe('a host curve through the controller', () => {
     expect(frames.live['host:a']!.trails).toHaveLength(2);
     expect(Array.from(frames.rolling!['host:a']!.mean)).toEqual([2, 20]);
     expect(hare.subscribed()).toEqual([]);
+  });
+
+  it('opens the connection only when the state names a channel', () => {
+    const hostOnly = state({
+      pvs: ['host:a', 'host:b'],
+      xs: 'host:t',
+      reference: { kind: 'rolling', seconds: 60 },
+    });
+    const { hare, source, ctl, flush } = mounted(hostOnly);
+    source.accept([
+      { id: 'a', values: [1, 2] },
+      { id: 'b', values: [3, 4] },
+      { id: 't', values: [0, 1] },
+    ]);
+    flush();
+    expect(ctl.getModel().live.map((row) => row.status)).toEqual(['ok', 'ok']);
+    expect(hare.connects).toBe(0);
+
+    ctl.setState({ ...hostOnly, pvs: ['host:a', 'host:b', 'SR:WF'] });
+    expect(hare.connects).toBe(1);
+    expect(hare.subscribed()).toEqual(['SR:WF']);
   });
 
   it('places the elements on a host curve given as the X source', () => {

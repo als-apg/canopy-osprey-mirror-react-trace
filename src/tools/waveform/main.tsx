@@ -15,13 +15,14 @@ import { hareServiceOptions } from '../shared/canopyServices';
 import { HostCurveSource, installHostFrames, withHostCurves } from './hostCurves';
 import { startPage } from '../../site/load';
 
-// The page's one Hare connection, opened once (outside React so StrictMode's
-// double mount does not open a second socket).
+// The page's one Hare service, made once (outside React so StrictMode's
+// double mount does not open a second socket). It is not connected here:
+// `withHostCurves` connects it when the page first listens to a channel, so a
+// page whose curves all come from the host (`host:<id>`) opens no connection.
 const hare = new HarePVService(hareServiceOptions());
-hare.connect();
 
-// The curves the embedding page supplies itself (`host:<id>`): heard from the
-// first message on, so a frame the host posts before the first render is kept.
+// The curves the embedding page supplies itself: heard from the first message
+// on, so a frame the host posts before the first render is kept.
 const hostCurves = new HostCurveSource();
 installHostFrames(hostCurves);
 const service = withHostCurves(hare, hostCurves);
