@@ -316,6 +316,69 @@ describe('wheel', () => {
   });
 });
 
+describe('wheel when the surface needs a modifier (an embedding page’s wheel=mod)', () => {
+  function modFake(): Fake {
+    const f = fake();
+    f.surface = { ...f.surface, wheelNeedsModifier: () => true };
+    return f;
+  }
+
+  it('leaves a plain wheel to the page everywhere: nothing written, nothing cancelled', () => {
+    const f = modFake();
+    mount(f);
+    for (const [x, y] of [
+      [200, 100], // plot area
+      [70, 100], // Y band
+      [200, 260], // X band
+    ] as const) {
+      const ev = wheel(x, y);
+      expect(ev.defaultPrevented).toBe(false);
+    }
+    expect(wheel(200, 100, { shiftKey: true, deltaY: 40 }).defaultPrevented).toBe(false);
+    expect(wheel(200, 100, { altKey: true }).defaultPrevented).toBe(false);
+    expect(wheel(200, 100, { deltaX: 80, deltaY: 0 }).defaultPrevented).toBe(false);
+    expect(f.writes).toEqual([]);
+  });
+
+  it('a plain wheel reaches the page: it is not stopped', () => {
+    const f = modFake();
+    mount(f);
+    const heard = vi.fn();
+    document.body.addEventListener('wheel', heard);
+    wheel(200, 100);
+    document.body.removeEventListener('wheel', heard);
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it('zooms with Ctrl (a trackpad pinch) or ⌘ held, as a pinch does', () => {
+    for (const mod of [{ ctrlKey: true }, { metaKey: true }]) {
+      const f = modFake();
+      mount(f);
+      const ev = wheel(200, 100, mod);
+      expect(ev.defaultPrevented).toBe(true);
+      const k = wheelFactor(-100);
+      expect(f.writes.map((w) => w.id)).toEqual(['x', 'y']);
+      expect(f.writes[0].extent.min).toBeCloseTo(25 - 25 * k, 9);
+      uninstall();
+    }
+  });
+
+  it('zooms one axis with a modifier over its band', () => {
+    const f = modFake();
+    mount(f);
+    expect(wheel(70, 100, { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(f.writes.map((w) => w.id)).toEqual(['y', 'y']);
+  });
+
+  it('false keeps the wheel on the plot, as without it', () => {
+    const f = fake();
+    f.surface = { ...f.surface, wheelNeedsModifier: () => false };
+    mount(f);
+    expect(wheel(200, 100).defaultPrevented).toBe(true);
+    expect(f.writes.map((w) => w.id)).toEqual(['x', 'y']);
+  });
+});
+
 describe('double-click', () => {
   it('on the Y band resets a manual Y; an auto-scaled one writes nothing', () => {
     const f = fake({ yAuto: false });

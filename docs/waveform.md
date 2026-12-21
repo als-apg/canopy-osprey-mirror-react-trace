@@ -242,6 +242,27 @@ from the host opens none and shows no connection message. The tool connects
 when you add the first channel, in the properties panel or through the link,
 and stays connected from then on.
 
+## In a scrolling host page { #wheel-mod }
+
+By default the mouse wheel over the plot zooms it, so a host page that stacks
+several Waveform frames in a scrolling column cannot be scrolled while the
+pointer is over a plot. The embedding page can change that by adding
+`wheel=mod` to the frame's URL, next to `embedded=true`
+([Embedding in a host](workbench.md#embedding)):
+
+```html
+<iframe src="waveform.html?embedded=true&side=0&wheel=mod&pv=..."></iframe>
+```
+
+With it, a plain wheel over the plot is left to the browser. It scrolls the
+frame's own content when that can still scroll, and the host page after
+that. To zoom, hold ++ctrl++ or ++cmd++ while you turn the wheel; the plot
+then zooms as a pinch does, over the plot area or over one axis. A trackpad
+pinch zooms as before. Shift or Alt with a plain wheel also go to the browser,
+so in this mode the wheel never pans; drag an axis or the plot instead.
+`wheel=mod` is a key of the embedding page, like `side=0`: the tool reads it
+once when it loads and never writes it into the link it reports.
+
 ## What the canvas tells you
 
 When nothing can be drawn, the canvas shows the first of these messages that

@@ -6,7 +6,7 @@
 // plot area acts on the X axis and every y axis, as the shared layer says
 // (the left axis is the grid's primary y). The grid comes from the drawing
 // projection, rebuilt on each laid-out frame.
-import { useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { EChartsType } from 'echarts';
 import { roundExtent, type Extent, type ProjectionStore } from '../../plot/geometry';
 import {
@@ -23,6 +23,7 @@ import {
   type WaveformState,
 } from './query';
 import { siteDefaults } from '../../site/store';
+import { wheelModifierPage } from '../../workbench/embedding';
 
 /** The width a y axis band claims beside the grid, on either side (the option's insets). */
 const Y_BAND_PX = 64;
@@ -81,6 +82,8 @@ export function useWaveformGestures({
     x: { id: 'x', dim: 'x', log: false, auto: true },
     ys: [{ id: WAVEFORM_AXIS_ID, dim: 'y', log: false, auto: true }],
   });
+  // The embedding page's wheel choice (`wheel=mod`); its URL is fixed for the mount.
+  const [wheelModifier] = useState(() => wheelModifierPage());
   // Rebuilt from the state after each render; a gesture's freeze marks them manual at once.
   useLayoutEffect(() => {
     latest.current = { state, update, claimsPointer };
@@ -162,7 +165,8 @@ export function useWaveformGestures({
       dragMode: (): DragMode => latest.current.state.drag,
       claimsPointer: (e) => latest.current.claimsPointer(e),
       prefs: () => siteDefaults().waveform.plot,
+      wheelNeedsModifier: () => wheelModifier,
     };
-  }, [chart, projection]);
+  }, [chart, projection, wheelModifier]);
   usePlotGestures(stageRef, surface);
 }
