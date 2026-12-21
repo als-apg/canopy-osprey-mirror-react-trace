@@ -6,7 +6,10 @@
 // a host time base ends in `699.9999847891354`, a zoom in `0.9001429396966795`.
 // `tickLabelFormatter` prints every label at the precision of the axis's step,
 // the step ECharts itself picks for that extent (`niceTickStep`), so the ends
-// read like the ticks between them. An end whose rounded label names a
+// read like the ticks between them. An end off the ticks' grid by more than
+// END_TOLERANCE of a step (a limit of 2.5 between whole ticks) takes one more
+// decimal, so its label never names a place the axis does not end at. An end whose
+// rounded label names a
 // regular tick inside the axis (an end at 5.03e-7 beside the tick 5e-7)
 // prints nothing, so the axis never shows one value twice; an end close
 // enough to overlap a tick's label is also hidden by ECharts' own check.
@@ -17,6 +20,9 @@
 
 /** ECharts' default number of steps across a value axis (`splitNumber`). */
 const SPLIT_NUMBER = 5;
+
+/** How far, in steps, an end's label may sit from the end it names. */
+export const END_TOLERANCE = 0.05;
 
 /** Below this magnitude a label prints in exponent form. */
 export const SMALL_TICK = 1e-4;
@@ -89,10 +95,16 @@ export function tickLabelFormatter(extent?: TickExtent): (v: number) => string {
   const hi = Math.max(extent!.min, extent!.max);
   return (v) => {
     if (v === lo || v === hi) {
-      const r = Number(v.toFixed(decimals));
+      // An end that is not on the ticks' grid (a limit of 2.5 between whole
+      // ticks) takes one more decimal, which states it to within a twentieth
+      // of a step; rounded to the ticks' own decimals it would read 3.
+      let d = decimals;
+      if (Math.abs(Number(v.toFixed(d)) - v) > END_TOLERANCE * step) d = Math.min(20, d + 1);
+      const r = Number(v.toFixed(d));
       const k = r / step;
       // A whole number of steps inside the axis is a tick ECharts draws itself.
       if (r !== v && r >= lo && r <= hi && Math.abs(k - Math.round(k)) < 1e-6) return '';
+      return formatTickLabel(v, d);
     }
     return formatTickLabel(v, decimals);
   };
