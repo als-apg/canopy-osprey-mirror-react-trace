@@ -420,12 +420,13 @@ describe('frames are published and snapshotted at full range, pre-Δ', () => {
 describe('captureSnapshot', () => {
   it('takes every visible drawable live curve, by its last published frame', () => {
     const h = harness();
-    // C is in another unit (kept, not drawn); D is hidden; E has no frame.
-    const s = setHidden(state({ pvs: ['A', 'B', 'C', 'D', 'E'] }), 'D', true);
+    // C is in a third unit (kept, not drawn); D is hidden; E has no frame.
+    const s = setHidden(state({ pvs: ['A', 'B', 'F', 'C', 'D', 'E'] }), 'D', true);
     h.ctl.setState(s);
     h.hare.initial([
       ['A', 'V', wf(1, 2)],
       ['B', 'V', wf(3, 4)],
+      ['F', 'A', wf(7, 8)],
       ['C', 'mA', wf(5, 6)],
       ['E', 'V', DOWN_WF],
     ]);
@@ -437,7 +438,8 @@ describe('captureSnapshot', () => {
     h.hare.diff([['A', wf(9, 9)]]);
     h.clock.t = 1234;
     const snap = h.ctl.captureSnapshot()!;
-    expect(Object.keys(snap.frames).sort()).toEqual(['A', 'B']);
+    // F, on the right axis, is drawn and so taken.
+    expect(Object.keys(snap.frames).sort()).toEqual(['A', 'B', 'F']);
     expect(snap.frames.A).toBe(published.live.A!.frame);
     expect(snap.frames.B).toBe(published.live.B!.frame);
     expect(snap.time).toBe(1234);

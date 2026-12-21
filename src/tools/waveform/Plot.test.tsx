@@ -423,15 +423,20 @@ describe('canvas states', () => {
   });
 
   it('nothing drawable: the Waveforms-list message with counts', () => {
-    // A is hidden; B is in another unit than A (the axis unit): refused.
-    const s = stateWith({ pvs: [A, B], hidden: { [A]: true } });
-    const model = modelOf(s, { [A]: ring(3), [B]: ring(3) }, { [A]: 'mm', [B]: 'V' });
+    // A (left axis) and B (right axis) are hidden; C is in a third unit: refused.
+    const C = 'WF:C';
+    const s = stateWith({ pvs: [A, B, C], hidden: { [A]: true, [B]: true } });
+    const model = modelOf(
+      s,
+      { [A]: ring(3), [B]: ring(3), [C]: ring(3) },
+      { [A]: 'mm', [B]: 'V', [C]: 'A' }
+    );
     expect(model.canvas.kind).toBe('none-drawable');
     render(<WaveformPlot state={s} model={model} frames={frames({})} hare="connected" />);
     expect(message()?.dataset.kind).toBe('none-drawable');
     expect(message()?.textContent).toContain(CANVAS_NONE_DRAWABLE);
     expect(screen.getByTestId('waveform-canvas-counts').textContent).toBe(
-      '2 curves · 1 hidden · 1 refused'
+      '3 curves · 2 hidden · 1 refused'
     );
   });
 

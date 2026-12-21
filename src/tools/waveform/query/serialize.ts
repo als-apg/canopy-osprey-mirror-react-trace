@@ -97,6 +97,11 @@ export function serializeWaveformQueryWithShed(
   if (scale?.min !== undefined) head.push(`ymin=${numberText(scale.min)}`);
   if (scale?.max !== undefined) head.push(`ymax=${numberText(scale.max)}`);
   if (scale?.log === true) head.push('ylog=1');
+  const y2Scale = state.y2Scale;
+  if (y2Scale?.auto === false) head.push('y2auto=0');
+  if (y2Scale?.min !== undefined) head.push(`y2min=${numberText(y2Scale.min)}`);
+  if (y2Scale?.max !== undefined) head.push(`y2max=${numberText(y2Scale.max)}`);
+  if (y2Scale?.log === true) head.push('y2log=1');
   const xScale = state.xScale;
   if (xScale?.auto === false) head.push('xauto=0');
   if (xScale?.min !== undefined) head.push(`xmin=${numberText(xScale.min)}`);

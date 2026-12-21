@@ -40,6 +40,7 @@ interface SeriesLike {
   connectNulls?: boolean;
   encode?: { x?: string; y?: string };
   datasetIndex?: number;
+  yAxisIndex?: number;
   lineStyle?: { type?: string | number[]; width?: number; opacity?: number };
   areaStyle?: { opacity?: number };
   itemStyle?: { opacity?: number };
@@ -75,6 +76,8 @@ interface Build {
   rings?: Record<string, WaveformRingSummary>;
   railRight?: number;
   chartSize?: { width: number; height: number };
+  /** EGU by PV; absent = no metadata (every curve on the left axis, no unit). */
+  egu?: Record<string, string>;
 }
 
 function input(b: Build = {}): WaveformPlotInput {
@@ -90,10 +93,11 @@ function input(b: Build = {}): WaveformPlotInput {
     rolling === undefined
       ? undefined
       : Object.fromEntries(Object.entries(rolling).map(([pv, r]) => [pv, r?.frames ?? 0]));
+  const meta = Object.fromEntries(Object.entries(b.egu ?? {}).map(([pv, egu]) => [pv, { egu }]));
   const model = deriveWaveformModel({
     state: s,
     rings,
-    meta: {},
+    meta,
     metaTimedOut: true,
     ...(counts !== undefined ? { rolling: counts } : {}),
   });
@@ -712,6 +716,139 @@ describe('rolling reference and the spread band', () => {
     const s = series(frozen);
     expect(s.map((x) => x.id)).toEqual([refId(A), bandId(A, 'lo'), bandId(A, 'hi'), liveId(A)]);
     expect(s[0].name).toBe(`${A} (snapshot of rolling 60 s)`);
+  });
+});
+
+describe('the right y axis (a second unit)', () => {
+  interface YAxisLike {
+    type: string;
+    name: string;
+    position?: string;
+    min?: number;
+    max?: number;
+    splitLine: { show: boolean };
+    axisLine?: { show: boolean; lineStyle: { color: string } };
+    axisLabel: { color: string };
+    nameTextStyle: { color: string };
+  }
+  const C = 'WF:C';
+  const theme = drawingThemeFor('dark');
+  const two: Build = {
+    state: { pvs: [A, B] },
+    frames: { live: { [A]: { frame: ramp(8) }, [B]: { frame: ramp(8, 2) } } },
+    egu: { [A]: 'V', [B]: 'V·s' },
+  };
+  const yAxes = (b: Build) => waveformPlotOption(input(b)).yAxis as YAxisLike[];
+  const byId = (b: Build) => new Map(series(b).map((x) => [x.id, x]));
+
+  it('is absent with one unit: one yAxis object, no yAxisIndex, the plain right inset', () => {
+    const one: Build = { ...two, egu: { [A]: 'V', [B]: 'V' } };
+    const o = waveformPlotOption(input(one));
+    expect(Array.isArray(o.yAxis)).toBe(false);
+    expect((o.yAxis as YAxisLike).name).toBe('V');
+    expect(series(one).every((x) => x.yAxisIndex === undefined)).toBe(true);
+    expect((o.grid as { right: number }).right).toBe(24);
+  });
+
+  it('carries the second unit on the right, with its curves on axis 1', () => {
+    const o = waveformPlotOption(input(two));
+    const [left, right] = yAxes(two);
+    expect(left.name).toBe('V');
+    expect(left.position).toBeUndefined();
+    expect(right).toMatchObject({ name: 'V·s', position: 'right', type: 'value' });
+    expect(byId(two).get(liveId(A))?.yAxisIndex).toBeUndefined();
+    expect(byId(two).get(liveId(B))?.yAxisIndex).toBe(1);
+    expect((o.grid as { right: number }).right).toBe(64);
+  });
+
+  it('draws grid lines from the left axis only', () => {
+    const [left, right] = yAxes(two);
+    expect(left.splitLine.show).toBe(true);
+    expect(right.splitLine.show).toBe(false);
+  });
+
+  it('scales each axis from its own state: yScale left, y2Scale right', () => {
+    const b: Build = {
+      ...two,
+      state: {
+        ...two.state,
+        yScale: { auto: false, min: -1, max: 1 },
+        y2Scale: { auto: false, min: 0, max: 8, log: true },
+      },
+    };
+    const [left, right] = yAxes(b);
+    expect(left).toMatchObject({ type: 'value', min: -1, max: 1 });
+    expect(right).toMatchObject({ type: 'log', min: 0, max: 8 });
+    const auto = yAxes({ ...two, state: { ...two.state, y2Scale: { min: 0, max: 8 } } })[1];
+    expect(auto.min).toBeUndefined();
+  });
+
+  it("colours an axis with its one curve's colour, and keeps the theme's on a shared one", () => {
+    const [left, right] = yAxes(two);
+    expect(left.axisLine).toEqual({ show: true, lineStyle: { color: autoYColor(0) } });
+    expect(left.axisLabel.color).toBe(autoYColor(0));
+    expect(right.nameTextStyle.color).toBe(autoYColor(1));
+    const shared: Build = {
+      state: { pvs: [A, C, B] },
+      frames: {
+        live: { [A]: { frame: ramp(8) }, [B]: { frame: ramp(8) }, [C]: { frame: ramp(8) } },
+      },
+      egu: { [A]: 'V', [C]: 'V', [B]: 'V·s' },
+    };
+    const [l2, r2] = yAxes(shared);
+    expect(l2.axisLabel.color).toBe(theme.axisLabel);
+    expect(l2.axisLine?.lineStyle.color).toBe(theme.axisLine);
+    expect(r2.axisLabel.color).toBe(autoYColor(2));
+  });
+
+  it('draws a PV reference of the second unit, and a snapshot entry, on the right axis', () => {
+    const ref: Build = {
+      state: { pvs: [A], reference: { kind: 'pv', pv: R } },
+      frames: { live: { [A]: { frame: ramp(8) } }, reference: ramp(8) },
+      egu: { [A]: 'V', [R]: 'V·s' },
+    };
+    expect(byId(ref).get(REF_ID)?.yAxisIndex).toBe(1);
+    const snap: Build = {
+      ...two,
+      state: {
+        ...two.state,
+        reference: { kind: 'snapshot', frames: { [A]: ramp(8), [B]: ramp(8) }, time: 0 },
+      },
+    };
+    expect(byId(snap).get(refId(A))?.yAxisIndex).toBeUndefined();
+    expect(byId(snap).get(refId(B))?.yAxisIndex).toBe(1);
+  });
+
+  it('draws no spread band on a log axis, and only on that axis', () => {
+    const rolling: Build = {
+      ...two,
+      state: { ...two.state, reference: { kind: 'rolling', seconds: 60 }, y2Scale: { log: true } },
+      frames: {
+        ...two.frames,
+        rolling: {
+          [A]: { mean: ramp(8), std: ramp(8, 0, 1), frames: 4, spanMs: 3000 },
+          [B]: { mean: ramp(8), std: ramp(8, 0, 1), frames: 4, spanMs: 3000 },
+        },
+      },
+    };
+    const ids = series(rolling).map((x) => x.id);
+    expect(ids).toContain(bandId(A, 'lo'));
+    expect(ids).not.toContain(bandId(B, 'lo'));
+  });
+
+  it("gives the right axis's unit a band when the legend reaches over it", () => {
+    // Units "V" (10 px, left, centred 64 px in) and "V·s" (30 px, right,
+    // centred 64 px in from the right): the right one reaches 64 + 15 px in.
+    // Two entries: 2 × 32 px of icon and gap, 40 px of text, 8 px between.
+    const top = (width: number) =>
+      (
+        waveformPlotOption(input({ ...two, chartSize: { width, height: 400 } })).grid as {
+          top: number;
+        }
+      ).top;
+    const row = 2 * 32 + 2 * 40 + 8;
+    expect(top(row + 2 * (79 + 8))).toBe(36);
+    expect(top(row + 2 * (79 + 8) - 1)).toBe(36 + 16);
   });
 });
 

@@ -5,8 +5,12 @@ import type { Annotation } from '../../annotations/model';
 import {
   createWaveformProjection,
   DELTA_CHANGED,
+  NO_RIGHT_AXIS,
+  WAVEFORM_AXIS2_ID,
   WAVEFORM_AXIS_ID,
+  waveformDrawingAxes,
   waveformHiddenReason,
+  waveformOwnerAxisAt,
   waveformProjectionSource,
   X_SOURCE_CHANGED,
   type WaveformChartInstance,
@@ -14,6 +18,7 @@ import {
 import { deriveWaveformModel, type WaveformRingSummary } from './model';
 import { renderedXSource } from './plotOption';
 import { defaultWaveformState, type WaveformState } from './query';
+import { WAVEFORM_CATALOG } from '../../annotations/catalog';
 
 const A = 'WF:A';
 const XS = 'WF:S';
@@ -200,5 +205,67 @@ describe('waveformProjectionSource', () => {
     const { state, instance } = fakeChart({ x: [0, 1], y: [0, 1] });
     state.disposed = true;
     expect(waveformProjectionSource(() => instance)()).toBeNull();
+  });
+});
+
+describe('the right y axis', () => {
+  it('a drawing on the right axis hides while the plot has none, unless it ignores y', () => {
+    const h = drawing({ kind: 'hline', axisId: WAVEFORM_AXIS2_ID });
+    expect(waveformHiddenReason(h, 'index', false, WAVEFORM_CATALOG, false)).toBe(NO_RIGHT_AXIS);
+    expect(waveformHiddenReason(h, 'index', false, WAVEFORM_CATALOG, true)).toBeNull();
+    const v = drawing({ axisId: WAVEFORM_AXIS2_ID });
+    expect(waveformHiddenReason(v, 'index', false, WAVEFORM_CATALOG, false)).toBeNull();
+    // A drawing saved before the right axis existed names the left one: always shown.
+    expect(waveformHiddenReason(drawing({ kind: 'hline' }), 'index', false)).toBeNull();
+  });
+
+  it('projects a right-axis drawing only while the chart has a right axis', () => {
+    const { instance } = fakeChart({ x: [0, 7], y: [0, 10] });
+    let right = false;
+    const proj = createWaveformProjection(
+      () => instance,
+      () => right
+    );
+    proj.finished();
+    expect(proj.store.get()!.vToY(100, WAVEFORM_AXIS2_ID)).toBeNaN();
+    expect(proj.store.get()!.vToY(100, WAVEFORM_AXIS_ID)).toBe(200);
+    right = true;
+    proj.reset();
+    proj.finished();
+    expect(proj.store.get()!.vToY(100, WAVEFORM_AXIS2_ID)).toBe(200);
+  });
+
+  it('names one axis "Y" and two by their side, each with its unit', () => {
+    expect(waveformDrawingAxes(null)).toEqual([{ id: WAVEFORM_AXIS_ID, name: 'Y' }]);
+    expect(waveformDrawingAxes({ unit: 'V', unit2: null })).toEqual([
+      { id: WAVEFORM_AXIS_ID, name: 'Y', units: 'V' },
+    ]);
+    expect(waveformDrawingAxes({ unit: 'V', unit2: 'V·s' })).toEqual([
+      { id: WAVEFORM_AXIS_ID, name: 'Left Y', units: 'V' },
+      { id: WAVEFORM_AXIS2_ID, name: 'Right Y', units: 'V·s' },
+    ]);
+  });
+
+  it("a new drawing takes the snapped curve's axis, else the nearest curve's, else the left", () => {
+    const { instance } = fakeChart({ x: [0, 7], y: [0, 10] });
+    const proj = createWaveformProjection(
+      () => instance,
+      () => true
+    );
+    proj.finished();
+    const p = proj.store.get();
+    const series = [
+      { id: 'L', axisId: WAVEFORM_AXIS_ID, points: [[3, 0]] as [number, number][] },
+      { id: 'R', axisId: WAVEFORM_AXIS2_ID, points: [[3, 100]] as [number, number][] },
+    ];
+    const hit = { t: 3, v: 0, axisId: WAVEFORM_AXIS_ID, traceId: 'L' };
+    // The snapped curve wins even where the other curve is nearer.
+    expect(waveformOwnerAxisAt(6, 200, hit, series, p)).toBe(WAVEFORM_AXIS_ID);
+    // Without a snap, the curve nearest the pointer: R's point is at (6, 200).
+    expect(waveformOwnerAxisAt(6, 205, null, series, p)).toBe(WAVEFORM_AXIS2_ID);
+    expect(waveformOwnerAxisAt(6, 295, null, series, p)).toBe(WAVEFORM_AXIS_ID);
+    // Nothing near, or no projection yet: the left axis.
+    expect(waveformOwnerAxisAt(600, 0, null, series, p)).toBe(WAVEFORM_AXIS_ID);
+    expect(waveformOwnerAxisAt(6, 205, null, series, null)).toBe(WAVEFORM_AXIS_ID);
   });
 });

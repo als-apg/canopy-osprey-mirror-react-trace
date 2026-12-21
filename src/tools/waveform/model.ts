@@ -1,32 +1,43 @@
 // The Waveform model: a pure derivation from the state, a summary of each
 // curve's ring and the PVs' metadata. It decides, per row, whether the curve
-// is drawn and why not (status and chip), each curve's length, the Live axis
-// unit, the X axis, and the canvas state. It holds no frame data, so two
+// is drawn and why not (status and chip), each curve's length, the two y axes'
+// units and the axis each curve is on, the X axis, and the canvas state. It holds no frame data, so two
 // derivations from equal inputs compare equal structurally (the Outline is
 // re-rendered only when the model changes, not per frame).
 //
 // Rules:
-//   - One axis, one unit: once every live and reference PV is settled the
-//     axis unit is the EGU of the first PV in state order — live in order,
-//     then the PV reference — with a non-empty EGU, regardless of connection,
-//     length or visibility. A PV is settled when its metadata is in or its own
-//     metadata window ended without it (`metaExpired`: its timeout passed, or
-//     it reported disconnected first), and then counts as having no unit; a
-//     late metadata can still set the unit. While a PV is in its window its
-//     row says "waiting for metadata"; once the window ended with nothing
-//     reported it is an error, "no metadata". A PV of another
-//     non-empty unit is kept in its section, not drawn, with the "Open a new
-//     Waveform tab (+)" message. Being a pure function of the state, the unit
-//     is re-evaluated on every section change (a refused curve is admitted
-//     when the unit changes) and never depends on the order frames arrived in.
-//     The X source has no part in it. While undecided nothing is drawn.
+//   - Two axes, one unit each: once every live and reference PV is settled,
+//     the left axis's unit is the EGU of the first PV in state order — live
+//     in order, then the PV reference — with a non-empty EGU, and the right
+//     axis's unit is the first non-empty EGU after it that differs from it,
+//     regardless of connection, length or visibility. Without a second unit
+//     there is no right axis and the plot is the one-axis plot. A PV is
+//     settled when its metadata is in or its own metadata window ended
+//     without it (`metaExpired`: its timeout passed, or it reported
+//     disconnected first), and then counts as having no unit; a late
+//     metadata can still set a unit. While a PV is in its window its row says
+//     "waiting for metadata"; once the window ended with nothing reported it
+//     is an error, "no metadata".
+//   - Each curve is on the axis of its unit (`axis`: 'y' left, 'y2' right);
+//     a curve with no unit is on the left axis. A PV of a third non-empty unit
+//     is kept in its section, not drawn, with the "Open a new Waveform tab
+//     (+)" message naming both axes' units. Being a pure function of the
+//     state, the units are re-evaluated on every section change (a refused
+//     curve is admitted when a unit goes away) and never depend on the order
+//     frames arrived in. The X source has no part in them. While undecided
+//     nothing is drawn.
+//   - A snapshot or rolling reference entry belongs to its curve and is on
+//     that curve's axis; a PV reference is on the axis of its own unit.
 //   - While Δ is on and the reference has no frame, no live curve is
 //     drawn; the canvas and the Reference chip say what Δ waits for.
 //   - In Δ against a snapshot each curve subtracts its own entry; an entry
 //     counts only when the curve's ring was not reset after `snapshot.time`,
 //     else the curve is not drawn and carries "not in snapshot".
 //   - Live vs reference: in Δ a curve of another length than its
-//     reference frame is not drawn and carries "length mismatch".
+//     reference frame is not drawn and carries "length mismatch"; in Δ
+//     against a PV reference, a curve whose unit differs from the reference's
+//     (both non-empty) is not drawn and carries "unit mismatch", since the
+//     difference of two quantities has no axis.
 //   - One usability rule for the X source: a live curve is a candidate when
 //     connected, non-empty, unit-accepted and (in Δ) of the reference's length.
 //     The X source is usable when connected, non-empty, numeric and the length
@@ -41,7 +52,12 @@
 import type { RowStatus } from '../../workbench/types';
 import { ringCapacity } from './frames';
 import { isHostCurve } from './hostCurves';
-import type { WaveformState } from './query';
+import {
+  WAVEFORM_AXIS2_ID,
+  WAVEFORM_AXIS_ID,
+  type WaveformAxisId,
+  type WaveformState,
+} from './query';
 
 /**
  * Structural equality over plain data (the model holds no typed arrays): the
@@ -119,6 +135,8 @@ export interface WaveformLiveRow {
   /** Latest frame length; null without a frame. */
   length: number | null;
   egu: string;
+  /** The y axis the curve is on: its unit's, the left one without a unit (or when refused). */
+  axis: WaveformAxisId;
   hidden: boolean;
   /** Drawn on the canvas. */
   drawable: boolean;
@@ -135,6 +153,8 @@ export interface WaveformReferenceRow {
   message?: string;
   /** PV reference: its frame length; snapshot: null (one entry per curve). */
   length: number | null;
+  /** PV reference: the y axis of its unit; a snapshot or rolling entry is on its curve's. */
+  axis: WaveformAxisId;
   hidden: boolean;
   drawable: boolean;
   /** Snapshot: when it was taken (ms) and how many curves it holds. */
@@ -175,8 +195,13 @@ export type WaveformCanvasState =
   | { kind: 'ready' };
 
 export interface WaveformModel {
-  /** The Live axis unit; null while undecided or when no PV has an EGU. */
+  /** The left axis unit; null while undecided or when no PV has an EGU. */
   unit: string | null;
+  /**
+   * The right axis unit, the second distinct EGU; null while undecided or
+   * with fewer than two units. Non-null exactly when the plot has a right axis.
+   */
+  unit2: string | null;
   unitDecided: boolean;
   live: WaveformLiveRow[];
   reference: WaveformReferenceRow | null;
@@ -193,6 +218,8 @@ export const CANVAS_WAITING = 'waiting for data';
 export const NOT_IN_SNAPSHOT = 'not in snapshot — take a new snapshot';
 export const ROLLING_COLLECTING = 'collecting';
 export const LENGTH_MISMATCH = 'length mismatch';
+/** In Δ against a PV reference: the curve's unit is not the reference's. */
+export const UNIT_MISMATCH = 'unit mismatch';
 /** A PV in its metadata window: the axis unit waits for it. */
 export const META_WAITING = 'waiting for metadata';
 /** A host curve without a frame yet: the host has not posted one. */
@@ -240,8 +267,19 @@ export function metaMissingMessage(pv: string): string {
   return `${pv} sent no metadata or data: check the name, or whether its IOC is up.`;
 }
 
-export function unitMessage(pv: string, units: string, axis: string): string {
-  return `${pv} is in ${units}; the axis is ${axis}. Open a new Waveform tab (+) for it.`;
+/** Why a curve of a unit no axis has is refused: `axes` are the axes' units, left first. */
+export function unitMessage(pv: string, units: string, axes: readonly string[]): string {
+  const where = axes.length === 1 ? `the axis is ${axes[0]}` : `the axes are ${axes.join(' and ')}`;
+  return `${pv} is in ${units}; ${where}. Open a new Waveform tab (+) for it.`;
+}
+
+export function unitMismatchMessage(
+  pv: string,
+  units: string,
+  ref: string,
+  refUnits: string
+): string {
+  return `${pv} is in ${units}; the reference ${ref} is in ${refUnits}.`;
 }
 
 export function deltaWaitingMessage(ref: string): string {
@@ -259,33 +297,49 @@ function refPv(state: WaveformState): string | null {
   return state.reference?.kind === 'pv' ? state.reference.pv : null;
 }
 
-/** The axis unit over the live PVs, then the PV reference. */
-export function axisUnitOf(
+/** The most y axes a Waveform plot has: left and right. */
+export const MAX_AXES = 2;
+
+/**
+ * The axes' units over the live PVs, then the PV reference: the first
+ * MAX_AXES distinct non-empty EGUs in that order, left first. Empty while
+ * undecided or when no PV has an EGU.
+ */
+export function axisUnitsOf(
   state: WaveformState,
   meta: WaveformMetaMap,
   timedOut = false,
   expired: Readonly<Record<string, boolean | undefined>> = {}
-): { decided: boolean; unit: string | null } {
+): { decided: boolean; units: string[] } {
   const ref = refPv(state);
   const order = ref === null ? state.pvs : [...state.pvs, ref];
   const decided = timedOut || order.every((pv) => meta[pv] !== undefined || expired[pv] === true);
-  if (!decided) return { decided, unit: null };
+  const units: string[] = [];
+  if (!decided) return { decided, units };
   for (const pv of order) {
     const egu = meta[pv]?.egu ?? '';
-    if (egu !== '') return { decided, unit: egu };
+    if (egu !== '' && !units.includes(egu)) units.push(egu);
+    if (units.length === MAX_AXES) break;
   }
-  return { decided, unit: null };
+  return { decided, units };
 }
 
-function refused(egu: string, unit: string | null): boolean {
-  return unit !== null && egu !== '' && egu !== unit;
+/** The axis a curve of `egu` is on, or null when it has a unit no axis has. */
+function axisOfUnit(egu: string, units: readonly string[]): WaveformAxisId | null {
+  if (egu === '' || units.length === 0 || egu === units[0]) return WAVEFORM_AXIS_ID;
+  if (egu === units[1]) return WAVEFORM_AXIS2_ID;
+  return null;
 }
 
 export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
   const { state, rings, meta } = input;
   const expired = input.metaExpired ?? {};
-  const { decided, unit } = axisUnitOf(state, meta, input.metaTimedOut, expired);
+  const { decided, units } = axisUnitsOf(state, meta, input.metaTimedOut, expired);
+  const unit = units[0] ?? null;
   const egu = (pv: string) => meta[pv]?.egu ?? '';
+  // Refused only once decided: until then every curve waits.
+  const axisOf = (pv: string): WaveformAxisId | null =>
+    decided ? axisOfUnit(egu(pv), units) : WAVEFORM_AXIS_ID;
   // A PV with no metadata and no report: in its window, or its window ended.
   const metaGate = (pv: string): 'waiting' | 'missing' | null => {
     if (meta[pv] !== undefined || rings[pv] !== undefined) return null;
@@ -301,7 +355,8 @@ export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
   if (ref?.kind === 'pv') {
     const summary = rings[ref.pv];
     const hidden = state.hidden[ref.pv] === true;
-    const unitRefused = decided && refused(egu(ref.pv), unit);
+    const refAxis = axisOf(ref.pv);
+    const unitRefused = refAxis === null;
     const length = summary?.length ?? null;
     const strings = summary?.numeric === false;
     const hasFrame = !unitRefused && !strings && length !== null;
@@ -311,7 +366,7 @@ export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
     let message: string | undefined;
     if (unitRefused) {
       status = 'refused';
-      message = unitMessage(ref.pv, egu(ref.pv), unit!);
+      message = unitMessage(ref.pv, egu(ref.pv), units);
     } else if (strings) {
       status = 'error';
       chip = STRING_WAVEFORM;
@@ -348,6 +403,7 @@ export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
       chip,
       ...(message !== undefined ? { message } : {}),
       length,
+      axis: refAxis ?? WAVEFORM_AXIS_ID,
       hidden,
       drawable: hasFrame && decided && !hidden && !delta,
     };
@@ -358,6 +414,7 @@ export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
       status: 'ok',
       chip: null,
       length: null,
+      axis: WAVEFORM_AXIS_ID,
       hidden: false,
       drawable: !delta,
       time: ref.time,
@@ -375,6 +432,7 @@ export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
       status: collecting ? 'pending' : 'ok',
       chip: collecting ? ROLLING_COLLECTING : null,
       length: null,
+      axis: WAVEFORM_AXIS_ID,
       hidden: false,
       drawable: !delta,
       curves: kept.filter((n) => n >= 1).length,
@@ -390,18 +448,20 @@ export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
   const live: WaveformLiveRow[] = state.pvs.map((pv) => {
     const summary = rings[pv];
     const length = summary?.length ?? null;
+    const axis = axisOf(pv);
     const row: WaveformLiveRow = {
       pv,
       status: 'ok',
       chip: null,
       length,
       egu: egu(pv),
+      axis: axis ?? WAVEFORM_AXIS_ID,
       hidden: state.hidden[pv] === true,
       drawable: false,
     };
-    if (decided && refused(row.egu, unit)) {
+    if (axis === null) {
       row.status = 'refused';
-      row.message = unitMessage(pv, row.egu, unit!);
+      row.message = unitMessage(pv, row.egu, units);
       return row;
     }
     if (row.hidden) return row;
@@ -456,7 +516,14 @@ export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
           row.chip = ROLLING_COLLECTING;
           return row;
         }
-      } else if (refLength !== null) {
+      } else if (ref?.kind === 'pv' && refLength !== null) {
+        const refEgu = egu(ref.pv);
+        if (row.egu !== '' && refEgu !== '' && row.egu !== refEgu) {
+          row.status = 'error';
+          row.chip = UNIT_MISMATCH;
+          row.message = unitMismatchMessage(pv, row.egu, ref.pv, refEgu);
+          return row;
+        }
         against = { length: refLength, what: 'reference' };
         refCompared++;
         if (refLength === length) refMatched++;
@@ -540,6 +607,7 @@ export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
 
   return {
     unit,
+    unit2: units[1] ?? null,
     unitDecided: decided,
     live,
     reference,

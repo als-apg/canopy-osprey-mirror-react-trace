@@ -210,14 +210,22 @@ describe('waveform drawing access', () => {
     expect(state.drawings[0]!.color).toBe('#ff0000');
   });
 
-  it('removes a drawing; lists state.drawings; names the one y axis', () => {
+  it('removes a drawing; lists state.drawings; names the y axes the model has', () => {
     const d = drawing();
     const e = drawing({ id: 'annotation-2-0' });
     const state = stateOf({ drawings: [d, e] });
     expect(WAVEFORM_DRAWING_ACCESS.list(state, d.id)).toBe(state.drawings);
     expect(WAVEFORM_DRAWING_ACCESS.remove(state, d.id).drawings.map((a) => a.id)).toEqual([e.id]);
     expect(WAVEFORM_DRAWING_ACCESS.remove(state, 'nope')).toBe(state);
-    expect(WAVEFORM_DRAWING_ACCESS.axes(state, d.id).map((a) => a.id)).toEqual([WAVEFORM_AXIS_ID]);
+    const axesOf = (model: Parameters<typeof WAVEFORM_DRAWING_ACCESS.axes>[2]) =>
+      WAVEFORM_DRAWING_ACCESS.axes(state, d.id, model).map((a) => [a.id, a.name, a.units]);
+    expect(axesOf({})).toEqual([[WAVEFORM_AXIS_ID, 'Y', undefined]]);
+    const one = modelOf(state).waveform;
+    expect(axesOf({ waveform: { ...one, unit: 'V' } })).toEqual([[WAVEFORM_AXIS_ID, 'Y', 'V']]);
+    expect(axesOf({ waveform: { ...one, unit: 'V', unit2: 'V·s' } })).toEqual([
+      [WAVEFORM_AXIS_ID, 'Left Y', 'V'],
+      ['y2', 'Right Y', 'V·s'],
+    ]);
   });
 });
 

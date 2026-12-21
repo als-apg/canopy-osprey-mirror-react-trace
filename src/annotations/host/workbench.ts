@@ -61,9 +61,10 @@ export const DRAWING_TAB_ID = 'drawing';
 
 /**
  * How the schema reaches a host's drawings. `id` is a drawing id; the host
- * resolves it against whichever document holds it.
+ * resolves it against whichever document holds it. `M` is the tool's derived
+ * model, for a host whose axes follow from it rather than from the state.
  */
-export interface DrawingAccess<S> {
+export interface DrawingAccess<S, M = unknown> {
   /** The drawing list holding `id` (empty when none does). */
   list(state: S, id: string): readonly Annotation[];
   /** `state` with drawing `id` replaced by `fn(drawing)`; the same `state` when nothing changes. */
@@ -71,7 +72,7 @@ export interface DrawingAccess<S> {
   /** `state` without drawing `id`. */
   remove(state: S, id: string): S;
   /** The Y axes of the document holding `id`, in order (the Axis field's options). */
-  axes(state: S, id: string): readonly AxisRef[];
+  axes(state: S, id: string, model: M): readonly AxisRef[];
 }
 
 export interface DrawingSchemaOptions {
@@ -163,7 +164,7 @@ function toolFieldGroups(catalog: Catalog): {
 
 /** The drawing Inspector schema over a host's drawings; call once at module level. */
 export function createDrawingSchema<S, M, U extends ToolUi = ToolUi>(
-  access: DrawingAccess<S>,
+  access: DrawingAccess<S, M>,
   { catalog }: DrawingSchemaOptions
 ): ObjectSchema<S, M, U> {
   type Ctx = ToolContext<S, M, U>;
@@ -268,13 +269,13 @@ export function createDrawingSchema<S, M, U extends ToolUi = ToolUi>(
         return tool !== undefined && tool.axes !== 'x';
       },
       options: (ctx) =>
-        access.axes(ctx.state, ctx.target.id).map((axis, i) => ({
+        access.axes(ctx.state, ctx.target.id, ctx.model).map((axis, i) => ({
           value: axis.id,
           label: axis.name || `Y-Axis ${i + 1}`,
         })),
       get: (ctx) => drawing(ctx)?.axisId ?? '',
       set: (ctx, axisId) => {
-        if (!access.axes(ctx.state, ctx.target.id).some((x) => x.id === axisId)) return;
+        if (!access.axes(ctx.state, ctx.target.id, ctx.model).some((x) => x.id === axisId)) return;
         patch(ctx, (a) => {
           if (a.axisId === axisId) return a;
           const out = { ...a, axisId };

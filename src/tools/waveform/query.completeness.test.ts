@@ -23,7 +23,7 @@ const R = 'SIM:WF:GOLDEN';
 const S = 'SIM:WF:S';
 
 // One drawing of each binding shape: on the axis only, and snapped to a curve,
-// placed against the X source under Δ, and locked.
+// placed against the X source under Δ, and locked; and one on the right axis.
 function drawings(): Annotation[] {
   return [
     {
@@ -47,6 +47,15 @@ function drawings(): Annotation[] {
       locked: true,
       xRef: `src:${S}`,
       delta: true,
+    },
+    {
+      id: 'annotation-c',
+      kind: 'hline',
+      points: [{ t: 0, v: 0.004 }],
+      axisId: 'y2',
+      color: '#0000ff',
+      width: 1,
+      text: 'integral limit',
     },
   ];
 }
@@ -84,6 +93,7 @@ function everything(): WaveformState {
       { id: 'c1', label: 'noise', expr: 'std(y - mean(y))', unit: 'y', on: true, strip: false },
     ],
     yScale: { auto: false, min: -2.5, max: 7.25, log: true },
+    y2Scale: { auto: false, min: 0.5, max: 12, log: true },
     xScale: { auto: false, min: 4, max: 31.5 },
     hidden: { [B]: true, [R]: true },
     styles: {
@@ -126,6 +136,8 @@ describe('Waveform query completeness', () => {
     ['decimation off', { dec: 0 }],
     ['the X source mode with min only', { xAxis: 'source', yScale: { min: 1 } }],
     ['auto-scale with kept min/max', { yScale: { min: 1, max: 2 } }],
+    ['the right axis auto-scaled with kept min/max', { y2Scale: { min: -1, max: 3 } }],
+    ['the right axis manual without bounds', { y2Scale: { auto: false } }],
     ['the dashed draw and stats only', { drawAs: 'dashed', stats: true }],
   ] as const)('round-trips %s', (_name, over) => {
     const s = normalizeWaveformState({ ...everything(), ...over } as WaveformState);
@@ -148,6 +160,6 @@ describe('Waveform query completeness', () => {
     expect(back.hidden).toEqual({ [B]: true });
     expect(back.styles).toEqual({ [A]: s.styles[A], [B]: s.styles[B] });
     // The Δ drawing is session data with the snapshot; the other one is kept.
-    expect(back.drawings.map((a) => a.text)).toEqual(['floor']);
+    expect(back.drawings.map((a) => a.text)).toEqual(['floor', 'integral limit']);
   });
 });

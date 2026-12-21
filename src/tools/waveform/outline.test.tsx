@@ -236,12 +236,19 @@ describe('waveform outline: sections and rows', () => {
     }
   });
 
-  it('a unit-refused curve shows its message', () => {
+  it('a curve of a second unit is drawn on the right axis; the Live tag names both units', () => {
     meta = { ...meta, [B]: { egu: 'V' } };
     mount(stateOf({ pvs: [A, B] }));
-    const b = rowEl(waveformItemId('live', B));
-    expect(b.querySelector('.wb-outline-row__status--refused')).not.toBeNull();
-    expect(statusOf(b)).toBe(`Status: ${unitMessage(B, 'V', 'mm')}`);
+    expect(statusOf(rowEl(waveformItemId('live', B)))).toBe('Status: ok');
+    expect(binding.outline(latest, modelOf(latest)).sections[0].unit).toBe('mm · V');
+  });
+
+  it('a unit-refused curve shows its message', () => {
+    meta = { ...meta, [B]: { egu: 'V' }, [C]: { egu: 'A' } };
+    mount(stateOf({ pvs: [A, B, C] }));
+    const c = rowEl(waveformItemId('live', C));
+    expect(c.querySelector('.wb-outline-row__status--refused')).not.toBeNull();
+    expect(statusOf(c)).toBe(`Status: ${unitMessage(C, 'A', ['mm', 'V'])}`);
     expect(statusOf(rowEl(waveformItemId('live', A)))).toBe('Status: ok');
   });
 

@@ -3,7 +3,7 @@
 // Outline: three sections whose id and kind are the group (`schema/`), each
 // under its own heading (the schema's `group`: Signals, Reference, X axis PV).
 //
-//   Live       n/8  — the live curves in order, the axis unit as unit tag.
+//   Live       n/8  — the live curves in order, the axes' units (left · right) as unit tag.
 //   Reference  0–1  — the PV reference, or the snapshot (item `snapshot`).
 //   X          0–1  — the X axis PV.
 //
@@ -37,7 +37,7 @@
 import { WAVEFORM_CATALOG } from '../../annotations/catalog';
 import { VALUE_X_AXIS } from '../../annotations/catalog/xAxis';
 import { drawingsSection } from '../../annotations/host/workbench';
-import { waveformHiddenReason } from './drawings';
+import { waveformDrawingAxes, waveformHiddenReason } from './drawings';
 import {
   addPv,
   movePv,
@@ -65,7 +65,6 @@ import {
   parseWaveformItemId,
   waveformItemId,
   waveformMoveRefusal,
-  WAVEFORM_DRAWING_AXES,
   type WaveformSchemaModel,
 } from './schema';
 import type { ProbeResult } from '../shared/pvTracker';
@@ -156,10 +155,11 @@ export function waveformDrawingsSection(
   renderedX?: string
 ): OutlineSection {
   const deltaOn = model.delta.on;
+  const rightAxis = model.unit2 !== null;
   return drawingsSection(
     state.drawings,
-    WAVEFORM_DRAWING_AXES,
-    (a) => waveformHiddenReason(a, renderedX ?? a.xRef ?? '', deltaOn, WAVEFORM_CATALOG),
+    waveformDrawingAxes(model),
+    (a) => waveformHiddenReason(a, renderedX ?? a.xRef ?? '', deltaOn, WAVEFORM_CATALOG, rightAxis),
     { catalog: WAVEFORM_CATALOG, xAxis: VALUE_X_AXIS }
   );
 }
@@ -188,7 +188,9 @@ export function waveformOutline(
     rows: liveRows,
     add: addRow('live', search),
   };
-  if (model.unit !== null && model.unit !== '') live.unit = model.unit;
+  // The axes' units, left then right.
+  const units = [model.unit, model.unit2].filter((u): u is string => u !== null && u !== '');
+  if (units.length > 0) live.unit = units.join(' · ');
 
   const ref = state.reference;
   const refFacts = model.reference ?? undefined;

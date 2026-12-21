@@ -150,6 +150,34 @@ describe('waveformMeasureLines', () => {
   });
 });
 
+describe('the right y axis', () => {
+  // A in mm on the left axis, B in V on the right.
+  function twoUnits(state: WaveformState): WaveformModel {
+    return deriveWaveformModel({
+      state,
+      rings: { [A]: ring(10), [B]: ring(10) },
+      meta: { [A]: { egu: 'mm' }, [B]: { egu: 'V' } },
+      metaTimedOut: false,
+    });
+  }
+
+  it("reads each curve in the unit of its axis, Δy in the drawing axis's unit", () => {
+    const s = stateWith({});
+    const lines = waveformMeasureLines(measure(2, 4, 1, 4), data(s, twoUnits(s)), { unit: 'mm' });
+    expect(lines[0]).toBe('Δx = 2\u2003Δy = 3 mm');
+    expect(lines[1]).toBe(`${A}:\u2003n = 3\u2003x̄ = 30 mm\u2003σ = 10 mm`);
+    expect(lines[2]).toBe(`${B}:\u2003n = 3\u2003x̄ = 1 V\u2003σ = 0 V`);
+  });
+
+  it("puts each magnet series on its curve's axis", () => {
+    const s = stateWith({});
+    expect(waveformSnapSeries(data(s, twoUnits(s))).map((x) => [x.id, x.axisId])).toEqual([
+      [A, WAVEFORM_AXIS_ID],
+      [B, 'y2'],
+    ]);
+  });
+});
+
 describe('createWaveformMeasure', () => {
   it('reads the latest data through the getter on every call', () => {
     const s = stateWith({ pvs: [A] });

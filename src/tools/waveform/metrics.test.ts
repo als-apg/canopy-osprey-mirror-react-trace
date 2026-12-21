@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { evaluateMetrics } from '../../statistics/evaluate';
 import { defaultMetrics } from '../../statistics/model';
-import { WAVEFORM_METRICS, waveformStatFrame } from './metrics';
+import { WAVEFORM_METRICS, waveformStatFrame, waveformUnitOf } from './metrics';
 import { deriveWaveformModel } from './model';
 import { defaultWaveformState, type WaveformState } from './query';
 
@@ -94,5 +94,24 @@ describe('waveformStatFrame reference columns', () => {
     expect(Array.from(row.columns.r)).toEqual([0, 1]);
     expect(Array.from(row.columns.d)).toEqual([2, 2]);
     expect(Array.from(row.columns.s).every(Number.isNaN)).toBe(true);
+  });
+});
+
+describe('waveformUnitOf', () => {
+  it('gives a curve the unit of the axis it is on; others the left unit', () => {
+    const B = 'WF:B';
+    const model = deriveWaveformModel({
+      state: { ...defaultWaveformState(), pvs: [A, B] },
+      rings: {
+        [A]: { connected: true, length: 4, resetEpoch: 0, arrival: 1 },
+        [B]: { connected: true, length: 4, resetEpoch: 0, arrival: 1 },
+      },
+      meta: { [A]: { egu: 'V' }, [B]: { egu: 'V·s' } },
+      metaTimedOut: false,
+    });
+    expect(waveformUnitOf(model, 'y', A)).toBe('V');
+    expect(waveformUnitOf(model, 'y', B)).toBe('V·s');
+    expect(waveformUnitOf(model, 'y')).toBe('V');
+    expect(waveformUnitOf(model, 'x', B)).toBe('');
   });
 });

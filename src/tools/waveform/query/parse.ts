@@ -213,6 +213,12 @@ export function parseWaveformQuery(s: string, opts: WaveformQueryOptions = {}): 
   flag('yauto', (v) => {
     if (!v) state.yScale = { ...state.yScale, auto: false };
   });
+  flag('y2log', (v) => {
+    if (v) state.y2Scale = { ...state.y2Scale, log: true };
+  });
+  flag('y2auto', (v) => {
+    if (!v) state.y2Scale = { ...state.y2Scale, auto: false };
+  });
   flag('xauto', (v) => {
     if (!v) state.xScale = { ...state.xScale, auto: false };
   });
@@ -251,6 +257,13 @@ export function parseWaveformQuery(s: string, opts: WaveformQueryOptions = {}): 
     const parsed = parseNumber(value);
     if (parsed === null) bad(key);
     else state.yScale = { ...state.yScale, [key === 'ymin' ? 'min' : 'max']: parsed };
+  }
+  for (const key of ['y2min', 'y2max'] as const) {
+    const value = single(key);
+    if (value === null) continue;
+    const parsed = parseNumber(value);
+    if (parsed === null) bad(key);
+    else state.y2Scale = { ...state.y2Scale, [key === 'y2min' ? 'min' : 'max']: parsed };
   }
   for (const key of ['xmin', 'xmax'] as const) {
     const value = single(key);

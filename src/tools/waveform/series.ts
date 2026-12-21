@@ -8,7 +8,14 @@ import type { ReadoutDock } from '../../plot/readoutDock';
 import { decimateInto, decimateXInto, freshIndex, hasNaN, WaveformPlotBuffers } from './decimate';
 import { elementSpan, type ElementSpan } from './frames';
 import type { WaveformModel } from './model';
-import type { WaveformLineStyle, WaveformLineType, WaveformState, WaveformStyle } from './query';
+import {
+  WAVEFORM_AXIS2_ID,
+  type WaveformAxisId,
+  type WaveformLineStyle,
+  type WaveformLineType,
+  type WaveformState,
+  type WaveformStyle,
+} from './query';
 import { referenceFor, referenceSuffix, type ReferenceFrames } from './reference';
 import { autoYColor } from '../shared/colors';
 import type { ChartDrawingTheme } from '../../annotationTheme';
@@ -100,6 +107,8 @@ export interface Drawn {
   color: string;
   kind: 'live' | 'trail' | 'ref' | 'band-lo' | 'band-hi';
   pv: string | null;
+  /** The y axis it is drawn against: its curve's (a PV reference: its own unit's). */
+  axis: WaveformAxisId;
   lineType: WaveformLineType;
   width: number;
   lineStyle: WaveformLineStyle;
@@ -192,6 +201,11 @@ function delta(
   return out;
 }
 
+/** The scale of the y axis `axis`: `yScale` on the left, `y2Scale` on the right. */
+export function scaleOf(state: WaveformState, axis: WaveformAxisId) {
+  return axis === WAVEFORM_AXIS2_ID ? state.y2Scale : state.yScale;
+}
+
 function styleOf(state: WaveformState, pv: string): WaveformStyle {
   return own(state.styles, pv) ?? {};
 }
@@ -218,6 +232,7 @@ export function drawnSeries(input: WaveformPlotInput): Drawn[] {
         color: st.color ?? theme.axisLabel,
         kind: 'ref',
         pv: ref.pv,
+        axis: model.reference.axis,
         lineType: 'line',
         width: st.width ?? DEFAULT_WIDTH,
         lineStyle: 'dashed',
@@ -238,6 +253,7 @@ export function drawnSeries(input: WaveformPlotInput): Drawn[] {
           color: st.color ?? liveColor(row.pv),
           kind: 'ref',
           pv: row.pv,
+          axis: row.axis,
           lineType: 'line',
           width: st.width ?? DEFAULT_WIDTH,
           lineStyle: 'dashed',
@@ -258,9 +274,9 @@ export function drawnSeries(input: WaveformPlotInput): Drawn[] {
   // columns are decimated, so the drawn top edge is the decimated upper edge.
   // A stack cannot place a lower edge at or below zero on a log axis: no band there.
   const k = state.spread;
-  if (ref !== null && k > 0 && state.yScale?.log !== true) {
+  if (ref !== null && k > 0) {
     for (const row of model.live) {
-      if (!row.drawable) continue;
+      if (!row.drawable || scaleOf(state, row.axis)?.log === true) continue;
       const curve = own(frames.live, row.pv);
       const r = referenceFor(state, frames, row.pv);
       if (curve === undefined || r === null || r.spread === null) continue;
@@ -279,6 +295,7 @@ export function drawnSeries(input: WaveformPlotInput): Drawn[] {
         name: `${labelOf(row.pv)} ±${k}σ`,
         color: liveColor(row.pv),
         pv: row.pv,
+        axis: row.axis,
         lineType: 'line' as const,
         width: 0,
         lineStyle: 'solid' as const,
@@ -300,6 +317,7 @@ export function drawnSeries(input: WaveformPlotInput): Drawn[] {
       name: labelOf(row.pv),
       color: liveColor(row.pv),
       pv: row.pv,
+      axis: row.axis,
       lineType,
       width: st.width ?? DEFAULT_WIDTH,
       lineStyle: st.lineStyle ?? 'solid',
@@ -359,6 +377,8 @@ export function seriesOf(d: Drawn, column: Float64Array, widthPx: number): Serie
     color: d.color,
     datasetIndex: 0,
     encode: { x: X_COLUMN, y: d.id },
+    // The left axis is the default; only a right-axis series names its axis.
+    ...(d.axis === WAVEFORM_AXIS2_ID ? { yAxisIndex: 1 } : {}),
     animation: false,
   };
   const sampled = column.length >= SAMPLING_FACTOR * widthPx && !hasNaN(column);

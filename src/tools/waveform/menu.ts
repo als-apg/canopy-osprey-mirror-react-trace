@@ -14,7 +14,13 @@ import type { WaveformModel } from './model';
 import type { WaveformFrames } from './WaveformController';
 import { groupOf, movePv, moveRefusal, type WaveformGroup } from './edit';
 import { autoScale } from './gestures';
-import { serializeWaveformQuery, type WaveformState } from './query';
+import {
+  WAVEFORM_AXIS2_ID,
+  WAVEFORM_AXIS_ID,
+  serializeWaveformQuery,
+  type WaveformAxisId,
+  type WaveformState,
+} from './query';
 import { waveformLinkQuery } from './defaults';
 import type { PlotPoint, PointMenu } from '../../annotations/host/useDrawingHost';
 import type {
@@ -150,7 +156,12 @@ export function waveformMenuWriters(input: WaveformMenuInput): ContextMenuWriter
     pvInfo: (s) => pvInfoRows(s.pv, knownRows(input, s)),
     resetZoom: () => ({
       run: () =>
-        update((st) => ({ ...st, xScale: autoScale(st.xScale), yScale: autoScale(st.yScale) })),
+        update((st) => ({
+          ...st,
+          xScale: autoScale(st.xScale),
+          yScale: autoScale(st.yScale),
+          y2Scale: autoScale(st.y2Scale),
+        })),
     }),
     copyImage: () => {
       const chart = input.chart();
@@ -177,14 +188,20 @@ export function waveformPointMenu(
   model: WaveformModel
 ): PointMenu {
   const xName = model.xAxis.label === 'Element' ? 'element' : model.xAxis.label;
-  const unit = model.unit ? ` ${model.unit}` : '';
+  // Off a curve the value is read on the left axis; on one, on that curve's axis.
+  const axisUnit = (axis: WaveformAxisId | undefined) => {
+    const u = axis === WAVEFORM_AXIS2_ID ? model.unit2 : model.unit;
+    return u ? ` ${u}` : '';
+  };
   if (p.hit === null) {
+    const unit = axisUnit(WAVEFORM_AXIS_ID);
     if (!Number.isFinite(p.t)) return { signals: [] };
     const x = model.xAxis.mode === 'index' ? String(Math.round(p.t)) : readingNumber(p.t);
     const header = `${xName} ${x} · ${readingNumber(p.v)}${unit}`;
     return { signals: [], reading: { header, text: header } };
   }
   const { t, v, traceId: pv } = p.hit;
+  const unit = axisUnit(model.live.find((r) => r.pv === pv)?.axis);
   const group = groupOf(state, pv) ?? 'live';
   const x = model.xAxis.mode === 'index' ? String(Math.round(t)) : readingNumber(t);
   const header = `${xName} ${x} · ${readingNumber(v)}${unit} · ${pv}`;
