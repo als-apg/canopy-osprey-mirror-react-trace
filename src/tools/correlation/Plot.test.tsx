@@ -381,10 +381,12 @@ describe('CorrelationCanvas chart', () => {
 
   it('strips append only when the newest tsNs advances, and Clear resets them', () => {
     const { update } = mount(frame(0, 5), { metrics: metricsWith({ r: { strip: true } }) });
-    const points = () => lastStrip('r').series[0].data.length;
-    expect(points()).toBe(1);
+    // A strip draws its line from the second sample on; before that it has
+    // no series, only its empty note.
+    const points = () => lastStrip('r').series?.[0]?.data.length ?? 0;
+    expect(points()).toBe(0);
     update({ f: frame(0, 5) }); // a new object with the same newest tsNs
-    expect(points()).toBe(1);
+    expect(points()).toBe(0);
     update({ f: frame(1, 5) });
     expect(points()).toBe(2);
     clear();

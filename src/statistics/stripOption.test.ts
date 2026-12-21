@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import * as echarts from 'echarts';
 import { CHART_THEMES } from '@slaclab/canopy-charts';
 import type { StripHistory } from './history';
-import { STRIP_HEIGHT, stripOption } from './stripOption';
+import { STRIP_EMPTY_TEXT, STRIP_HEIGHT, stripOption } from './stripOption';
 
 const ROWS = [{ id: 'y1', label: 'Y1:PV' }];
 const T0 = Date.UTC(2026, 11, 21, 12);
@@ -58,5 +58,22 @@ describe('the strip title', () => {
     // …and the title's line ends above the top label's.
     const topLabel = Math.min(...yLabels.map((l) => l.y - l.size / 2));
     expect(title.y + title.size / 2).toBeLessThanOrEqual(topLabel);
+  });
+});
+
+describe('a strip with fewer than two samples', () => {
+  it.each([
+    ['no sample', []],
+    ['one sample', [0.5]],
+    ['samples without a value', [null, null, 0.5]],
+  ])('shows %s as its title and a quiet note, no axes', (_, values) => {
+    const all = texts(history(values));
+    expect(all.map((t) => t.text).sort()).toEqual(['dev rms', STRIP_EMPTY_TEXT].sort());
+  });
+
+  it('draws its axes from the second sample on', () => {
+    const all = texts(history([0.5, 0.75]));
+    expect(all.some((t) => t.text === STRIP_EMPTY_TEXT)).toBe(false);
+    expect(all.filter((t) => t.anchor === 'end').length).toBeGreaterThan(1);
   });
 });
