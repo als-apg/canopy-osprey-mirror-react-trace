@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as echarts from 'echarts';
 import { drawingThemeFor } from '../../annotationTheme';
 import { codeFragment } from '../codeFragment';
 import { deriveWaveformModel, type WaveformRingSummary } from './model';
@@ -872,5 +873,53 @@ describe('chart source', () => {
   it('prints through codeFragment with data elided', () => {
     expect(toolCodeFragment(input(b))).toBe(codeFragment(selectToolFragment(input(b))));
     expect(toolCodeFragment(input(b))).toMatch(/points \*\//);
+  });
+});
+
+describe('axis tick labels', () => {
+  // The text of every label ECharts draws for this build, rendered server-side.
+  function labels(b: Build): string[] {
+    const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 660, height: 360 });
+    chart.setOption(waveformPlotOption({ ...input(b), chartSize: { width: 660, height: 360 } }));
+    const svg = chart.renderToSVGString();
+    chart.dispose();
+    return [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
+  }
+  const hostBase = (end: number): Build => ({
+    state: { xs: XS },
+    frames: { x: ramp(8, end / 7), live: { [A]: { frame: ramp(8, 0.1) } } },
+  });
+
+  it('ends an X axis on a host time base at the ticks’ precision', () => {
+    const text = labels(hostBase(699.9999847891354));
+    expect(text).toContain('700');
+    expect(text.some((t) => t.includes('699.99'))).toBe(false);
+    const short = labels(hostBase(29.882864254153574));
+    expect(short).toContain('30');
+    expect(short.some((t) => t.includes('29.88'))).toBe(false);
+  });
+
+  it('rounds both ends of a zoomed X axis and a zoomed left and right Y axis', () => {
+    const zoom = { auto: false, min: 0.9001429396966795, max: 1.4123456789 };
+    const text = labels({
+      state: { pvs: [A, B], xs: XS, xScale: zoom, yScale: zoom, y2Scale: zoom },
+      frames: {
+        x: ramp(8, 0.25),
+        live: { [A]: { frame: ramp(8, 0.25) }, [B]: { frame: ramp(8, 0.25) } },
+      },
+      egu: { [A]: 'V', [B]: 'A' },
+    });
+    expect(text.filter((t) => t === '0.9').length).toBe(3);
+    expect(text.some((t) => /\d\.\d{4,}/.test(t))).toBe(false);
+  });
+
+  it('prints a tiny right-axis tick in exponent form', () => {
+    const text = labels({
+      state: { pvs: [A, B] },
+      frames: { live: { [A]: { frame: ramp(8) }, [B]: { frame: ramp(8, 1e-7) } } },
+      egu: { [A]: 'V', [B]: 'A' },
+    });
+    expect(text).toContain('6e-7');
+    expect(text.some((t) => t.startsWith('0.0000'))).toBe(false);
   });
 });

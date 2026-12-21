@@ -66,6 +66,10 @@
 //     above the grid's left edge and, with a right axis, its right edge, get
 //     a band of their own under a legend that reaches over either.
 //
+//   - Every linear axis prints its labels at the precision of its ticks
+//     (tickLabels.ts), so an end ECharts labels with a raw extent (a host
+//     time base, a zoom) reads like the ticks beside it.
+//
 //   - A curve's dash is Trace's pattern for the same wire value
 //     (`echartsLineType`), so a dash reads the same in every tool.
 //
@@ -83,6 +87,7 @@ import {
 import { tooltipOption } from '../../plot/readoutDock';
 import type { EChartsOption } from 'echarts';
 import { codeFragment } from '../codeFragment';
+import { finiteExtent, tickLabelFormatter } from './tickLabels';
 import {
   WAVEFORM_AXIS2_ID,
   WAVEFORM_AXIS_ID,
@@ -142,6 +147,11 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
 
   const xScale = state.xScale ?? {};
   const xFixed = xScale.auto === false;
+  // The X extent ECharts draws: the set range, else the data's (`dataMin`/`dataMax`).
+  const xExtent =
+    xFixed && xScale.min !== undefined && xScale.max !== undefined
+      ? { min: xScale.min, max: xScale.max }
+      : finiteExtent(cols.x);
   const splitLine = { show: state.grid, lineStyle: { color: theme.splitLine } };
   // The axis pointer triggers the axis tooltip, so it is on while either the
   // crosshair or the tooltip is; without the crosshair it draws no line.
@@ -170,6 +180,10 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
 
   const yAxisOf = (scale: WaveformAxisScale, name: string) => {
     const fixed = scale.auto === false;
+    const extent =
+      fixed && scale.min !== undefined && scale.max !== undefined
+        ? { min: scale.min, max: scale.max }
+        : undefined;
     return {
       type: scale.log ? 'log' : 'value',
       name,
@@ -177,6 +191,10 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
       ...(fixed && scale.min !== undefined ? { min: scale.min } : {}),
       ...(fixed && scale.max !== undefined ? { max: scale.max } : {}),
       ...axisStyle,
+      // A log axis labels its powers itself.
+      ...(scale.log
+        ? {}
+        : { axisLabel: { ...axisStyle.axisLabel, formatter: tickLabelFormatter(extent) } }),
     };
   };
   const left = yAxisOf(state.yScale ?? {}, model.unit ?? '');
@@ -187,22 +205,23 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
       const curves = drawn.filter((d) => d.kind === 'live' && d.axis === axis);
       return curves.length === 1 ? curves[0].color : undefined;
     };
-    const ruler = (axis: WaveformAxisId) => {
+    const ruler = (axis: WaveformAxisId, base: { axisLabel: object }) => {
       const color = rulerColor(axis);
       const lineColor = color ?? theme.axisLine;
       return {
         axisLine: { show: true, lineStyle: { color: lineColor } },
         axisTick: { show: true, lineStyle: { color: lineColor } },
-        axisLabel: { color: color ?? theme.axisLabel },
+        axisLabel: { ...base.axisLabel, color: color ?? theme.axisLabel },
         nameTextStyle: { color: color ?? theme.axisName },
       };
     };
+    const right = yAxisOf(state.y2Scale ?? {}, model.unit2 ?? '');
     yAxis = [
-      { ...left, ...ruler(WAVEFORM_AXIS_ID) },
+      { ...left, ...ruler(WAVEFORM_AXIS_ID, left) },
       {
-        ...yAxisOf(state.y2Scale ?? {}, model.unit2 ?? ''),
+        ...right,
         position: 'right',
-        ...ruler(WAVEFORM_AXIS2_ID),
+        ...ruler(WAVEFORM_AXIS2_ID, right),
         splitLine: { show: false },
       },
     ];
@@ -247,6 +266,7 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
       min: xFixed && xScale.min !== undefined ? xScale.min : 'dataMin',
       max: xFixed && xScale.max !== undefined ? xScale.max : 'dataMax',
       ...axisStyle,
+      axisLabel: { ...axisStyle.axisLabel, formatter: tickLabelFormatter(xExtent) },
     },
     yAxis,
     series: quietLegendHover(series),
