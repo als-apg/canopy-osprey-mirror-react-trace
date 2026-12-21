@@ -112,7 +112,7 @@ lists (Trace: **Add formula**, **Add axis**).
 
 ## Embedding in a host { #embedding }
 
-A host page can embed a tool in an iframe of the same origin. Three query keys
+A host page can embed a tool in an iframe of the same origin. Four query keys
 on the iframe's URL tell the tool how it is embedded; the tool reads them once
 when it loads:
 
@@ -133,6 +133,12 @@ when it loads:
   page. Once the operator expands, collapses or resizes the panel, that
   choice is stored and opens the next time, and the key itself stores
   nothing.
+- `wheel=mod` (only together with `embedded=true`; Waveform reads it): a
+  plain mouse wheel over the plot scrolls the host page instead of zooming,
+  and the plot zooms only while you hold ++ctrl++ or ++cmd++. Set it when the
+  host stacks several tool frames in a page that scrolls. A trackpad pinch
+  still zooms. Without the key the wheel zooms as described in
+  [Drawing](drawing-tools.md).
 
 In a short tile the drawing rail wraps onto more columns instead of leaving
 the plot ([Drawing](drawing-tools.md#drawing)). When you want the whole width

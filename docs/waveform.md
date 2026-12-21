@@ -12,11 +12,11 @@ another PV) on the X axis. It uses the shared
 
 The panel's top block has three lists:
 
-| List          | Holds                                 | Notes                                                                                 |
-| ------------- | ------------------------------------- | ------------------------------------------------------------------------------------- |
-| **Signals**   | up to 8 waveform PVs                  | Drawn on one Y axis; **Axes › Y axis** sets Unit, Auto-scale, Min, Max and Log scale. |
-| **Reference** | one PV, a snapshot, or a rolling mean | Drawn as a dashed line or a shaded band (_Draw as_, under the Reference's cards).     |
-| **X axis PV** | one PV                                | Its values become the X axis. Its card's _Label_ titles the X axis.                   |
+| List          | Holds                                 | Notes                                                                                         |
+| ------------- | ------------------------------------- | --------------------------------------------------------------------------------------------- |
+| **Signals**   | up to 8 waveform PVs                  | Drawn on the Y axis of their unit; **Axes › Y axis** sets Auto-scale, Min, Max and Log scale. |
+| **Reference** | one PV, a snapshot, or a rolling mean | Drawn as a dashed line or a shaded band (_Draw as_, under the Reference's cards).             |
+| **X axis PV** | one PV                                | Its values become the X axis. Its card's _Label_ titles the X axis.                           |
 
 Only waveform PVs can be added. A scalar PV is refused at the add row.
 
@@ -27,9 +27,24 @@ refused is one into a full Signals list ("Live is full (8/8)"). Styles
 (Label, Color, Line, Width, Dash) belong to the PV, so a curve keeps them
 when it moves between Signals and Reference.
 
-**One axis, one unit.** The Live axis takes the engineering unit of the first
-PV, in order, that has one. A PV with a different unit stays in its list
-but is not drawn, and its card tells you to open a new Waveform tab for it.
+**Two axes, one unit each.** The left Y axis takes the engineering unit of
+the first PV, in order, that has one. The first PV with a different unit
+opens a second Y axis on the right of the plot, which takes that unit, so you
+can draw, for example, a B-dot signal in V beside its integral in V·s. Every
+curve is drawn against the axis of its unit, and a curve without a unit is
+drawn against the left axis. A PV in a third unit stays in its list but is
+not drawn; its card names the units of both axes and tells you to open a new
+Waveform tab for it.
+
+The right axis has its own scale under **Axes › Right Y axis** (Auto-scale,
+Min, Max and Log scale), shown while the plot has a second unit. While there
+is one, each axis line and its labels take the colour of its curve when
+exactly one curve is drawn against it, as in Trace's strip chart; only the
+left axis draws grid lines. Dragging in the gutter beside an axis zooms or
+pans that axis alone, and double-clicking it returns that axis to automatic.
+A zoom box or a drag inside the plot acts on both axes. When the second unit
+goes away, the right axis goes with it, and its scale is kept for when it
+comes back.
 
 ## Snapshot → reference
 
@@ -73,8 +88,9 @@ deviating more than it has over the window.
   keeps every frame and a 1 kHz PV one in ten. It starts again when the PV
   reconnects or its length changes. Shortening the Window and lengthening it
   again keeps the frames in between.
-- On a logarithmic Live axis the band is not drawn (its lower edge can be
-  zero or negative); the rolling mean and Δ still are.
+- On a logarithmic Y axis the band is not drawn (its lower edge can be
+  zero or negative); the rolling mean and Δ still are. With two axes this
+  holds per axis: a curve on a linear axis keeps its band.
 - Averaging (_Average_) does not feed the window: it is the raw frames.
 - The rolling reference **is** written to the URL (`roll=60`) and to a saved
   view, with Δ (`delta=1`) and the band (`spread=2`), since a reload rebuilds
@@ -103,6 +119,9 @@ appears once there is a reference.
   [Rolling mean reference](#rolling-reference).
 - A curve whose length differs from its reference frame is not drawn and is
   marked **length mismatch**.
+- A curve whose unit differs from the reference PV's unit is not drawn either,
+  because the difference would mean nothing, and is marked **unit mismatch**.
+  A curve or a reference without a unit is subtracted as before.
 
 Δ is written to the URL (`delta=1`) only together with a reference PV or a
 rolling mean. Δ against a snapshot is session-only, like the snapshot.
@@ -157,7 +176,8 @@ panel, the Metrics editor and the expression language are described on the
 
 - the elements of the published frame inside the **element range**, after Δ
   when Δ is on, never over decimated data;
-- `y` is the curve's values, `i` the element index of each, `x` the X axis
+- `y` is the curve's values, in the unit of the axis the curve is drawn
+  against, `i` the element index of each, `x` the X axis
   PV's value of each (the index without a usable X axis PV), `y1` … `y8` another
   live curve by list order, `n` the number of finite elements in range;
 - `r` is the reference the curve subtracts (PV frame, snapshot entry or
@@ -222,6 +242,27 @@ from the host opens none and shows no connection message. The tool connects
 when you add the first channel, in the properties panel or through the link,
 and stays connected from then on.
 
+## In a scrolling host page { #wheel-mod }
+
+By default the mouse wheel over the plot zooms it, so a host page that stacks
+several Waveform frames in a scrolling column cannot be scrolled while the
+pointer is over a plot. The embedding page can change that by adding
+`wheel=mod` to the frame's URL, next to `embedded=true`
+([Embedding in a host](workbench.md#embedding)):
+
+```html
+<iframe src="waveform.html?embedded=true&side=0&wheel=mod&pv=..."></iframe>
+```
+
+With it, a plain wheel over the plot is left to the browser. It scrolls the
+frame's own content when that can still scroll, and the host page after
+that. To zoom, hold ++ctrl++ or ++cmd++ while you turn the wheel; the plot
+then zooms as a pinch does, over the plot area or over one axis. A trackpad
+pinch zooms as before. Shift or Alt with a plain wheel also go to the browser,
+so in this mode the wheel never pans; drag an axis or the plot instead.
+`wheel=mod` is a key of the embedding page, like `side=0`: the tool reads it
+once when it loads and never writes it into the link it reports.
+
 ## What the canvas tells you
 
 When nothing can be drawn, the canvas shows the first of these messages that
@@ -252,8 +293,11 @@ or the tile:
   below the last row. When the rows would take more than about a third of the
   plot's height, or one entry is wider than the plot, the legend shows one
   row with arrows to page through it.
-- The Y axis's unit stands above the axis. A legend that reaches over it
-  pushes the plot down by one more line, so the two never overlap.
+- Each Y axis's unit stands above that axis, the right one's at the plot's
+  right edge. A legend that reaches over either pushes the plot down by one
+  more line, so they never overlap.
+- With a right axis the plot ends early enough on the right for its labels,
+  also when the tool is embedded in a narrow tile.
 
 ## Drawings
 
@@ -265,6 +309,16 @@ number of its elements whose x lies inside the measured span, their mean
 name. It shows no Δ%. Right-click a drawing, or its card under
 **Drawings**, to edit, lock or delete it.
 
+With two Y axes every drawing belongs to one of them: a horizontal line marks
+a value in that axis's unit, and a measurement's Δy is read in it. A new
+drawing takes the axis of the curve the magnet snapped to, or else of the
+curve nearest the pointer, or else the left axis. You can move a drawing to
+the other axis with its card's **Axis** field. Each curve's line in a
+**Measure** card reads x̄ and σ in the unit of its own axis. A drawing made
+before the plot had a right axis stays on the left one. A drawing on the right
+axis is hidden, with the reason **no right axis**, while the plot has none,
+and returns when it does.
+
 ## Link format { #link-format }
 
 The tool's state travels in its page URL: the query a host page, a saved
@@ -272,34 +326,35 @@ view or a link opens the tool with, and the one it reports back to an
 embedding host. `src/tools/waveform/query/` is the only parser of this
 grammar.
 
-| Key                                      | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pv=<pv>`                                | A Live waveform, repeated, in color order; deduplicated, at most 8.                                                                                                                                                                                                                                                                                                                                                    |
-| `ref=<pv>`                               | The Reference PV (0–1). A snapshot reference is session data and is never written.                                                                                                                                                                                                                                                                                                                                     |
-| `roll=<1..3600>`                         | A rolling reference instead: per live curve, the mean of its frames over the last N seconds.                                                                                                                                                                                                                                                                                                                           |
-| `spread=<0..3>`                          | The ±kσ band around a reference that has a σ (rolling, or a snapshot frozen from one); default 1, 0 = none.                                                                                                                                                                                                                                                                                                            |
-| `xs=<pv>`                                | The X-source PV (0–1); absent means element index.                                                                                                                                                                                                                                                                                                                                                                     |
-| `xl=<label>`                             | The X-source item's Label (the X-axis title).                                                                                                                                                                                                                                                                                                                                                                          |
-| `xaxis=index`                            | X axis on element index even with an X source (default: from the X source when one is set).                                                                                                                                                                                                                                                                                                                            |
-| `delta=1`                                | Subtract reference; written only together with `ref` or `roll` (Δ against a snapshot is session state).                                                                                                                                                                                                                                                                                                                |
-| `persist=<1..16>`                        | Overlay the last N frames (default 1 = off).                                                                                                                                                                                                                                                                                                                                                                           |
-| `avg=<1..64>`                            | Average over N frames (default 1 = off).                                                                                                                                                                                                                                                                                                                                                                               |
-| `hz=<1..10>`                             | Update-rate cap (default 10 = Hare's cadence, i.e. off).                                                                                                                                                                                                                                                                                                                                                               |
-| `elems=<first>:<last>`                   | Element range, 0-based inclusive; either side may be empty (`elems=10:`); absent = all.                                                                                                                                                                                                                                                                                                                                |
-| `dec=<0\|256..100000>`                   | Decimation, points drawn per curve (default 4096; 0 = off).                                                                                                                                                                                                                                                                                                                                                            |
-| `draw=band`                              | Reference drawn as a shaded band (default: dashed line).                                                                                                                                                                                                                                                                                                                                                               |
-| `legend=0` `grid=0`                      | Display toggles that are on by default.                                                                                                                                                                                                                                                                                                                                                                                |
-| `cross=1` `stats=1`                      | Display toggles that are off by default (crosshair, Show statistics).                                                                                                                                                                                                                                                                                                                                                  |
-| `tip=0`                                  | The hover read-out off (on by default).                                                                                                                                                                                                                                                                                                                                                                                |
-| `drag=pan`                               | A left-drag in the plot pans (default: draws a zoom box).                                                                                                                                                                                                                                                                                                                                                              |
-| `rail=0`                                 | The drawing tools off: no drawing rail, no drawing keys (on by default).                                                                                                                                                                                                                                                                                                                                               |
-| `dist=1`                                 | Show distribution (the statistics panel's density block).                                                                                                                                                                                                                                                                                                                                                              |
-| `m=<token>`                              | One statistics metric, repeated, in column order: a preset id or a custom `label=expr[=unit]`, `-` first when it is not a table column, `~` when it is a strip chart. Written only when the list differs from the default, and then all of them.                                                                                                                                                                       |
-| `yauto=0` `ymin=<n>` `ymax=<n>` `ylog=1` | The Live axis scale; min/max apply only when auto is off and are kept otherwise.                                                                                                                                                                                                                                                                                                                                       |
-| `xauto=0` `xmin=<n>` `xmax=<n>`          | The X axis scale, in the drawn X's units, the same way.                                                                                                                                                                                                                                                                                                                                                                |
-| `hide=<pv>`                              | A hidden Live or Reference curve, repeated.                                                                                                                                                                                                                                                                                                                                                                            |
-| `plot=<json>`                            | Per-curve styles in Trace's positional form, `{"v":1,"traces":[…]}`: one entry per `pv` key in order, then one for the `ref` PV; fields `displayName`, `color`, `lineType` (line, step, bars, points), `lineWidth` (0.5–20), `lineStyle` (solid, dashed, dotted, dashDot, dashDotDot). An unknown value or an empty entry is automatic; trailing empties are trimmed and the key is omitted when every entry is empty. |
-| `ann=<json>`                             | The drawings, in the shared context-link form: the axis reference is always `y`, a magnet trace is its curve PV, and each drawing's `xRef`/`delta` goes in the binding table. Written last; omitted when there are none. A drawing placed against Δ while the reference is a snapshot is session data and is never written.                                                                                            |
+| Key                                          | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pv=<pv>`                                    | A Live waveform, repeated, in color order; deduplicated, at most 8.                                                                                                                                                                                                                                                                                                                                                    |
+| `ref=<pv>`                                   | The Reference PV (0–1). A snapshot reference is session data and is never written.                                                                                                                                                                                                                                                                                                                                     |
+| `roll=<1..3600>`                             | A rolling reference instead: per live curve, the mean of its frames over the last N seconds.                                                                                                                                                                                                                                                                                                                           |
+| `spread=<0..3>`                              | The ±kσ band around a reference that has a σ (rolling, or a snapshot frozen from one); default 1, 0 = none.                                                                                                                                                                                                                                                                                                            |
+| `xs=<pv>`                                    | The X-source PV (0–1); absent means element index.                                                                                                                                                                                                                                                                                                                                                                     |
+| `xl=<label>`                                 | The X-source item's Label (the X-axis title).                                                                                                                                                                                                                                                                                                                                                                          |
+| `xaxis=index`                                | X axis on element index even with an X source (default: from the X source when one is set).                                                                                                                                                                                                                                                                                                                            |
+| `delta=1`                                    | Subtract reference; written only together with `ref` or `roll` (Δ against a snapshot is session state).                                                                                                                                                                                                                                                                                                                |
+| `persist=<1..16>`                            | Overlay the last N frames (default 1 = off).                                                                                                                                                                                                                                                                                                                                                                           |
+| `avg=<1..64>`                                | Average over N frames (default 1 = off).                                                                                                                                                                                                                                                                                                                                                                               |
+| `hz=<1..10>`                                 | Update-rate cap (default 10 = Hare's cadence, i.e. off).                                                                                                                                                                                                                                                                                                                                                               |
+| `elems=<first>:<last>`                       | Element range, 0-based inclusive; either side may be empty (`elems=10:`); absent = all.                                                                                                                                                                                                                                                                                                                                |
+| `dec=<0\|256..100000>`                       | Decimation, points drawn per curve (default 4096; 0 = off).                                                                                                                                                                                                                                                                                                                                                            |
+| `draw=band`                                  | Reference drawn as a shaded band (default: dashed line).                                                                                                                                                                                                                                                                                                                                                               |
+| `legend=0` `grid=0`                          | Display toggles that are on by default.                                                                                                                                                                                                                                                                                                                                                                                |
+| `cross=1` `stats=1`                          | Display toggles that are off by default (crosshair, Show statistics).                                                                                                                                                                                                                                                                                                                                                  |
+| `tip=0`                                      | The hover read-out off (on by default).                                                                                                                                                                                                                                                                                                                                                                                |
+| `drag=pan`                                   | A left-drag in the plot pans (default: draws a zoom box).                                                                                                                                                                                                                                                                                                                                                              |
+| `rail=0`                                     | The drawing tools off: no drawing rail, no drawing keys (on by default).                                                                                                                                                                                                                                                                                                                                               |
+| `dist=1`                                     | Show distribution (the statistics panel's density block).                                                                                                                                                                                                                                                                                                                                                              |
+| `m=<token>`                                  | One statistics metric, repeated, in column order: a preset id or a custom `label=expr[=unit]`, `-` first when it is not a table column, `~` when it is a strip chart. Written only when the list differs from the default, and then all of them.                                                                                                                                                                       |
+| `yauto=0` `ymin=<n>` `ymax=<n>` `ylog=1`     | The left Y axis scale; min/max apply only when auto is off and are kept otherwise.                                                                                                                                                                                                                                                                                                                                     |
+| `y2auto=0` `y2min=<n>` `y2max=<n>` `y2log=1` | The right Y axis scale, the same way; kept while the plot has no second unit.                                                                                                                                                                                                                                                                                                                                          |
+| `xauto=0` `xmin=<n>` `xmax=<n>`              | The X axis scale, in the drawn X's units, the same way.                                                                                                                                                                                                                                                                                                                                                                |
+| `hide=<pv>`                                  | A hidden Live or Reference curve, repeated.                                                                                                                                                                                                                                                                                                                                                                            |
+| `plot=<json>`                                | Per-curve styles in Trace's positional form, `{"v":1,"traces":[…]}`: one entry per `pv` key in order, then one for the `ref` PV; fields `displayName`, `color`, `lineType` (line, step, bars, points), `lineWidth` (0.5–20), `lineStyle` (solid, dashed, dotted, dashDot, dashDotDot). An unknown value or an empty entry is automatic; trailing empties are trimmed and the key is omitted when every entry is empty. |
+| `ann=<json>`                                 | The drawings, in the shared context-link form: the axis reference is `y` for the left axis and `y2` for the right one, a magnet trace is its curve PV, and each drawing's `xRef`/`delta` goes in the binding table. Written last; omitted when there are none. A drawing placed against Δ while the reference is a snapshot is session data and is never written.                                                      |
 
 The query is URL-encoded, has no leading `?` and is at most 4 KB. Every key
 is omitted at its default. Unknown keys are ignored; invalid values fall back

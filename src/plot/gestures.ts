@@ -21,7 +21,10 @@
 //                grid (`xy`; Alt: the grid's primary Y alone), or the X axis
 //                alone (`x`; Alt: X and every Y). Over an axis band it zooms
 //                that axis only. Shift or a sideways scroll pans the X axis;
-//                a pinch (ctrl/meta) always zooms.
+//                a pinch (ctrl/meta) always zooms. A surface whose
+//                `wheelNeedsModifier` says so leaves a wheel without Ctrl or
+//                Meta to the page untouched (an embedding host scrolls);
+//                with either held the wheel zooms as a pinch does.
 //   Double-click on a band returns that axis to auto-scale; in the plot area
 //                every axis of the grid, unless the surface's `doubleClick`
 //                is `none`.
@@ -141,6 +144,13 @@ export interface PlotGestureSurface {
   click?(grid: GestureGrid, x: number, y: number): void;
   /** The gesture choices; each one absent is the layer's own (DEFAULT_GESTURE_PREFS). */
   prefs?(): Partial<GesturePrefs>;
+  /**
+   * True: only a wheel with Ctrl or Meta held (a trackpad pinch is one)
+   * zooms or pans; any other wheel is the page's, never cancelled, so it
+   * scrolls whatever holds the plot. Absent or false: every wheel is the
+   * plot's, as before.
+   */
+  wheelNeedsModifier?(): boolean;
 }
 
 /** `surface`'s gesture choices, the layer's own where it names none. */
@@ -811,6 +821,7 @@ export function installPlotGestures(
     if (isPlotChrome(e.target)) return;
     const s = getSurface();
     if (!s.chart()) return;
+    if (s.wheelNeedsModifier?.() === true && !(e.ctrlKey || e.metaKey)) return;
     const { x, y } = toLocal(e);
     let handled = false;
     const hit = s.axisAt(x, y);

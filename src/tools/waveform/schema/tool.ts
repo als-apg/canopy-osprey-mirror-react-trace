@@ -118,7 +118,11 @@ export function toolSchema<M extends WaveformSchemaModel, U extends WaveformUi>(
         fields: acquisition,
         summary: (ctx) => summary(`persistence ${ctx.state.persist}`, `average ${ctx.state.avg}`),
       },
-      { ...PLOT_SECTIONS.axes, fields: axes, summary: (ctx) => axesSummary(ctx.state) },
+      {
+        ...PLOT_SECTIONS.axes,
+        fields: axes,
+        summary: (ctx) => axesSummary(ctx.state, ctx.model.waveform.unit2 !== null),
+      },
       {
         ...PLOT_SECTIONS.display,
         fields: display,

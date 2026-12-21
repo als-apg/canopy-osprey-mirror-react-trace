@@ -6,7 +6,12 @@
 
 import { VALUE_X_AXIS } from '../../../annotations/catalog/xAxis';
 import type { ContextCodecOptions } from '../../../annotations/contextLink';
-import { WAVEFORM_AXIS_ID, type WaveformState, type WaveformStyle } from './state';
+import {
+  WAVEFORM_AXIS2_ID,
+  WAVEFORM_AXIS_ID,
+  type WaveformState,
+  type WaveformStyle,
+} from './state';
 
 export function byteLength(s: string): number {
   return new TextEncoder().encode(s).length;
@@ -32,14 +37,16 @@ export function wireFromStyle(style: WaveformStyle | undefined, labels: boolean)
   return out;
 }
 
-// The `ann=` codec options of a state: one axis reference 'y', the magnet
-// trace by its curve PV, the value x axis. A drawing placed against Δ while
+// The `ann=` codec options of a state: the axis reference is the axis id,
+// 'y' (left) or 'y2' (right), the magnet trace by its curve PV, the value x
+// axis. A drawing is written on its axis whether or not that axis is drawn
+// now: the axes follow the units, which a link does not carry. A drawing placed against Δ while
 // the reference is a snapshot is session data and is left out (counted).
 export function codecOptions(state: WaveformState | null): ContextCodecOptions {
   const snapshot = state?.reference?.kind === 'snapshot';
   return {
-    axisRef: () => WAVEFORM_AXIS_ID,
-    axisId: (ref) => (ref === WAVEFORM_AXIS_ID ? WAVEFORM_AXIS_ID : null),
+    axisRef: (a) => (a.axisId === WAVEFORM_AXIS2_ID ? WAVEFORM_AXIS2_ID : WAVEFORM_AXIS_ID),
+    axisId: (ref) => (ref === WAVEFORM_AXIS_ID || ref === WAVEFORM_AXIS2_ID ? ref : null),
     xAxis: VALUE_X_AXIS,
     omit: (a) => snapshot && a.delta === true,
     warnPrefix: 'Waveform query',

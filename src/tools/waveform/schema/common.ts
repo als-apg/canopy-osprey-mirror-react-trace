@@ -15,6 +15,9 @@ import { type WaveformPlotInput } from '../plotOption';
 import {
   MAX_DEC,
   MIN_DEC,
+  WAVEFORM_AXIS2_ID,
+  WAVEFORM_AXIS_ID,
+  type WaveformAxisId,
   type WaveformAxisScale,
   type WaveformState,
   type WaveformStyle,
@@ -153,9 +156,19 @@ export function hiddenRecord<M, U extends ToolUi>(): Dot<S, M, U> {
   });
 }
 
-/** `state` with the Live axis scale patched (a key given as undefined is removed). */
-export function patchYScale(state: S, patch: WaveformAxisScale): S {
-  return apply(state, (s) => ({ ...s, yScale: patchFields(s.yScale, patch) }));
+/** The state key of a y axis's scale: `yScale` on the left, `y2Scale` on the right. */
+export function yScaleKey(axis: WaveformAxisId): 'yScale' | 'y2Scale' {
+  return axis === WAVEFORM_AXIS2_ID ? 'y2Scale' : 'yScale';
+}
+
+/** `state` with a y axis's scale patched (a key given as undefined is removed); the left by default. */
+export function patchYScale(
+  state: S,
+  patch: WaveformAxisScale,
+  axis: WaveformAxisId = WAVEFORM_AXIS_ID
+): S {
+  const key = yScaleKey(axis);
+  return apply(state, (s) => ({ ...s, [key]: patchFields(s[key], patch) }));
 }
 
 /** `state` with the X axis scale patched (a key given as undefined is removed). */
@@ -170,10 +183,13 @@ export function xScaleOptional<M, U extends ToolUi>(bound: 'min' | 'max'): Dot<S
   });
 }
 
-export function scaleOptional<M, U extends ToolUi>(bound: 'min' | 'max'): Dot<S, M, U> {
+export function scaleOptional<M, U extends ToolUi>(
+  bound: 'min' | 'max',
+  axis: WaveformAxisId = WAVEFORM_AXIS_ID
+): Dot<S, M, U> {
   return optionalPath<S, M, U>({
-    get: (ctx) => ctx.state.yScale?.[bound],
-    set: (state) => patchYScale(state, { [bound]: undefined }),
+    get: (ctx) => ctx.state[yScaleKey(axis)]?.[bound],
+    set: (state) => patchYScale(state, { [bound]: undefined }, axis),
   });
 }
 
@@ -285,12 +301,18 @@ function scaleText(scale: WaveformAxisScale | undefined): string {
   return `${scale.min ?? 'auto'}–${scale.max ?? 'auto'}`;
 }
 
-/** The Axes summary: `Y auto · X index`, `Y 0–10 log · X pv 2–40`. */
-export function axesSummary(state: S): string {
+/**
+ * The Axes summary: `Y auto · X index`, `Y 0–10 log · X pv 2–40`; with a
+ * right axis (`rightAxis`) its scale follows the left one's, `Y auto · Y2 0–5 · X index`.
+ */
+export function axesSummary(state: S, rightAxis = false): string {
   const against = state.xs === '' || state.xAxis === 'index' ? 'index' : 'pv';
   const xScale = scaleText(state.xScale);
+  const y = (name: string, scale: WaveformAxisScale | undefined) =>
+    `${name} ${scaleText(scale)}${scale?.log === true ? ' log' : ''}`;
   return summary(
-    `Y ${scaleText(state.yScale)}${state.yScale?.log === true ? ' log' : ''}`,
+    y('Y', state.yScale),
+    ...(rightAxis ? [y('Y2', state.y2Scale)] : []),
     `X ${against}${xScale === 'auto' ? '' : ` ${xScale}`}`
   );
 }

@@ -22,8 +22,16 @@ export const DEFAULT_HZ = MAX_HZ;
 export const DEFAULT_DEC = 4096;
 export const MIN_DEC = 256;
 export const MAX_DEC = 100_000;
-/** The id of the Waveform's one y axis: every drawing's `axisId`, and its `ann=` axis reference. */
+/**
+ * The id of the left y axis, the first unit's: a drawing's `axisId` and its
+ * `ann=` axis reference. Every drawing saved before the right axis existed
+ * names it.
+ */
 export const WAVEFORM_AXIS_ID = 'y';
+/** The id of the right y axis, the second unit's, in the same two places. */
+export const WAVEFORM_AXIS2_ID = 'y2';
+/** A Waveform y axis: the left one (`y`) or the right one (`y2`). */
+export type WaveformAxisId = typeof WAVEFORM_AXIS_ID | typeof WAVEFORM_AXIS2_ID;
 /** Labels (legend names, the X-axis title) are capped at this many characters. */
 export const MAX_LABEL_LENGTH = 80;
 export const MIN_ROLL_S = 1;
@@ -157,8 +165,13 @@ export interface WaveformState {
   dist: boolean;
   /** The statistics metrics in column order (metrics.ts); default `defaultMetrics(WAVEFORM_METRICS)`. */
   metrics: Metric[];
-  /** The Live axis scale; absent = automatic. */
+  /** The left y axis scale (the first unit's); absent = automatic. */
   yScale?: WaveformAxisScale;
+  /**
+   * The right y axis scale (the second unit's); absent = automatic. Kept
+   * while no second unit is present, so the axis comes back as it was.
+   */
+  y2Scale?: WaveformAxisScale;
   /** The X axis scale (never `log`); absent = automatic. */
   xScale?: WaveformAxisScale;
   /** Hidden curves (present = hidden), Live and Reference PVs only. */

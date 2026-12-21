@@ -324,6 +324,52 @@ describe('Waveform schema — plot-wide sections', () => {
     expect(statisticsSummary(on)).toBe(`on · ${on.metrics.length} metrics`);
   });
 
+  it('summarises the right axis after the left one while there is one', () => {
+    const s = makeState({ y2Scale: { auto: false, min: 0, max: 5, log: true } });
+    expect(axesSummary(s)).toBe('Y auto · X index');
+    expect(axesSummary(s, true)).toBe('Y auto · Y2 0–5 log · X index');
+  });
+
+  it('shows the right axis fields only with a second unit, and they write y2Scale', () => {
+    const fields = schema.tool.tabs.flatMap((t) => t.fields);
+    const field = (id: string) => fields.find((f) => f.id === id)!;
+    const state = makeState({ pvs: [A, B] });
+    const one = ctxOf(state, { level: 'tool' } as Target);
+    const twoModel = {
+      ...one.model,
+      waveform: { ...one.model.waveform, unit: 'mm', unit2: 'V' },
+    };
+    let next = state;
+    const two = {
+      ...one,
+      model: twoModel,
+      update: (fn: (s: State) => State) => {
+        next = fn(next);
+      },
+    };
+    const right = ['axis2-unit', 'axis2-autoscale', 'axis2-logscale'];
+    for (const id of right) {
+      expect(field(id).when?.(one as never)).toBe(false);
+      expect(field(id).when?.(two as never)).toBe(true);
+      expect(field(id).level).toBe('L2');
+    }
+    // The left axis keeps its ids and its level.
+    expect(field('axis-autoscale').level).toBe('L1');
+    expect(field('axis-unit').when).toBeUndefined();
+    const get = (id: string, ctx: typeof two) =>
+      (field(id) as { get: (c: never) => unknown }).get(ctx as never);
+    expect(get('axis2-unit', two)).toBe('V');
+    const set = (id: string, v: unknown) =>
+      (field(id) as { set: (c: never, v: unknown) => void }).set(two as never, v);
+    set('axis2-autoscale', false);
+    expect(next.y2Scale).toEqual({ auto: false });
+    expect(next.yScale).toBeUndefined();
+    expect(field('axis2-min').when?.({ ...two, state: next } as never)).toBe(true);
+    expect(field('axis2-min').when?.(one as never)).toBe(false);
+    set('axis2-logscale', true);
+    expect(next.y2Scale).toEqual({ auto: false, log: true });
+  });
+
   it('writes Persistence within 1–16 and says bars show only the latest frame', () => {
     const store = mount(makeState());
     const input = byId('persistence')!;

@@ -102,6 +102,36 @@ describe('waveform writers', () => {
     expect(release.label).toBe('Release frozen shot');
   });
 
+  it("reads a point on a right-axis curve in that axis's unit; off a curve in the left unit", () => {
+    const base = input();
+    const model = {
+      ...base.model,
+      unit2: 'V',
+      live: base.model.live.map((r) => ({ ...r, axis: r.pv === B ? 'y2' : 'y' })),
+    } as WaveformModel;
+    const at = { localX: 0, localY: 0, clientX: 0, clientY: 0 };
+    const onB = { at, hit: { t: 2, v: 1, axisId: 'y2', traceId: B }, t: 2, v: 1 };
+    expect(waveformPointMenu(onB, base.state, model).reading?.header).toBe(
+      `element 2 · 1.000 V · ${B}`
+    );
+    const off = waveformPointMenu({ at, hit: null, t: 2, v: 1 }, base.state, model);
+    expect(off.reading?.header).toContain('mm');
+  });
+
+  it('reset zoom returns both y axes and the x axis to automatic', () => {
+    const inp = input();
+    inp.state = {
+      ...inp.state,
+      yScale: { auto: false, min: 0, max: 1 },
+      y2Scale: { auto: false, min: 0, max: 2 },
+    };
+    let next = inp.state;
+    const reset = waveformMenuWriters({ ...inp, update: (fn) => (next = fn(next)) }).resetZoom!()!;
+    (reset as { run: () => void }).run();
+    expect(next.yScale?.auto).not.toBe(false);
+    expect(next.y2Scale?.auto).not.toBe(false);
+  });
+
   it('the point reading names the element, the value and the PV', () => {
     const { model, state } = input();
     const p = {

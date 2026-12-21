@@ -19,7 +19,20 @@
 //   - Sampling: `minmax` only when the drawn array is at least SAMPLING_FACTOR
 //     × the plot's device-pixel width and holds no NaN, so a dead element is
 //     always a gap.
-//   - The Live-axis scale (auto, min/max, log) is the y axis; the X axis is the
+//   - Each y axis has its own scale (auto, min/max, log): `yScale` the left
+//     axis, the first unit's, `y2Scale` the right one, the second unit's, which
+//     exists only while the model has a second unit. A series names its axis
+//     only when it is the right one (`yAxisIndex: 1`), and the one-axis option
+//     is exactly what it was before the right axis existed: one `yAxis` object.
+//   - With two axes the plot follows Trace's rulers: the right axis sits on
+//     the grid's right edge with a gutter of its own (WAVEFORM_RIGHT_INSET),
+//     both draw their axis line, only the left one draws grid lines (their
+//     ticks fall at different heights), and an axis that carries exactly one
+//     drawn curve takes that curve's colour for its line, ticks, labels and
+//     unit, so the reader sees which curve reads against which axis (Trace's
+//     coloured rulers, Correlation's overlay axes). An axis carrying several
+//     curves, or none, keeps the theme's colours.
+//   - The X axis is the
 //     X-source column when the model says it is usable and chosen, else the
 //     element index. The element range applies to every series and the x
 //     column; Decimation (`dec`, 0 = off) caps the drawn points per curve after
@@ -49,9 +62,13 @@
 //   - The legend never runs into the plot: a legend that wraps at the
 //     chart's width pushes the grid down a row per extra row, and one that
 //     would take more than its share of the height pages on one row instead
-//     (Trace's rule, components/legendLayout). The Y axis's unit, drawn
-//     above the grid's left edge, gets a band of its own under a legend that
-//     reaches over it.
+//     (Trace's rule, components/legendLayout). The y axes' units, drawn
+//     above the grid's left edge and, with a right axis, its right edge, get
+//     a band of their own under a legend that reaches over either.
+//
+//   - Every linear axis prints its labels at the precision of its ticks
+//     (tickLabels.ts), so an end ECharts labels with a raw extent (a host
+//     time base, a zoom) reads like the ticks beside it.
 //
 //   - A curve's dash is Trace's pattern for the same wire value
 //     (`echartsLineType`), so a dash reads the same in every tool.
@@ -70,6 +87,13 @@ import {
 import { tooltipOption } from '../../plot/readoutDock';
 import type { EChartsOption } from 'echarts';
 import { codeFragment } from '../codeFragment';
+import { finiteExtent, tickLabelFormatter } from './tickLabels';
+import {
+  WAVEFORM_AXIS2_ID,
+  WAVEFORM_AXIS_ID,
+  type WaveformAxisId,
+  type WaveformAxisScale,
+} from './query';
 import { LEGEND_MENU_OPTION, quietLegendHover } from '../contextMenu';
 import {
   bandId,
@@ -121,10 +145,13 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
     for (let i = 0; i < hi.length; i++) hi[i] -= lo[i];
   }
 
-  const scale = state.yScale ?? {};
-  const fixed = scale.auto === false;
   const xScale = state.xScale ?? {};
   const xFixed = xScale.auto === false;
+  // The X extent ECharts draws: the set range, else the data's (`dataMin`/`dataMax`).
+  const xExtent =
+    xFixed && xScale.min !== undefined && xScale.max !== undefined
+      ? { min: xScale.min, max: xScale.max }
+      : finiteExtent(cols.x);
   const splitLine = { show: state.grid, lineStyle: { color: theme.splitLine } };
   // The axis pointer triggers the axis tooltip, so it is on while either the
   // crosshair or the tooltip is; without the crosshair it draws no line.
@@ -147,7 +174,58 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
   }
   const railRight = input.railRight ?? 0;
   const gridLeft = waveformGridLeft(railRight);
-  const legend = topLegend(legendNames, input, railRight, gridLeft);
+  const twoAxes = model.unit2 !== null;
+  const gridRight = twoAxes ? WAVEFORM_RIGHT_INSET : WAVEFORM_GRID_INSETS.right;
+  const legend = topLegend(legendNames, input, railRight, gridLeft, gridRight);
+
+  const yAxisOf = (scale: WaveformAxisScale, name: string) => {
+    const fixed = scale.auto === false;
+    const extent =
+      fixed && scale.min !== undefined && scale.max !== undefined
+        ? { min: scale.min, max: scale.max }
+        : undefined;
+    return {
+      type: scale.log ? 'log' : 'value',
+      name,
+      scale: true,
+      ...(fixed && scale.min !== undefined ? { min: scale.min } : {}),
+      ...(fixed && scale.max !== undefined ? { max: scale.max } : {}),
+      ...axisStyle,
+      // A log axis labels its powers itself.
+      ...(scale.log
+        ? {}
+        : { axisLabel: { ...axisStyle.axisLabel, formatter: tickLabelFormatter(extent) } }),
+    };
+  };
+  const left = yAxisOf(state.yScale ?? {}, model.unit ?? '');
+  let yAxis: Record<string, unknown> | Record<string, unknown>[] = left;
+  if (twoAxes) {
+    // The colour an axis takes: its one drawn curve's, else the theme's (undefined).
+    const rulerColor = (axis: WaveformAxisId): string | undefined => {
+      const curves = drawn.filter((d) => d.kind === 'live' && d.axis === axis);
+      return curves.length === 1 ? curves[0].color : undefined;
+    };
+    const ruler = (axis: WaveformAxisId, base: { axisLabel: object }) => {
+      const color = rulerColor(axis);
+      const lineColor = color ?? theme.axisLine;
+      return {
+        axisLine: { show: true, lineStyle: { color: lineColor } },
+        axisTick: { show: true, lineStyle: { color: lineColor } },
+        axisLabel: { ...base.axisLabel, color: color ?? theme.axisLabel },
+        nameTextStyle: { color: color ?? theme.axisName },
+      };
+    };
+    const right = yAxisOf(state.y2Scale ?? {}, model.unit2 ?? '');
+    yAxis = [
+      { ...left, ...ruler(WAVEFORM_AXIS_ID, left) },
+      {
+        ...right,
+        position: 'right',
+        ...ruler(WAVEFORM_AXIS2_ID, right),
+        splitLine: { show: false },
+      },
+    ];
+  }
 
   return {
     animation: false,
@@ -176,6 +254,7 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
     grid: {
       ...WAVEFORM_GRID_INSETS,
       left: gridLeft,
+      right: gridRight,
       top: WAVEFORM_GRID_INSETS.top + legend.layout.extraInset + legend.unitBand,
     },
     dataset: { dimensions: [X_COLUMN, ...drawn.map((d) => d.id)], source },
@@ -187,15 +266,9 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
       min: xFixed && xScale.min !== undefined ? xScale.min : 'dataMin',
       max: xFixed && xScale.max !== undefined ? xScale.max : 'dataMax',
       ...axisStyle,
+      axisLabel: { ...axisStyle.axisLabel, formatter: tickLabelFormatter(xExtent) },
     },
-    yAxis: {
-      type: scale.log ? 'log' : 'value',
-      name: model.unit ?? '',
-      scale: true,
-      ...(fixed && scale.min !== undefined ? { min: scale.min } : {}),
-      ...(fixed && scale.max !== undefined ? { max: scale.max } : {}),
-      ...axisStyle,
-    },
+    yAxis,
     series: quietLegendHover(series),
   } as EChartsOption;
 }
@@ -204,6 +277,12 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
 
 /** The grid's insets without a drawing rail and with a legend of one row. */
 export const WAVEFORM_GRID_INSETS = { left: 64, right: 24, top: 36, bottom: 48 } as const;
+
+/**
+ * The grid's right inset with a right axis: room for its tick labels between
+ * the grid and the plot's right edge, as the left axis has without a rail.
+ */
+export const WAVEFORM_RIGHT_INSET = 64;
 
 /** The room the Y axis's tick labels have between the rail (or the plot's edge) and the grid. */
 const Y_LABEL_ROOM = 56;
@@ -224,7 +303,7 @@ const LEGEND_FONT_SIZE = 12;
 /** Between the drawing rail's right edge and the legend's nearest entry. */
 const LEGEND_RAIL_CLEARANCE = 8;
 
-/** Between the legend's last row and the Y axis's unit, when the row reaches over it. */
+/** Between the legend's last row and the y axes' units, when the row reaches over one. */
 const UNIT_BAND = 16;
 /** Between the unit and a legend entry beside it, on the same line. */
 const UNIT_CLEARANCE = 8;
@@ -234,16 +313,17 @@ interface TopLegend {
   /** The width the entries wrap in; absent while the chart is not measured. */
   width?: number;
   layout: LegendLayout;
-  /** What the grid's top inset grows by so the Y axis's unit clears the legend's last row. */
+  /** What the grid's top inset grows by so the y axes' units clear the legend's last row. */
   unitBand: number;
 }
 
 /**
  * The legend above the plot in a chart of the input's size: the width its
  * entries wrap in, and the rows they take there. The legend is centred on the
- * chart, so the width leaves the rail's extent free on both sides. The Y
- * axis's unit is drawn above the grid's left edge (`gridLeft`), on the line of
- * the legend's last row: a legend that reaches that far gets the grid moved
+ * chart, so the width leaves the rail's extent free on both sides. The left
+ * axis's unit is drawn above the grid's left edge (`gridLeft`) and the right
+ * axis's above its right edge (`gridRight` in from the chart's), on the line
+ * of the legend's last row: a legend that reaches either gets the grid moved
  * down by a band, so the two never share a line. Not measured (no size, no
  * canvas) is one row at ECharts' own width.
  */
@@ -251,7 +331,8 @@ function topLegend(
   names: readonly string[],
   input: WaveformPlotInput,
   railRight: number,
-  gridLeft: number
+  gridLeft: number,
+  gridRight: number
 ): TopLegend {
   const size = input.chartSize;
   if (!input.state.legend || size === undefined || !(size.width > 0)) {
@@ -260,23 +341,29 @@ function topLegend(
   const clear = railRight > 0 ? railRight + LEGEND_RAIL_CLEARANCE : LEGEND_PADDING;
   const width = Math.max(0, Math.floor(size.width - 2 * clear));
   const measured = legendTextWidths(
-    [...names, input.model.unit ?? ''],
+    [...names, input.model.unit ?? '', input.model.unit2 ?? ''],
     input.fontFamily,
     input.measureText,
     LEGEND_FONT_SIZE
   );
   if (measured === null) return { width, layout: ONE_ROW_LEGEND, unitBand: 0 };
   const widths = measured.slice(0, names.length);
-  const unitWidth = measured[names.length];
+  const [unitWidth, unit2Width] = measured.slice(names.length);
   // `legendLayout` takes the chart's width and leaves the legend's padding out itself.
   const wrapped = legendLayout(widths, width + 2 * LEGEND_PADDING, size.height);
   // ECharts draws an entry wider than the row past the row's ends, which is
   // where the rail is: such a legend pages, which clips it to its width.
   const fits = widths.every((w) => legendRowWidth([w]) <= width);
   const layout: LegendLayout = fits ? wrapped : { rows: 1, scroll: true, extraInset: 0 };
-  if (unitWidth === 0 || names.length === 0) return { width, layout, unitBand: 0 };
-  // One row that ends short of the unit on both sides shares its line with it.
-  const beside = size.width - 2 * (gridLeft + unitWidth / 2 + UNIT_CLEARANCE);
+  if ((unitWidth === 0 && unit2Width === 0) || names.length === 0) {
+    return { width, layout, unitBand: 0 };
+  }
+  // One centred row that ends short of the units on both sides shares their line.
+  const reach = Math.max(
+    unitWidth === 0 ? 0 : gridLeft + unitWidth / 2,
+    unit2Width === 0 ? 0 : gridRight + unit2Width / 2
+  );
+  const beside = size.width - 2 * (reach + UNIT_CLEARANCE);
   const besideUnit = layout.rows === 1 && !layout.scroll && legendRowWidth(widths) <= beside;
   return { width, layout, unitBand: besideUnit ? 0 : UNIT_BAND };
 }

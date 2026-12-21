@@ -15,22 +15,30 @@ import {
   patchListedDrawing,
   type DrawingsUiWriter,
 } from '../../shared/drawingOutline';
-import { WAVEFORM_AXIS_ID } from '../drawings';
+import { waveformDrawingAxes } from '../drawings';
 import { removeDrawing } from '../edit';
 import type { WaveformState } from '../query';
-import type { WaveformSchemaOptions, WaveformUi, WaveformUiWriter } from './common';
+import type {
+  WaveformSchemaModel,
+  WaveformSchemaOptions,
+  WaveformUi,
+  WaveformUiWriter,
+} from './common';
 
 type S = WaveformState;
 
-/** Waveform's one drawing axis: the y axis. */
-export const WAVEFORM_DRAWING_AXES: readonly AxisRef[] = [{ id: WAVEFORM_AXIS_ID, name: 'Y' }];
+/** Waveform's drawing axes with one unit: the left y axis alone. */
+export const WAVEFORM_DRAWING_AXES: readonly AxisRef[] = waveformDrawingAxes(null);
 
-/** How the generic drawing schema reaches Waveform's drawings: `state.drawings`. */
-export const WAVEFORM_DRAWING_ACCESS: DrawingAccess<S> = {
+/**
+ * How the generic drawing schema reaches Waveform's drawings: `state.drawings`.
+ * The Axis field offers the plot's y axes, which follow the model's units.
+ */
+export const WAVEFORM_DRAWING_ACCESS: DrawingAccess<S, Partial<WaveformSchemaModel>> = {
   list: (state) => state.drawings,
   patch: patchListedDrawing,
   remove: (state, id) => removeDrawing(state, id, WAVEFORM_CATALOG),
-  axes: () => WAVEFORM_DRAWING_AXES,
+  axes: (_state, _id, model) => waveformDrawingAxes(model?.waveform),
 };
 
 interface UiWithWriter {

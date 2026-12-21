@@ -30,7 +30,7 @@ export const CARD_BLOCKS = Object.freeze({
 } as const);
 
 /** The sub-headings inside Axes. */
-export const AXES = Object.freeze({ y: 'Y axis', x: 'X axis' } as const);
+export const AXES = Object.freeze({ y: 'Y axis', y2: 'Right Y axis', x: 'X axis' } as const);
 
 /** The labels of the fields every tool shares. */
 export const LABELS = Object.freeze({

@@ -69,9 +69,10 @@ import { waveformPointMenu } from './menu';
 import { waveformItemId } from './schema';
 import { groupOf } from './edit';
 import {
-  WAVEFORM_AXIS_ID,
   createWaveformProjection,
+  waveformDrawingAxes,
   waveformHiddenReason,
+  waveformOwnerAxisAt,
   type WaveformChartInstance,
 } from './drawings';
 import {
@@ -276,7 +277,12 @@ export function WaveformPlot({
   // The chart the projection reads: set on its first `finished` (laid out),
   // cleared on dispose; until then there is nothing to project onto.
   const [laidOut] = useState(createChartSlot);
-  const [projection] = useState(() => createWaveformProjection(laidOut.get));
+  // Whether the chart has a right y axis, read by the projection at call time.
+  const rightAxis = model.unit2 !== null;
+  const hasRightAxis = useLatest(rightAxis);
+  const [projection] = useState(() =>
+    createWaveformProjection(laidOut.get, () => hasRightAxis.current)
+  );
   // The data read-out's dock; its grip is wired on the chart's element below.
   // Undefined while the site has the read-out follow the cursor (src/site).
   const [readoutDock] = useState(() =>
@@ -313,11 +319,14 @@ export function WaveformPlot({
       measure: createWaveformMeasure(read),
       frames: frameStore,
       shed,
-      ownerAxisAt: () => (read().pending ? null : WAVEFORM_AXIS_ID),
-      hiddenReason: (a) => waveformHiddenReason(a, rendered, deltaOn),
+      ownerAxisAt: (px, py, hit) =>
+        read().pending
+          ? null
+          : waveformOwnerAxisAt(px, py, hit, waveformSnapSeries(read()), projection.store.get()),
+      hiddenReason: (a) => waveformHiddenReason(a, rendered, deltaOn, WAVEFORM_CATALOG, rightAxis),
       swatches: () => waveformSwatches(read()),
     };
-  }, [live, rendered, deltaOn, frameStore, shed]);
+  }, [live, rendered, deltaOn, rightAxis, frameStore, shed, projection]);
 
   // New drawings carry the context they were placed in.
   const stampedDocument = useMemo<DrawingDocument>(
@@ -332,11 +341,8 @@ export function WaveformPlot({
     [drawingDocument, rendered, deltaOn]
   );
 
-  const unit = model.unit;
-  const axes = useMemo(
-    () => [{ id: WAVEFORM_AXIS_ID, name: 'y', ...(unit ? { units: unit } : {}) }],
-    [unit]
-  );
+  const { unit, unit2 } = model;
+  const axes = useMemo(() => waveformDrawingAxes({ unit, unit2 }), [unit, unit2]);
   const chartTip = useCallback(() => chart.current, []);
   const drawingHost = useDrawingHost(config, stampedDocument, projection.store, {
     axes,
@@ -378,6 +384,7 @@ export function WaveformPlot({
     chart,
     projection: projection.store,
     state,
+    rightAxis,
     update,
     claimsPointer: drawingHost.claimsPointer,
   });
@@ -474,7 +481,10 @@ export function WaveformPlot({
     [state, model, frames]
   );
   const stats = useStatistics(WAVEFORM_METRICS, statFrame, state.metrics, frames.time ?? null);
-  const unitOf = useCallback((_row: string, unit: string) => waveformUnitOf(model, unit), [model]);
+  const unitOf = useCallback(
+    (row: string, unit: string) => waveformUnitOf(model, unit, row),
+    [model]
+  );
 
   const canvas = model.canvas;
 

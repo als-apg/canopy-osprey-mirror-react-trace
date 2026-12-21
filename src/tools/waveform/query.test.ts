@@ -519,7 +519,22 @@ describe('drawings in the link (ann=)', () => {
     expect(back.drawings).toHaveLength(1);
   });
 
-  it('drops a drawing whose axis reference is not y, with one warning', () => {
+  it("round-trips a drawing on the right axis by its axis reference 'y2'", () => {
+    const list = [drawing(0), drawing(1, { axisId: 'y2', text: 'integral' })];
+    const q = serializeWaveformQuery(state({ pvs: [A, B], drawings: list }));
+    expect(annOf(q)!.r).toEqual(['y', 'y2']);
+    expect(noIds(parseWaveformQuery(q).drawings)).toEqual(noIds(list));
+  });
+
+  it('writes the right axis scale under its own keys and reads them back', () => {
+    const s = state({ pvs: [A], y2Scale: { auto: false, min: -0.5, max: 2, log: true } });
+    const q = serializeWaveformQuery(s);
+    expect(q).toBe(`pv=${A}&y2auto=0&y2min=-0.5&y2max=2&y2log=1`);
+    expect(parseWaveformQuery(q).y2Scale).toEqual(s.y2Scale);
+    expect(parseWaveformQuery(q).yScale).toBeUndefined();
+  });
+
+  it('drops a drawing whose axis reference is neither y nor y2, with one warning', () => {
     const warn = silenceWarn();
     const ann = JSON.stringify({
       r: ['y', 'TEST:OTHER'],

@@ -13,14 +13,14 @@
 // `d = raw − r` (the deviation whether or not Δ is drawn) — NaN throughout
 // when the curve has no such reference, so only metrics that use them read
 // "–"; `n` the finite elements in range.
-// Units: the axis unit (`y`), the X source's EGU (`x`), or none.
+// Units: the unit of the curve's axis (`y`), the X source's EGU (`x`), or none.
 
 import type { StatFrame, StatRow } from '../../statistics/evaluate';
 import type { MetricCatalog } from '../../statistics/model';
 import { deltaFrame, elementSpan } from './frames';
 import type { WaveformModel } from './model';
 import type { WaveformPlotFrames } from './plotOption';
-import type { WaveformState } from './query';
+import { WAVEFORM_AXIS2_ID, type WaveformState } from './query';
 import { referenceFor } from './reference';
 import { autoYColor } from '../shared/colors';
 
@@ -193,9 +193,16 @@ export function waveformStatFrame(
   return drawn === 0 ? null : { rows };
 }
 
-/** The unit text of a metric's kind: the axis unit, the X source's EGU, or none. */
-export function waveformUnitOf(model: WaveformModel, unit: string): string {
-  if (unit === 'y') return model.unit ?? '';
+/**
+ * The unit text of a metric's kind for the curve `pv`: the unit of the axis
+ * the curve is on (the left axis's when `pv` is not a live curve), the X
+ * source's EGU, or none.
+ */
+export function waveformUnitOf(model: WaveformModel, unit: string, pv?: string): string {
+  if (unit === 'y') {
+    const axis = model.live.find((r) => r.pv === pv)?.axis;
+    return (axis === WAVEFORM_AXIS2_ID ? model.unit2 : model.unit) ?? '';
+  }
   if (unit === 'x') return model.xAxis.mode === 'source' ? (model.x?.egu ?? '') : '';
   return '';
 }

@@ -23,11 +23,10 @@ import {
   terms,
 } from '../../annotations/catalog/format';
 import type { NearestSeries } from '../../plot/nearestPoint';
-import { WAVEFORM_AXIS_ID } from './drawings';
 import { deltaFrame, elementSpan } from './frames';
 import type { WaveformModel } from './model';
 import { renderedXSource, type WaveformPlotFrames } from './plotOption';
-import type { WaveformState } from './query';
+import { WAVEFORM_AXIS2_ID, type WaveformAxisId, type WaveformState } from './query';
 import { referenceFor } from './reference';
 import { autoYColor } from '../shared/colors';
 
@@ -43,6 +42,8 @@ export interface WaveformDrawnCurve {
   pv: string;
   /** The curve's pinned Label, else the PV. */
   name: string;
+  /** The y axis the curve is drawn against. */
+  axis: WaveformAxisId;
   /** The values the chart draws (Δ applied when Δ is on), full range. */
   values: Float64Array;
   /** The element range, half-open. */
@@ -79,6 +80,7 @@ export function waveformDrawnCurves(data: WaveformDrawingData): WaveformDrawnCur
     out.push({
       pv: row.pv,
       name: state.styles[row.pv]?.label ?? row.pv,
+      axis: row.axis,
       values,
       start,
       end: Math.max(start, end),
@@ -96,7 +98,7 @@ export function waveformSwatches(data: WaveformDrawingData): StyleSwatch[] {
   }));
 }
 
-/** The magnet's candidates: one series per drawn curve, on Waveform's one y axis. */
+/** The magnet's candidates: one series per drawn curve, on the y axis it is drawn against. */
 export function waveformSnapSeries(data: WaveformDrawingData): NearestSeries[] {
   return waveformDrawnCurves(data).map((c) => {
     const points: SamplePoint[] = [];
@@ -104,7 +106,7 @@ export function waveformSnapSeries(data: WaveformDrawingData): NearestSeries[] {
       const v = c.values[i];
       points.push([c.xAt(i), Number.isFinite(v) ? v : null]);
     }
-    return { id: c.pv, axisId: WAVEFORM_AXIS_ID, points };
+    return { id: c.pv, axisId: c.axis, points };
   });
 }
 
@@ -112,6 +114,8 @@ export function waveformSnapSeries(data: WaveformDrawingData): NearestSeries[] {
 export interface WaveformMeasureRow {
   pv: string;
   name: string;
+  /** The y axis the curve is drawn against. */
+  axis: WaveformAxisId;
   /** Finite elements whose x lies in the span. */
   n: number;
   /** NaN when `n` is 0. */
@@ -158,14 +162,15 @@ export function waveformMeasureRows(
     }
     const mean = n > 0 ? sum / n : NaN;
     const std = n > 1 ? Math.sqrt(Math.max(0, (sumSq - n * mean * mean) / (n - 1))) : NaN;
-    return { pv: c.pv, name: c.name, n, mean, std };
+    return { pv: c.pv, name: c.name, axis: c.axis, n, mean, std };
   });
 }
 
 /**
- * The readout's lines, as a figure prints them: `Δx = …  Δy = …`, then one
- * line per drawn curve, `n = …  x̄ = …  σ = …` with the y values in `unit`.
- * The curve's name leads its line when more than one curve is drawn.
+ * The readout's lines, as a figure prints them: `Δx = …  Δy = …` with Δy in
+ * `unit` (the drawing's axis's), then one line per drawn curve, `n = …  x̄ = …
+ * σ = …` in the unit of the axis that curve is on (`unit` while there is one
+ * axis). The curve's name leads its line when more than one curve is drawn.
  */
 export function waveformMeasureLines(
   a: Annotation,
@@ -174,11 +179,15 @@ export function waveformMeasureLines(
 ): string[] {
   const span = spanOf(a);
   const { unit } = opts;
+  const { model } = data;
+  const unitOf = (axis: WaveformAxisId) =>
+    model.unit2 === null ? unit : ((axis === WAVEFORM_AXIS2_ID ? model.unit2 : model.unit) ?? '');
   const formatSpan = opts.formatSpan ?? ((dx: number) => fmtValue(Math.abs(dx)));
   const dx = span !== null && Number.isFinite(span.dx) ? formatSpan(span.dx) : READOUT_DASH;
   const curves = waveformMeasureRows(a, data);
   const rows = curves.map((r) => {
-    const stats = terms(`n = ${r.n}`, term('x̄', r.mean, unit), term('σ', r.std, unit));
+    const u = unitOf(r.axis);
+    const stats = terms(`n = ${r.n}`, term('x̄', r.mean, u), term('σ', r.std, u));
     return curves.length > 1 ? `${r.name}:${TERM_GAP}${stats}` : stats;
   });
   return [terms(`Δx = ${dx}`, term('Δy', span?.dy, unit)), ...rows];

@@ -11,6 +11,9 @@ import {
   MAX_PERSIST,
   MIN_DEC,
   MIN_HZ,
+  WAVEFORM_AXIS2_ID,
+  WAVEFORM_AXIS_ID,
+  type WaveformAxisId,
   type WaveformAxisScale,
   type WaveformElementRange,
 } from '../query';
@@ -31,6 +34,7 @@ import {
   patchYScale,
   scaleOptional,
   xScaleOptional,
+  yScaleKey,
 } from './common';
 
 /** The Acquisition fields: Persistence, Average; More: Element range, Decimation, Update-rate cap. */
@@ -115,77 +119,92 @@ export function acquisitionFields<M extends WaveformSchemaModel, U extends Wavef
   ];
 }
 
-/** The Axes fields: the Y axis, then the X axis. */
+/**
+ * One y axis's fields: its unit (from the EGUs, shown, never edited),
+ * Auto-scale, Min, Max (while manual) and Log scale. The left axis keeps the
+ * field ids and the L1 level it had as the one axis; the right axis's fields
+ * are `axis2-…`, at L2, shown only while the model has a second unit.
+ */
+function yAxisFields<M extends WaveformSchemaModel, U extends WaveformUi>(
+  axis: WaveformAxisId
+): FieldDef<S, M, U>[] {
+  const right = axis === WAVEFORM_AXIS2_ID;
+  const id = (name: string) => (right ? `axis2-${name}` : `axis-${name}`);
+  const key = yScaleKey(axis);
+  const common = {
+    tab: PLOT_SECTIONS.axes.id,
+    subgroup: right ? AXES.y2 : AXES.y,
+    level: right ? ('L2' as const) : ('L1' as const),
+    ...(right ? { when: (ctx: Ctx<M, U>) => ctx.model.waveform.unit2 !== null } : {}),
+  };
+  const shown = common.when ?? (() => true);
+  const patch = (ctx: Ctx<M, U>, next: WaveformAxisScale) =>
+    ctx.update((state) => patchYScale(state, next, axis));
+  const manual = (ctx: Ctx<M, U>) => shown(ctx) && ctx.state[key]?.auto === false;
+  return [
+    {
+      ...common,
+      id: id('unit'),
+      label: LABELS.unit,
+      kind: 'readonly',
+      get: (ctx) => (right ? ctx.model.waveform.unit2 : ctx.model.waveform.unit) ?? '',
+    },
+    {
+      ...common,
+      id: id('autoscale'),
+      label: LABELS.autoScale,
+      kind: 'toggle',
+      get: (ctx) => ctx.state[key]?.auto !== false,
+      // Min/Max are kept either way, so turning it off again restores them.
+      set: (ctx, auto) => patch(ctx, { auto: auto ? undefined : false }),
+    },
+    {
+      ...common,
+      id: id('min'),
+      label: LABELS.min,
+      kind: 'number',
+      when: manual,
+      get: (ctx) => ctx.state[key]?.min ?? null,
+      set: (ctx, min) => patch(ctx, { min: min ?? undefined }),
+      ...scaleOptional<M, U>('min', axis),
+    },
+    {
+      ...common,
+      id: id('max'),
+      label: LABELS.max,
+      kind: 'number',
+      when: manual,
+      get: (ctx) => ctx.state[key]?.max ?? null,
+      set: (ctx, max) => patch(ctx, { max: max ?? undefined }),
+      ...scaleOptional<M, U>('max', axis),
+    },
+    {
+      ...common,
+      id: id('logscale'),
+      label: LABELS.logScale,
+      kind: 'toggle',
+      get: (ctx) => ctx.state[key]?.log === true,
+      set: (ctx, log) => patch(ctx, { log: log ? true : undefined }),
+    },
+  ];
+}
+
+/** The Axes fields: the Y axis, the right Y axis while there is one, then the X axis. */
 export function axesFields<M extends WaveformSchemaModel, U extends WaveformUi>(): FieldDef<
   S,
   M,
   U
 >[] {
-  // Y axis, then X axis. The Y fields are L1 and the X fields L2, so the block
-  // keeps that order and each half stays within the L1 budget.
+  // Y axis, then the right Y axis, then X axis. The Y fields are L1 and the
+  // others L2, so the block keeps that order and each part stays within the
+  // L1 budget. The right axis's fields show only while the plot has one.
   const axesTab = PLOT_SECTIONS.axes.id;
-  const patchY = (ctx: Ctx<M, U>, next: WaveformAxisScale) =>
-    ctx.update((state) => patchYScale(state, next));
-  const manualY = (ctx: Ctx<M, U>) => ctx.state.yScale?.auto === false;
   const patchX = (ctx: Ctx<M, U>, next: WaveformAxisScale) =>
     ctx.update((state) => patchXScale(state, next));
   const manualX = (ctx: Ctx<M, U>) => ctx.state.xScale?.auto === false;
   return [
-    {
-      // Automatic from EGU: shown, never edited.
-      id: 'axis-unit',
-      label: LABELS.unit,
-      kind: 'readonly',
-      tab: axesTab,
-      subgroup: AXES.y,
-      level: 'L1',
-      get: (ctx) => ctx.model.waveform.unit ?? '',
-    },
-    {
-      id: 'axis-autoscale',
-      label: LABELS.autoScale,
-      kind: 'toggle',
-      tab: axesTab,
-      subgroup: AXES.y,
-      level: 'L1',
-      get: (ctx) => ctx.state.yScale?.auto !== false,
-      // Min/Max are kept either way, so turning it off again restores them.
-      set: (ctx, auto) => patchY(ctx, { auto: auto ? undefined : false }),
-    },
-    {
-      id: 'axis-min',
-      label: LABELS.min,
-      kind: 'number',
-      tab: axesTab,
-      subgroup: AXES.y,
-      level: 'L1',
-      when: manualY,
-      get: (ctx) => ctx.state.yScale?.min ?? null,
-      set: (ctx, min) => patchY(ctx, { min: min ?? undefined }),
-      ...scaleOptional<M, U>('min'),
-    },
-    {
-      id: 'axis-max',
-      label: LABELS.max,
-      kind: 'number',
-      tab: axesTab,
-      subgroup: AXES.y,
-      level: 'L1',
-      when: manualY,
-      get: (ctx) => ctx.state.yScale?.max ?? null,
-      set: (ctx, max) => patchY(ctx, { max: max ?? undefined }),
-      ...scaleOptional<M, U>('max'),
-    },
-    {
-      id: 'axis-logscale',
-      label: LABELS.logScale,
-      kind: 'toggle',
-      tab: axesTab,
-      subgroup: AXES.y,
-      level: 'L1',
-      get: (ctx) => ctx.state.yScale?.log === true,
-      set: (ctx, log) => patchY(ctx, { log: log ? true : undefined }),
-    },
+    ...yAxisFields<M, U>(WAVEFORM_AXIS_ID),
+    ...yAxisFields<M, U>(WAVEFORM_AXIS2_ID),
     {
       // Without an X axis PV the axis is the element index whatever is stored.
       id: 'x-axis',

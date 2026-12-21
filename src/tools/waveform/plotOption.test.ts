@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as echarts from 'echarts';
 import { drawingThemeFor } from '../../annotationTheme';
 import { codeFragment } from '../codeFragment';
 import { deriveWaveformModel, type WaveformRingSummary } from './model';
@@ -40,6 +41,7 @@ interface SeriesLike {
   connectNulls?: boolean;
   encode?: { x?: string; y?: string };
   datasetIndex?: number;
+  yAxisIndex?: number;
   lineStyle?: { type?: string | number[]; width?: number; opacity?: number };
   areaStyle?: { opacity?: number };
   itemStyle?: { opacity?: number };
@@ -75,6 +77,8 @@ interface Build {
   rings?: Record<string, WaveformRingSummary>;
   railRight?: number;
   chartSize?: { width: number; height: number };
+  /** EGU by PV; absent = no metadata (every curve on the left axis, no unit). */
+  egu?: Record<string, string>;
 }
 
 function input(b: Build = {}): WaveformPlotInput {
@@ -90,10 +94,11 @@ function input(b: Build = {}): WaveformPlotInput {
     rolling === undefined
       ? undefined
       : Object.fromEntries(Object.entries(rolling).map(([pv, r]) => [pv, r?.frames ?? 0]));
+  const meta = Object.fromEntries(Object.entries(b.egu ?? {}).map(([pv, egu]) => [pv, { egu }]));
   const model = deriveWaveformModel({
     state: s,
     rings,
-    meta: {},
+    meta,
     metaTimedOut: true,
     ...(counts !== undefined ? { rolling: counts } : {}),
   });
@@ -715,6 +720,139 @@ describe('rolling reference and the spread band', () => {
   });
 });
 
+describe('the right y axis (a second unit)', () => {
+  interface YAxisLike {
+    type: string;
+    name: string;
+    position?: string;
+    min?: number;
+    max?: number;
+    splitLine: { show: boolean };
+    axisLine?: { show: boolean; lineStyle: { color: string } };
+    axisLabel: { color: string };
+    nameTextStyle: { color: string };
+  }
+  const C = 'WF:C';
+  const theme = drawingThemeFor('dark');
+  const two: Build = {
+    state: { pvs: [A, B] },
+    frames: { live: { [A]: { frame: ramp(8) }, [B]: { frame: ramp(8, 2) } } },
+    egu: { [A]: 'V', [B]: 'V·s' },
+  };
+  const yAxes = (b: Build) => waveformPlotOption(input(b)).yAxis as YAxisLike[];
+  const byId = (b: Build) => new Map(series(b).map((x) => [x.id, x]));
+
+  it('is absent with one unit: one yAxis object, no yAxisIndex, the plain right inset', () => {
+    const one: Build = { ...two, egu: { [A]: 'V', [B]: 'V' } };
+    const o = waveformPlotOption(input(one));
+    expect(Array.isArray(o.yAxis)).toBe(false);
+    expect((o.yAxis as YAxisLike).name).toBe('V');
+    expect(series(one).every((x) => x.yAxisIndex === undefined)).toBe(true);
+    expect((o.grid as { right: number }).right).toBe(24);
+  });
+
+  it('carries the second unit on the right, with its curves on axis 1', () => {
+    const o = waveformPlotOption(input(two));
+    const [left, right] = yAxes(two);
+    expect(left.name).toBe('V');
+    expect(left.position).toBeUndefined();
+    expect(right).toMatchObject({ name: 'V·s', position: 'right', type: 'value' });
+    expect(byId(two).get(liveId(A))?.yAxisIndex).toBeUndefined();
+    expect(byId(two).get(liveId(B))?.yAxisIndex).toBe(1);
+    expect((o.grid as { right: number }).right).toBe(64);
+  });
+
+  it('draws grid lines from the left axis only', () => {
+    const [left, right] = yAxes(two);
+    expect(left.splitLine.show).toBe(true);
+    expect(right.splitLine.show).toBe(false);
+  });
+
+  it('scales each axis from its own state: yScale left, y2Scale right', () => {
+    const b: Build = {
+      ...two,
+      state: {
+        ...two.state,
+        yScale: { auto: false, min: -1, max: 1 },
+        y2Scale: { auto: false, min: 0, max: 8, log: true },
+      },
+    };
+    const [left, right] = yAxes(b);
+    expect(left).toMatchObject({ type: 'value', min: -1, max: 1 });
+    expect(right).toMatchObject({ type: 'log', min: 0, max: 8 });
+    const auto = yAxes({ ...two, state: { ...two.state, y2Scale: { min: 0, max: 8 } } })[1];
+    expect(auto.min).toBeUndefined();
+  });
+
+  it("colours an axis with its one curve's colour, and keeps the theme's on a shared one", () => {
+    const [left, right] = yAxes(two);
+    expect(left.axisLine).toEqual({ show: true, lineStyle: { color: autoYColor(0) } });
+    expect(left.axisLabel.color).toBe(autoYColor(0));
+    expect(right.nameTextStyle.color).toBe(autoYColor(1));
+    const shared: Build = {
+      state: { pvs: [A, C, B] },
+      frames: {
+        live: { [A]: { frame: ramp(8) }, [B]: { frame: ramp(8) }, [C]: { frame: ramp(8) } },
+      },
+      egu: { [A]: 'V', [C]: 'V', [B]: 'V·s' },
+    };
+    const [l2, r2] = yAxes(shared);
+    expect(l2.axisLabel.color).toBe(theme.axisLabel);
+    expect(l2.axisLine?.lineStyle.color).toBe(theme.axisLine);
+    expect(r2.axisLabel.color).toBe(autoYColor(2));
+  });
+
+  it('draws a PV reference of the second unit, and a snapshot entry, on the right axis', () => {
+    const ref: Build = {
+      state: { pvs: [A], reference: { kind: 'pv', pv: R } },
+      frames: { live: { [A]: { frame: ramp(8) } }, reference: ramp(8) },
+      egu: { [A]: 'V', [R]: 'V·s' },
+    };
+    expect(byId(ref).get(REF_ID)?.yAxisIndex).toBe(1);
+    const snap: Build = {
+      ...two,
+      state: {
+        ...two.state,
+        reference: { kind: 'snapshot', frames: { [A]: ramp(8), [B]: ramp(8) }, time: 0 },
+      },
+    };
+    expect(byId(snap).get(refId(A))?.yAxisIndex).toBeUndefined();
+    expect(byId(snap).get(refId(B))?.yAxisIndex).toBe(1);
+  });
+
+  it('draws no spread band on a log axis, and only on that axis', () => {
+    const rolling: Build = {
+      ...two,
+      state: { ...two.state, reference: { kind: 'rolling', seconds: 60 }, y2Scale: { log: true } },
+      frames: {
+        ...two.frames,
+        rolling: {
+          [A]: { mean: ramp(8), std: ramp(8, 0, 1), frames: 4, spanMs: 3000 },
+          [B]: { mean: ramp(8), std: ramp(8, 0, 1), frames: 4, spanMs: 3000 },
+        },
+      },
+    };
+    const ids = series(rolling).map((x) => x.id);
+    expect(ids).toContain(bandId(A, 'lo'));
+    expect(ids).not.toContain(bandId(B, 'lo'));
+  });
+
+  it("gives the right axis's unit a band when the legend reaches over it", () => {
+    // Units "V" (10 px, left, centred 64 px in) and "V·s" (30 px, right,
+    // centred 64 px in from the right): the right one reaches 64 + 15 px in.
+    // Two entries: 2 × 32 px of icon and gap, 40 px of text, 8 px between.
+    const top = (width: number) =>
+      (
+        waveformPlotOption(input({ ...two, chartSize: { width, height: 400 } })).grid as {
+          top: number;
+        }
+      ).top;
+    const row = 2 * 32 + 2 * 40 + 8;
+    expect(top(row + 2 * (79 + 8))).toBe(36);
+    expect(top(row + 2 * (79 + 8) - 1)).toBe(36 + 16);
+  });
+});
+
 describe('chart source', () => {
   const b: Build = {
     state: { pvs: [A, B], persist: 2, reference: { kind: 'pv', pv: R }, xs: XS },
@@ -735,5 +873,53 @@ describe('chart source', () => {
   it('prints through codeFragment with data elided', () => {
     expect(toolCodeFragment(input(b))).toBe(codeFragment(selectToolFragment(input(b))));
     expect(toolCodeFragment(input(b))).toMatch(/points \*\//);
+  });
+});
+
+describe('axis tick labels', () => {
+  // The text of every label ECharts draws for this build, rendered server-side.
+  function labels(b: Build): string[] {
+    const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 660, height: 360 });
+    chart.setOption(waveformPlotOption({ ...input(b), chartSize: { width: 660, height: 360 } }));
+    const svg = chart.renderToSVGString();
+    chart.dispose();
+    return [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
+  }
+  const hostBase = (end: number): Build => ({
+    state: { xs: XS },
+    frames: { x: ramp(8, end / 7), live: { [A]: { frame: ramp(8, 0.1) } } },
+  });
+
+  it('ends an X axis on a host time base at the ticks’ precision', () => {
+    const text = labels(hostBase(699.9999847891354));
+    expect(text).toContain('700');
+    expect(text.some((t) => t.includes('699.99'))).toBe(false);
+    const short = labels(hostBase(29.882864254153574));
+    expect(short).toContain('30');
+    expect(short.some((t) => t.includes('29.88'))).toBe(false);
+  });
+
+  it('rounds both ends of a zoomed X axis and a zoomed left and right Y axis', () => {
+    const zoom = { auto: false, min: 0.9001429396966795, max: 1.4123456789 };
+    const text = labels({
+      state: { pvs: [A, B], xs: XS, xScale: zoom, yScale: zoom, y2Scale: zoom },
+      frames: {
+        x: ramp(8, 0.25),
+        live: { [A]: { frame: ramp(8, 0.25) }, [B]: { frame: ramp(8, 0.25) } },
+      },
+      egu: { [A]: 'V', [B]: 'A' },
+    });
+    expect(text.filter((t) => t === '0.9').length).toBe(3);
+    expect(text.some((t) => /\d\.\d{4,}/.test(t))).toBe(false);
+  });
+
+  it('prints a tiny right-axis tick in exponent form', () => {
+    const text = labels({
+      state: { pvs: [A, B] },
+      frames: { live: { [A]: { frame: ramp(8) }, [B]: { frame: ramp(8, 1e-7) } } },
+      egu: { [A]: 'V', [B]: 'A' },
+    });
+    expect(text).toContain('6e-7');
+    expect(text.some((t) => t.startsWith('0.0000'))).toBe(false);
   });
 });

@@ -301,6 +301,8 @@ export function normalizeWaveformState(
   }
   const yScale = normalizeScale(state.yScale);
   if (yScale !== undefined) next.yScale = kept(state.yScale, yScale);
+  const y2Scale = normalizeScale(state.y2Scale);
+  if (y2Scale !== undefined) next.y2Scale = kept(state.y2Scale, y2Scale);
   const xScale = normalizeScale(
     state.xScale === undefined ? undefined : { ...state.xScale, log: undefined }
   );

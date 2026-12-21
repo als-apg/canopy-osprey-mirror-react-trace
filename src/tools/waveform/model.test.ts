@@ -11,7 +11,8 @@ import {
   NOT_IN_SNAPSHOT,
   ROLLING_COLLECTING,
   STRING_WAVEFORM,
-  axisUnitOf,
+  UNIT_MISMATCH,
+  axisUnitsOf,
   clockTime,
   deltaWaitingMessage,
   deriveWaveformModel,
@@ -52,86 +53,125 @@ function input(over: Partial<WaveformModelInput> & { state: WaveformState }): Wa
 const mm = { egu: 'mm' };
 const V = { egu: 'V' };
 const none = { egu: '' };
+const As = { egu: 'A·s' };
 
-describe('axis unit', () => {
-  it('is undecided until every live and reference PV has metadata', () => {
+describe('axis units', () => {
+  it('are undecided until every live and reference PV has metadata', () => {
     const s = state({ pvs: [A, B], reference: { kind: 'pv', pv: R } });
-    expect(axisUnitOf(s, { [A]: mm, [B]: mm })).toEqual({ decided: false, unit: null });
-    expect(axisUnitOf(s, { [A]: mm, [B]: mm, [R]: mm })).toEqual({ decided: true, unit: 'mm' });
+    expect(axisUnitsOf(s, { [A]: mm, [B]: mm })).toEqual({ decided: false, units: [] });
+    expect(axisUnitsOf(s, { [A]: mm, [B]: mm, [R]: mm })).toEqual({ decided: true, units: ['mm'] });
   });
 
-  it('is decided by the timeout with the metadata that arrived', () => {
+  it('are decided by the timeout with the metadata that arrived', () => {
     const s = state({ pvs: [A, B] });
-    expect(axisUnitOf(s, { [B]: V }, true)).toEqual({ decided: true, unit: 'V' });
+    expect(axisUnitsOf(s, { [B]: V }, true)).toEqual({ decided: true, units: ['V'] });
   });
 
-  it('ignores the X source when deciding', () => {
+  it('ignore the X source when deciding', () => {
     const s = state({ pvs: [A], xs: S });
-    expect(axisUnitOf(s, { [A]: mm })).toEqual({ decided: true, unit: 'mm' });
+    expect(axisUnitsOf(s, { [A]: mm, [S]: V })).toEqual({ decided: true, units: ['mm'] });
   });
 
-  it('is the first non-empty EGU in state order, live then reference', () => {
-    const s = state({ pvs: [A, B], reference: { kind: 'pv', pv: R } });
-    expect(axisUnitOf(s, { [A]: none, [B]: V, [R]: mm }).unit).toBe('V');
-    expect(axisUnitOf(s, { [A]: none, [B]: none, [R]: mm }).unit).toBe('mm');
-    expect(axisUnitOf(s, { [A]: none, [B]: none, [R]: none })).toEqual({
+  it('are the first two distinct non-empty EGUs in state order, live then reference', () => {
+    const s = state({ pvs: [A, B, C], reference: { kind: 'pv', pv: R } });
+    expect(axisUnitsOf(s, { [A]: none, [B]: V, [C]: V, [R]: mm }).units).toEqual(['V', 'mm']);
+    expect(axisUnitsOf(s, { [A]: mm, [B]: mm, [C]: V, [R]: As }).units).toEqual(['mm', 'V']);
+    expect(axisUnitsOf(s, { [A]: none, [B]: none, [C]: none, [R]: mm }).units).toEqual(['mm']);
+    expect(axisUnitsOf(s, { [A]: none, [B]: none, [C]: none, [R]: none })).toEqual({
       decided: true,
-      unit: null,
+      units: [],
     });
   });
 
-  it('keeps a PV of another unit in its section, not drawn, with the message', () => {
+  it('puts one unit on the left axis and has no right axis', () => {
+    const s = state({ pvs: [A, B] });
+    const m = deriveWaveformModel(
+      input({ state: s, meta: { [A]: mm, [B]: mm }, rings: { [A]: ring(4), [B]: ring(4) } })
+    );
+    expect(m.unit).toBe('mm');
+    expect(m.unit2).toBeNull();
+    expect(m.live.map((r) => r.axis)).toEqual(['y', 'y']);
+  });
+
+  it('puts the second unit on the right axis and draws both curves', () => {
     const s = state({ pvs: [A, B] });
     const m = deriveWaveformModel(
       input({ state: s, meta: { [A]: mm, [B]: V }, rings: { [A]: ring(4), [B]: ring(4) } })
     );
     expect(m.unit).toBe('mm');
-    expect(m.live.map((r) => r.pv)).toEqual([A, B]);
-    expect(m.live[0]).toMatchObject({ status: 'ok', drawable: true });
-    expect(m.live[1]).toMatchObject({
-      status: 'refused',
-      drawable: false,
-      message: `${B} is in V; the axis is mm. Open a new Waveform tab (+) for it.`,
-    });
-    expect(m.live[1].message).toBe(unitMessage(B, 'V', 'mm'));
+    expect(m.unit2).toBe('V');
+    expect(m.live[0]).toMatchObject({ status: 'ok', drawable: true, axis: 'y' });
+    expect(m.live[1]).toMatchObject({ status: 'ok', drawable: true, axis: 'y2' });
+    expect(m.canvas).toEqual({ kind: 'ready' });
   });
 
-  it('accepts a PV with no EGU on any axis', () => {
-    const s = state({ pvs: [A, B] });
-    const m = deriveWaveformModel(
-      input({ state: s, meta: { [A]: mm, [B]: none }, rings: { [A]: ring(4), [B]: ring(4) } })
-    );
-    expect(m.live[1]).toMatchObject({ status: 'ok', drawable: true });
-  });
-
-  it('decides regardless of connection, length or visibility', () => {
-    const s = state({ pvs: [A, B], hidden: { [A]: true } });
+  it('keeps a PV of a third unit in its section, not drawn, with the message naming both axes', () => {
+    const s = state({ pvs: [A, B, C] });
     const m = deriveWaveformModel(
       input({
         state: s,
-        meta: { [A]: mm, [B]: V },
-        rings: { [A]: ring(null, { connected: false }), [B]: ring(4) },
+        meta: { [A]: mm, [B]: V, [C]: As },
+        rings: { [A]: ring(4), [B]: ring(4), [C]: ring(4) },
+      })
+    );
+    expect(m.live.map((r) => r.pv)).toEqual([A, B, C]);
+    expect(m.live[2]).toMatchObject({
+      status: 'refused',
+      drawable: false,
+      message: `${C} is in A·s; the axes are mm and V. Open a new Waveform tab (+) for it.`,
+    });
+    expect(m.live[2].message).toBe(unitMessage(C, 'A·s', ['mm', 'V']));
+  });
+
+  it('names the one axis in the refusal message when only one is set', () => {
+    expect(unitMessage(B, 'V', ['mm'])).toBe(
+      `${B} is in V; the axis is mm. Open a new Waveform tab (+) for it.`
+    );
+  });
+
+  it('accepts a PV with no EGU on the left axis', () => {
+    const s = state({ pvs: [A, B, C] });
+    const m = deriveWaveformModel(
+      input({
+        state: s,
+        meta: { [A]: mm, [B]: V, [C]: none },
+        rings: { [A]: ring(4), [B]: ring(4), [C]: ring(4) },
+      })
+    );
+    expect(m.live[2]).toMatchObject({ status: 'ok', drawable: true, axis: 'y' });
+  });
+
+  it('decides regardless of connection, length or visibility', () => {
+    const s = state({ pvs: [A, B, C], hidden: { [A]: true } });
+    const m = deriveWaveformModel(
+      input({
+        state: s,
+        meta: { [A]: mm, [B]: V, [C]: As },
+        rings: { [A]: ring(null, { connected: false }), [B]: ring(4), [C]: ring(4) },
       })
     );
     expect(m.unit).toBe('mm');
-    expect(m.live[1].status).toBe('refused');
+    expect(m.unit2).toBe('V');
+    expect(m.live[2].status).toBe('refused');
   });
 
-  it('admits a refused curve when the unit changes', () => {
-    const meta = { [A]: mm, [B]: V };
-    const rings = { [A]: ring(4), [B]: ring(4) };
-    const before = deriveWaveformModel(input({ state: state({ pvs: [A, B] }), meta, rings }));
-    expect(before.live[1].status).toBe('refused');
-    const after = deriveWaveformModel(input({ state: state({ pvs: [B] }), meta, rings }));
+  it('admits a refused curve when a unit goes away', () => {
+    const meta = { [A]: mm, [B]: V, [C]: As };
+    const rings = { [A]: ring(4), [B]: ring(4), [C]: ring(4) };
+    const before = deriveWaveformModel(input({ state: state({ pvs: [A, B, C] }), meta, rings }));
+    expect(before.live[2].status).toBe('refused');
+    const after = deriveWaveformModel(input({ state: state({ pvs: [B, C] }), meta, rings }));
     expect(after.unit).toBe('V');
-    expect(after.live[0]).toMatchObject({ pv: B, status: 'ok', drawable: true });
+    expect(after.unit2).toBe('A·s');
+    expect(after.live[1]).toMatchObject({ pv: C, status: 'ok', drawable: true, axis: 'y2' });
   });
 
   it('refuses the same curve whatever order the first frames arrive in', () => {
-    const s = state({ pvs: [A, B, C] });
-    const meta: WaveformMetaMap = { [A]: V, [B]: mm, [C]: V };
-    // Frames (and the metadata that rides with them) arrive C, B, A in one run
-    // and A, B, C in the other; the last step of each has all three.
+    const D = 'COR:V';
+    const s = state({ pvs: [A, B, C, D] });
+    const meta: WaveformMetaMap = { [A]: V, [B]: mm, [C]: As, [D]: V };
+    // Frames (and the metadata that rides with them) arrive D, C, B, A in one
+    // run and A, B, C, D in the other; the last step of each has all four.
     const steps = (order: string[]) => {
       const rings: Record<string, WaveformRingSummary> = {};
       const seen: Record<string, WaveformPvMeta | undefined> = {};
@@ -143,14 +183,14 @@ describe('axis unit', () => {
       }
       return last;
     };
-    const forward = steps([A, B, C]);
-    const reversed = steps([C, B, A]);
-    expect(forward.unit).toBe('V');
-    expect(reversed.unit).toBe('V');
+    const forward = steps([A, B, C, D]);
+    const reversed = steps([D, C, B, A]);
+    expect([forward.unit, forward.unit2]).toEqual(['V', 'mm']);
+    expect([reversed.unit, reversed.unit2]).toEqual(['V', 'mm']);
     const refused = (m: typeof forward) =>
       m.live.filter((r) => r.status === 'refused').map((r) => r.pv);
-    expect(refused(forward)).toEqual([B]);
-    expect(refused(reversed)).toEqual([B]);
+    expect(refused(forward)).toEqual([C]);
+    expect(refused(reversed)).toEqual([C]);
     expect(reversed).toEqual(forward);
   });
 
@@ -158,17 +198,53 @@ describe('axis unit', () => {
     const s = state({ pvs: [A, B] });
     const m = deriveWaveformModel(input({ state: s, meta: { [A]: mm }, rings: { [A]: ring(4) } }));
     expect(m.unitDecided).toBe(false);
+    expect(m.unit2).toBeNull();
     expect(m.live[0]).toMatchObject({ status: 'pending', drawable: false });
     expect(m.canvas).toEqual({ kind: 'waiting', message: CANVAS_WAITING });
   });
 
-  it('refuses a PV reference of another unit', () => {
+  it('puts a PV reference of the second unit on the right axis', () => {
     const s = state({ pvs: [A], reference: { kind: 'pv', pv: R } });
     const m = deriveWaveformModel(
       input({ state: s, meta: { [A]: mm, [R]: V }, rings: { [A]: ring(4), [R]: ring(4) } })
     );
+    expect(m.unit2).toBe('V');
+    expect(m.reference).toMatchObject({ kind: 'pv', pv: R, status: 'ok', axis: 'y2' });
+    expect(m.reference?.drawable).toBe(true);
+  });
+
+  it('refuses a PV reference of a third unit', () => {
+    const s = state({ pvs: [A, B], reference: { kind: 'pv', pv: R } });
+    const m = deriveWaveformModel(
+      input({
+        state: s,
+        meta: { [A]: mm, [B]: V, [R]: As },
+        rings: { [A]: ring(4), [B]: ring(4), [R]: ring(4) },
+      })
+    );
     expect(m.reference).toMatchObject({ kind: 'pv', pv: R, status: 'refused', drawable: false });
-    expect(m.reference?.message).toBe(unitMessage(R, 'V', 'mm'));
+    expect(m.reference?.message).toBe(unitMessage(R, 'A·s', ['mm', 'V']));
+  });
+
+  it('in Δ against a PV reference, does not draw a curve of the other unit', () => {
+    const s = state({ pvs: [A, B, C], reference: { kind: 'pv', pv: R }, delta: true });
+    const m = deriveWaveformModel(
+      input({
+        state: s,
+        meta: { [A]: mm, [B]: V, [C]: none, [R]: mm },
+        rings: { [A]: ring(4), [B]: ring(4), [C]: ring(4), [R]: ring(4) },
+      })
+    );
+    expect(m.live[0]).toMatchObject({ status: 'ok', drawable: true, axis: 'y' });
+    expect(m.live[1]).toMatchObject({
+      status: 'error',
+      chip: UNIT_MISMATCH,
+      drawable: false,
+      axis: 'y2',
+      message: `${B} is in V; the reference ${R} is in mm.`,
+    });
+    // No unit: nothing to compare, drawn as before.
+    expect(m.live[2]).toMatchObject({ status: 'ok', drawable: true });
   });
 });
 
@@ -471,7 +547,7 @@ describe('X source', () => {
     });
   }
 
-  it('does not count a unit-refused or Δ-mismatched curve as a candidate', () => {
+  it('does not count a unit- or Δ-mismatched curve as a candidate', () => {
     const s = state({ pvs: [A, B], xs: S, reference: { kind: 'pv', pv: R }, delta: true });
     const m = deriveWaveformModel(
       input({
@@ -480,7 +556,7 @@ describe('X source', () => {
         rings: { [A]: ring(8), [B]: ring(6), [R]: ring(4), [S]: ring(6) },
       })
     );
-    // A mismatches the reference, B is refused: no candidate has length 6.
+    // A mismatches the reference's length, B its unit: no candidate has length 6.
     expect(m.x).toMatchObject({ usable: false, chip: 'length 6 matches no curve' });
     expect(m.xAxis.mode).toBe('index');
   });
@@ -505,12 +581,15 @@ describe('canvas state (message order)', () => {
   });
 
   it('says no curve can be drawn, with counts, when frames arrived but none is drawable', () => {
-    const s = state({ pvs: [A, B], hidden: { [A]: true } });
-    const m = deriveWaveformModel(input({ state: s, meta, rings: { [B]: ring(4) } }));
+    // A is hidden, B (the right axis) has no frame yet, C is in a third unit.
+    const s = state({ pvs: [A, B, C], hidden: { [A]: true } });
+    const m = deriveWaveformModel(
+      input({ state: s, meta: { ...meta, [C]: As }, rings: { [C]: ring(4) } })
+    );
     expect(m.canvas).toEqual({
       kind: 'none-drawable',
       message: CANVAS_NONE_DRAWABLE,
-      counts: { live: 2, hidden: 1, refused: 1 },
+      counts: { live: 3, hidden: 1, refused: 1 },
     });
     expect(CANVAS_NONE_DRAWABLE).toBe('No curve can be drawn — see the Waveforms list');
   });
