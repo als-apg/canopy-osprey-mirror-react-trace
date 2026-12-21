@@ -66,7 +66,18 @@ describe('tickLabelFormatter', () => {
     const f = tickLabelFormatter({ min: 0.9001429396966795, max: 1.0123456789 });
     expect(f(0.9001429396966795)).toBe('0.9');
     expect(f(0.94)).toBe('0.94');
-    expect(f(1.0123456789)).toBe('1.01');
+    // 1.0123 is a tenth of a step past 1.01: one more decimal states it.
+    expect(f(1.0123456789)).toBe('1.012');
+  });
+
+  it('gives an end off the ticks’ grid one more decimal', () => {
+    // Limits of ±2.5 between whole ticks must not read 3 and -3.
+    const f = tickLabelFormatter({ min: -2.5, max: 2.5 });
+    expect(f(2.5)).toBe('2.5');
+    expect(f(-2.5)).toBe('-2.5');
+    expect(f(1)).toBe('1');
+    expect(tickLabelFormatter({ min: 0, max: 6.54e-7 })(6.54e-7)).toBe('6.5e-7');
+    expect(tickLabelFormatter({ min: -2.37, max: 2.37 })(2.37)).toBe('2.4');
   });
 
   it('drops an end whose rounded label repeats a tick inside the axis', () => {
