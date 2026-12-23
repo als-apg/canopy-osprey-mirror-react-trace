@@ -411,10 +411,14 @@ export function seriesOf(d: Drawn, column: Float64Array, widthPx: number): Serie
       // No per-series sampling: the two edges must stay paired element by element.
     };
   }
+  // A trail or a frozen shot is an earlier frame under its curve's name: the
+  // hover read-out names the latest frame only.
+  const quiet = d.kind === 'trail' ? { tooltip: { show: false } } : {};
   if (d.lineType === 'points') {
     return {
       ...common,
       type: 'scatter',
+      ...quiet,
       symbolSize: Math.max(POINT_SIZE, d.width * 2),
       itemStyle: { opacity: d.opacity },
     };
@@ -424,6 +428,7 @@ export function seriesOf(d: Drawn, column: Float64Array, widthPx: number): Serie
     type: 'line',
     step: d.lineType === 'step' ? 'middle' : false,
     showSymbol: false,
+    ...quiet,
     lineStyle: {
       width: d.band ? 0 : d.width,
       type: echartsLineType(d.lineStyle),
