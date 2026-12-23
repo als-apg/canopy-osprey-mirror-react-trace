@@ -435,6 +435,99 @@ describe('axes', () => {
   });
 });
 
+describe('hover read-out', () => {
+  const rollingRef = { kind: 'rolling' as const, seconds: 60 };
+  // Two curves on two axes, persistence 4, a frozen shot, a rolling
+  // reference with its ±3σ band: fifteen series.
+  const b: Build = {
+    state: { pvs: [A, B], persist: 4, reference: rollingRef, spread: 3, xs: XS },
+    frames: {
+      x: ramp(8, 324 / 7),
+      live: {
+        [A]: { frame: ramp(8, 0.0123456789, -0.083), trails: [ramp(8), ramp(8), ramp(8)] },
+        [B]: { frame: ramp(8, 14.2136, 0.004), trails: [ramp(8), ramp(8), ramp(8)] },
+      },
+      held: { [A]: ramp(8) },
+      rolling: {
+        [A]: { mean: ramp(8, 0.01, -0.08), std: ramp(8, 0, 0.01), frames: 5, spanMs: 4000 },
+        [B]: { mean: ramp(8, 14, 0.5), std: ramp(8, 0, 0.2), frames: 5, spanMs: 4000 },
+      },
+    },
+    egu: { [A]: 'V', [B]: 'V·ns' },
+  };
+  type Pointer = { axisPointer: { show: boolean; triggerTooltip?: boolean } };
+  type Quiet = SeriesLike & { tooltip?: { show: boolean } };
+
+  it('is triggered by the X axis alone, so the box reads at one x', () => {
+    const two = waveformPlotOption(input(b));
+    expect((two.xAxis as Pointer).axisPointer.triggerTooltip).toBeUndefined();
+    const axes = two.yAxis as Pointer[];
+    expect(axes.map((a) => a.axisPointer.triggerTooltip)).toEqual([false, false]);
+    // The crosshair's horizontal line stays.
+    expect(axes.every((a) => a.axisPointer.show)).toBe(true);
+    const one = waveformPlotOption(input());
+    expect((one.yAxis as Pointer).axisPointer).toMatchObject({ show: true, triggerTooltip: false });
+  });
+
+  it('keeps trails and a frozen shot out of the tooltip', () => {
+    const s = series(b) as Quiet[];
+    const quiet = s.filter((x) => x.tooltip?.show === false).map((x) => x.id);
+    expect(quiet.sort()).toEqual(
+      [
+        bandId(A, 'lo'),
+        bandId(A, 'hi'),
+        bandId(B, 'lo'),
+        bandId(B, 'hi'),
+        ...[1, 2, 3].flatMap((age) => [trailId(A, age), trailId(B, age)]),
+        heldId(A),
+      ].sort()
+    );
+    const points = series({ ...b, state: { ...b.state, styles: { [A]: { lineType: 'points' } } } });
+    expect((points as Quiet[]).find((x) => x.id === trailId(A, 1))?.tooltip).toEqual({
+      show: false,
+    });
+  });
+
+  it('prints one row per curve and one per reference, however many shots are overlaid', () => {
+    const option = waveformPlotOption(input(b));
+    const format = (option.tooltip as { formatter: (params: unknown) => string }).formatter;
+    // Every series at element 3, as an unfiltered axis tooltip would hand them over.
+    const params = (option.series as SeriesLike[]).map((x) => ({ seriesId: x.id, dataIndex: 3 }));
+    expect(params.length).toBe(15);
+    const lines = format(params)
+      .replace(/<br\/>/g, '\n')
+      .replace(/<\/div>/g, '\n')
+      .replace(/<[^>]+>/g, '')
+      .split('\n')
+      .filter((line) => line !== '');
+    expect(lines).toEqual([
+      '138.86',
+      `${A}: -0.04596 V`,
+      `${B}: 42.64 V·ns`,
+      `${A} (rolling 60 s): -0.05000 V`,
+      `${B} (rolling 60 s): 42.50 V·ns`,
+    ]);
+  });
+
+  it('reads a PV reference in its axis’s unit', () => {
+    const option = waveformPlotOption(
+      input({
+        state: { pvs: [A], reference: { kind: 'pv', pv: R } },
+        frames: { live: { [A]: { frame: ramp(8, 0.5) } }, reference: ramp(8, 0.25) },
+        egu: { [A]: 'mA', [R]: 'mA' },
+      })
+    );
+    const format = (option.tooltip as { formatter: (params: unknown) => string }).formatter;
+    const html = format([
+      { seriesId: REF_ID, dataIndex: 4 },
+      { seriesId: liveId(A), dataIndex: 4 },
+    ]);
+    expect(html).toContain(`${A}</span>: 2.000 mA`);
+    expect(html).toContain(`${R}</span>: 1.000 mA`);
+    expect(html.indexOf(`${A}<`)).toBeLessThan(html.indexOf(`${R}<`));
+  });
+});
+
 describe('element range and decimation', () => {
   it('the element range applies to every series and the x column', () => {
     const frame = ramp(10);
@@ -878,9 +971,9 @@ describe('chart source', () => {
 
 describe('axis tick labels', () => {
   // The text of every label ECharts draws for this build, rendered server-side.
-  function labels(b: Build): string[] {
-    const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 660, height: 360 });
-    chart.setOption(waveformPlotOption({ ...input(b), chartSize: { width: 660, height: 360 } }));
+  function labels(b: Build, width = 660): string[] {
+    const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width, height: 360 });
+    chart.setOption(waveformPlotOption({ ...input(b), chartSize: { width, height: 360 } }));
     const svg = chart.renderToSVGString();
     chart.dispose();
     return [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
@@ -911,6 +1004,57 @@ describe('axis tick labels', () => {
     });
     expect(text.filter((t) => t === '0.9').length).toBe(3);
     expect(text.some((t) => /\d\.\d{4,}/.test(t))).toBe(false);
+  });
+
+  // A time base of 0 to 324 with ticks every 50, on two axes as the host
+  // draws it: the grid is the chart's width less 64 px on each side. The
+  // curves run from 1 to 1.7, so no Y label reads like an X label.
+  const offGrid = (start: number, end: number): Build => ({
+    state: { pvs: [A, B], xs: XS },
+    frames: {
+      x: ramp(8, (end - start) / 7, start),
+      live: { [A]: { frame: ramp(8, 0.1, 1) }, [B]: { frame: ramp(8, 0.1, 1) } },
+    },
+    egu: { [A]: 'V', [B]: 'V·ns' },
+  });
+
+  it('drops the last tick’s label where the end’s label would meet it', () => {
+    // 430 px: the end is 22 px from the tick at 300, less than a label's width.
+    const narrow = labels(offGrid(0, 324), 430);
+    expect(narrow).toContain('324');
+    expect(narrow).not.toContain('300');
+    expect(narrow).toContain('250');
+    // 800 px: 50 px apart, room for both.
+    const wide = labels(offGrid(0, 324), 800);
+    expect(wide).toContain('324');
+    expect(wide).toContain('300');
+  });
+
+  it('applies the same rule at the start of the axis', () => {
+    const narrow = labels(offGrid(-12, 324), 430);
+    expect(narrow).toContain('-12');
+    expect(narrow).not.toContain('0');
+    expect(narrow).toContain('50');
+    const wide = labels(offGrid(-12, 324), 1000);
+    expect(wide).toContain('-12');
+    expect(wide).toContain('0');
+  });
+
+  it('keeps every label of an axis that ends on a tick, also on a narrow plot', () => {
+    expect(labels(offGrid(0, 700), 430).filter((t) => /^\d+$/.test(t))).toEqual(
+      expect.arrayContaining(['0', '100', '200', '300', '400', '500', '600', '700'])
+    );
+  });
+
+  it('keeps the tick’s label where the end beside it prints none', () => {
+    // 300.4 rounds to the tick at 300, so the end has no label of its own.
+    for (const width of [430, 800]) {
+      const text = labels(offGrid(0, 300.4), width);
+      expect(text.filter((t) => t === '300').length).toBe(1);
+      expect(text.some((t) => t.startsWith('300.'))).toBe(false);
+    }
+    const start = labels(offGrid(49.7, 324), 800);
+    expect(start.filter((t) => t === '50').length).toBe(1);
   });
 
   it('prints a tiny right-axis tick in exponent form', () => {

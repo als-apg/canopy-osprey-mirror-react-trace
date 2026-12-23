@@ -68,7 +68,13 @@
 //
 //   - Every linear axis prints its labels at the precision of its ticks
 //     (tickLabels.ts), so an end ECharts labels with a raw extent (a host
-//     time base, a zoom) reads like the ticks beside it.
+//     time base, a zoom) reads like the ticks beside it. An end keeps its
+//     label; a regular tick whose label would meet it is not labelled.
+//
+//   - The hover read-out is read at one x: the X axis's pointer alone
+//     triggers it, and it has one row per curve's latest frame and one per
+//     reference (hoverReadout.ts). Trails, a frozen shot and band edges are
+//     kept out of the tooltip at the series (`tooltip.show: false`).
 //
 //   - A curve's dash is Trace's pattern for the same wire value
 //     (`echartsLineType`), so a dash reads the same in every tool.
@@ -87,7 +93,8 @@ import {
 import { tooltipOption } from '../../plot/readoutDock';
 import type { EChartsOption } from 'echarts';
 import { codeFragment } from '../codeFragment';
-import { finiteExtent, tickLabelFormatter } from './tickLabels';
+import { readoutFormatter, type ReadoutRow } from './hoverReadout';
+import { finiteExtent, tickLabelFormatter, type TickExtent } from './tickLabels';
 import {
   WAVEFORM_AXIS2_ID,
   WAVEFORM_AXIS_ID,
@@ -100,8 +107,10 @@ import {
   columnOf,
   columns,
   drawnSeries,
+  REF_ID,
   seriesOf,
   X_COLUMN,
+  type Drawn,
   type Series,
   type WaveformPlotInput,
 } from './series';
@@ -165,8 +174,22 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
     axisLine: { lineStyle: { color: theme.axisLine } },
     nameTextStyle: { color: theme.axisName },
     splitLine,
-    axisPointer,
   };
+  // The read-out is read at one x. A y axis's pointer is the crosshair's
+  // other line only: left to trigger the tooltip as well, it adds a block of
+  // its own to the box, the series nearest the cursor's height on that axis.
+  const yAxisPointer = { ...axisPointer, triggerTooltip: false };
+  // A linear axis's labels. An end of the axis that is not a tick keeps its
+  // label, and the regular tick beside it gives way when the two would meet
+  // (`300` beside an end at `324`): ECharts measures the drawn labels, with
+  // their margins (`hideOverlap`), and drops the inner one of the pair.
+  const linearAxisLabel = (extent: TickExtent | undefined) => ({
+    ...axisStyle.axisLabel,
+    formatter: tickLabelFormatter(extent),
+    showMinLabel: true,
+    showMaxLabel: true,
+    hideOverlap: true,
+  });
   const legendNames: string[] = [];
   for (const d of drawn) {
     if (d.kind === 'trail' || d.kind === 'band-lo' || d.kind === 'band-hi') continue;
@@ -191,10 +214,9 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
       ...(fixed && scale.min !== undefined ? { min: scale.min } : {}),
       ...(fixed && scale.max !== undefined ? { max: scale.max } : {}),
       ...axisStyle,
+      axisPointer: yAxisPointer,
       // A log axis labels its powers itself.
-      ...(scale.log
-        ? {}
-        : { axisLabel: { ...axisStyle.axisLabel, formatter: tickLabelFormatter(extent) } }),
+      ...(scale.log ? {} : { axisLabel: linearAxisLabel(extent) }),
     };
   };
   const left = yAxisOf(state.yScale ?? {}, model.unit ?? '');
@@ -246,6 +268,12 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
     tooltip: {
       showContent: state.tooltip,
       trigger: 'axis',
+      formatter: readoutFormatter({
+        rows: readoutRows(drawn, source, input),
+        x: cols.x,
+        xExtent,
+        muted: theme.tooltipMuted,
+      }),
       ...(input.readoutDock ? tooltipOption(input.readoutDock) : {}),
       backgroundColor: theme.tooltipBg,
       borderColor: theme.tooltipBorder,
@@ -266,11 +294,43 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
       min: xFixed && xScale.min !== undefined ? xScale.min : 'dataMin',
       max: xFixed && xScale.max !== undefined ? xScale.max : 'dataMax',
       ...axisStyle,
-      axisLabel: { ...axisStyle.axisLabel, formatter: tickLabelFormatter(xExtent) },
+      axisPointer,
+      axisLabel: linearAxisLabel(xExtent),
     },
     yAxis,
     series: quietLegendHover(series),
   } as EChartsOption;
+}
+
+// ---------------------------------------------------------------- read-out
+
+/**
+ * The series the hover read-out has a row for: each curve's latest frame in
+ * curve order, then the references. A reference entry reads in its curve's
+ * unit, a PV reference in its axis's.
+ */
+function readoutRows(
+  drawn: readonly Drawn[],
+  source: Readonly<Record<string, Float64Array>>,
+  input: WaveformPlotInput
+): ReadoutRow[] {
+  const { model } = input;
+  const egu = new Map(model.live.map((row) => [row.pv, row.egu]));
+  const unitOf = (d: Drawn): string =>
+    d.id === REF_ID || d.pv === null
+      ? ((d.axis === WAVEFORM_AXIS2_ID ? model.unit2 : model.unit) ?? '')
+      : (egu.get(d.pv) ?? '');
+  const row = (d: Drawn): ReadoutRow => ({
+    id: d.id,
+    name: d.name,
+    color: d.color,
+    unit: unitOf(d),
+    values: source[d.id],
+  });
+  return [
+    ...drawn.filter((d) => d.kind === 'live').map(row),
+    ...drawn.filter((d) => d.kind === 'ref').map(row),
+  ];
 }
 
 // ------------------------------------------------------------------ layout
