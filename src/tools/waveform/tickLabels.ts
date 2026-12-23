@@ -11,8 +11,11 @@
 // decimal, so its label never names a place the axis does not end at. An end whose
 // rounded label names a
 // regular tick inside the axis (an end at 5.03e-7 beside the tick 5e-7)
-// prints nothing, so the axis never shows one value twice; an end close
-// enough to overlap a tick's label is also hidden by ECharts' own check.
+// prints nothing, so the axis never shows one value twice. Where an end's
+// label would meet the label of the tick beside it (`300` beside an end at
+// `324` on a narrow plot), the tick's label gives way and the end keeps its
+// own: the axis option asks ECharts for that (plotOption.ts), which measures
+// the labels as drawn.
 //
 // Values below SMALL_TICK in magnitude print in exponent form (`6e-7` rather
 // than `0.0000006`). Every other label reads as ECharts prints it: the

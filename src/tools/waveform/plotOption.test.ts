@@ -878,9 +878,9 @@ describe('chart source', () => {
 
 describe('axis tick labels', () => {
   // The text of every label ECharts draws for this build, rendered server-side.
-  function labels(b: Build): string[] {
-    const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 660, height: 360 });
-    chart.setOption(waveformPlotOption({ ...input(b), chartSize: { width: 660, height: 360 } }));
+  function labels(b: Build, width = 660): string[] {
+    const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width, height: 360 });
+    chart.setOption(waveformPlotOption({ ...input(b), chartSize: { width, height: 360 } }));
     const svg = chart.renderToSVGString();
     chart.dispose();
     return [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
@@ -911,6 +911,57 @@ describe('axis tick labels', () => {
     });
     expect(text.filter((t) => t === '0.9').length).toBe(3);
     expect(text.some((t) => /\d\.\d{4,}/.test(t))).toBe(false);
+  });
+
+  // A time base of 0 to 324 with ticks every 50, on two axes as the host
+  // draws it: the grid is the chart's width less 64 px on each side. The
+  // curves run from 1 to 1.7, so no Y label reads like an X label.
+  const offGrid = (start: number, end: number): Build => ({
+    state: { pvs: [A, B], xs: XS },
+    frames: {
+      x: ramp(8, (end - start) / 7, start),
+      live: { [A]: { frame: ramp(8, 0.1, 1) }, [B]: { frame: ramp(8, 0.1, 1) } },
+    },
+    egu: { [A]: 'V', [B]: 'V·ns' },
+  });
+
+  it('drops the last tick’s label where the end’s label would meet it', () => {
+    // 430 px: the end is 22 px from the tick at 300, less than a label's width.
+    const narrow = labels(offGrid(0, 324), 430);
+    expect(narrow).toContain('324');
+    expect(narrow).not.toContain('300');
+    expect(narrow).toContain('250');
+    // 800 px: 50 px apart, room for both.
+    const wide = labels(offGrid(0, 324), 800);
+    expect(wide).toContain('324');
+    expect(wide).toContain('300');
+  });
+
+  it('applies the same rule at the start of the axis', () => {
+    const narrow = labels(offGrid(-12, 324), 430);
+    expect(narrow).toContain('-12');
+    expect(narrow).not.toContain('0');
+    expect(narrow).toContain('50');
+    const wide = labels(offGrid(-12, 324), 1000);
+    expect(wide).toContain('-12');
+    expect(wide).toContain('0');
+  });
+
+  it('keeps every label of an axis that ends on a tick, also on a narrow plot', () => {
+    expect(labels(offGrid(0, 700), 430).filter((t) => /^\d+$/.test(t))).toEqual(
+      expect.arrayContaining(['0', '100', '200', '300', '400', '500', '600', '700'])
+    );
+  });
+
+  it('keeps the tick’s label where the end beside it prints none', () => {
+    // 300.4 rounds to the tick at 300, so the end has no label of its own.
+    for (const width of [430, 800]) {
+      const text = labels(offGrid(0, 300.4), width);
+      expect(text.filter((t) => t === '300').length).toBe(1);
+      expect(text.some((t) => t.startsWith('300.'))).toBe(false);
+    }
+    const start = labels(offGrid(49.7, 324), 800);
+    expect(start.filter((t) => t === '50').length).toBe(1);
   });
 
   it('prints a tiny right-axis tick in exponent form', () => {

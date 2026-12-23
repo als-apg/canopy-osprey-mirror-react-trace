@@ -68,7 +68,8 @@
 //
 //   - Every linear axis prints its labels at the precision of its ticks
 //     (tickLabels.ts), so an end ECharts labels with a raw extent (a host
-//     time base, a zoom) reads like the ticks beside it.
+//     time base, a zoom) reads like the ticks beside it. An end keeps its
+//     label; a regular tick whose label would meet it is not labelled.
 //
 //   - A curve's dash is Trace's pattern for the same wire value
 //     (`echartsLineType`), so a dash reads the same in every tool.
@@ -87,7 +88,7 @@ import {
 import { tooltipOption } from '../../plot/readoutDock';
 import type { EChartsOption } from 'echarts';
 import { codeFragment } from '../codeFragment';
-import { finiteExtent, tickLabelFormatter } from './tickLabels';
+import { finiteExtent, tickLabelFormatter, type TickExtent } from './tickLabels';
 import {
   WAVEFORM_AXIS2_ID,
   WAVEFORM_AXIS_ID,
@@ -167,6 +168,17 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
     splitLine,
     axisPointer,
   };
+  // A linear axis's labels. An end of the axis that is not a tick keeps its
+  // label, and the regular tick beside it gives way when the two would meet
+  // (`300` beside an end at `324`): ECharts measures the drawn labels, with
+  // their margins (`hideOverlap`), and drops the inner one of the pair.
+  const linearAxisLabel = (extent: TickExtent | undefined) => ({
+    ...axisStyle.axisLabel,
+    formatter: tickLabelFormatter(extent),
+    showMinLabel: true,
+    showMaxLabel: true,
+    hideOverlap: true,
+  });
   const legendNames: string[] = [];
   for (const d of drawn) {
     if (d.kind === 'trail' || d.kind === 'band-lo' || d.kind === 'band-hi') continue;
@@ -192,9 +204,7 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
       ...(fixed && scale.max !== undefined ? { max: scale.max } : {}),
       ...axisStyle,
       // A log axis labels its powers itself.
-      ...(scale.log
-        ? {}
-        : { axisLabel: { ...axisStyle.axisLabel, formatter: tickLabelFormatter(extent) } }),
+      ...(scale.log ? {} : { axisLabel: linearAxisLabel(extent) }),
     };
   };
   const left = yAxisOf(state.yScale ?? {}, model.unit ?? '');
@@ -266,7 +276,7 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
       min: xFixed && xScale.min !== undefined ? xScale.min : 'dataMin',
       max: xFixed && xScale.max !== undefined ? xScale.max : 'dataMax',
       ...axisStyle,
-      axisLabel: { ...axisStyle.axisLabel, formatter: tickLabelFormatter(xExtent) },
+      axisLabel: linearAxisLabel(xExtent),
     },
     yAxis,
     series: quietLegendHover(series),
