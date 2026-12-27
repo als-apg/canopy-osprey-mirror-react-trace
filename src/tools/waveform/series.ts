@@ -8,6 +8,7 @@ import type { ReadoutDock } from '../../plot/readoutDock';
 import { decimateInto, decimateXInto, freshIndex, hasNaN, WaveformPlotBuffers } from './decimate';
 import { elementSpan, type ElementSpan } from './frames';
 import type { WaveformModel } from './model';
+import type { WaveformLook } from './record/build';
 import {
   WAVEFORM_AXIS2_ID,
   type WaveformAxisId,
@@ -48,6 +49,10 @@ export function refId(pv: string): string {
 /** The spread band's two stacked series per curve: the lower edge and the height. */
 export function bandId(pv: string, part: 'lo' | 'hi'): string {
   return `band:${part}:${pv}`;
+}
+/** The id of a recorded curve's series. A live curve can have the same id in a record. */
+export function recordedId(id: string): string {
+  return `recorded:${id}`;
 }
 const BAND_SPREAD_OPACITY = 0.18;
 
@@ -116,6 +121,8 @@ export interface Drawn {
   opacity: number;
   /** Full-range array (after Δ). */
   values: Float64Array;
+  /** The elements it is drawn at, joined, when not all: those its snapshot holds. */
+  elements?: readonly number[];
 }
 
 // The layout every column shares: element span, x column, decimation.
@@ -127,6 +134,8 @@ export interface Columns {
   rangedX: Float64Array;
   /** Bucket count when decimating, else 0. */
   buckets: number;
+  /** Whether x is the X source's frame; the element index otherwise. */
+  fromSource: boolean;
 }
 
 /** Whether the chart plots the X source's column: chosen, usable and its frame published. */
@@ -145,7 +154,8 @@ export function renderedXSource(
   frames: Pick<WaveformPlotFrames, 'x'>
 ): string {
   const pv = model.x?.pv;
-  return plotsXSource(model, frames) && pv ? `src:${pv}` : 'index';
+  const source = plotsXSource(model, frames) || model.xAxis.recorded === true;
+  return source && pv ? `src:${pv}` : 'index';
 }
 
 export function columns(input: WaveformPlotInput, drawn: readonly Drawn[]): Columns {
@@ -167,26 +177,88 @@ export function columns(input: WaveformPlotInput, drawn: readonly Drawn[]): Colu
     const outX = buffers ? buffers.get('dec:x', 2 * buckets) : new Float64Array(2 * buckets);
     // x positions only; the y slot is a throwaway.
     decimateXInto(x, buckets, outX);
-    return { span, x: outX, rangedX: x, buckets };
+    return { span, x: outX, rangedX: x, buckets, fromSource: useSource };
   }
-  return { span, x, rangedX: x, buckets: 0 };
+  return { span, x, rangedX: x, buckets: 0, fromSource: useSource };
 }
 
-/** The column a series draws: ranged view, then decimated into a buffer. */
+/**
+ * The elements `at` inside the element range, and where they are drawn. They
+ * are never decimated.
+ */
+export function placesOf(at: readonly number[], c: Columns): { i: Float64Array; x: Float64Array } {
+  const { start, end } = c.span;
+  const i = Float64Array.from(at.filter((element) => element >= start && element < end));
+  return { i, x: i.map((element) => c.rangedX[element - start]) };
+}
+
+/**
+ * The column a series draws: ranged view, then decimated into a buffer; the
+ * values at its `elements` alone when it has these.
+ * `fromRanged`, when given, gets the place in the ranged view of each
+ * decimated point.
+ */
 export function columnOf(
   d: Drawn,
   c: Columns,
-  buffers: WaveformPlotBuffers | undefined
+  buffers: WaveformPlotBuffers | undefined,
+  fromRanged?: Float64Array
 ): Float64Array {
   const { start, end } = c.span;
   const full = d.values;
+  if (d.elements !== undefined) return placesOf(d.elements, c).i.map((i) => full[i]);
   const stop = Math.min(end, full.length);
   const ranged =
     start === 0 && stop === full.length ? full : full.subarray(Math.min(start, stop), stop);
   if (c.buckets === 0) return ranged;
   const out = buffers ? buffers.get(`dec:${d.id}`, 2 * c.buckets) : new Float64Array(2 * c.buckets);
-  decimateInto(ranged, c.rangedX, c.buckets, out, null);
+  decimateInto(ranged, c.rangedX, c.buckets, out, null, fromRanged);
   return out;
+}
+
+/** The points of one series, as drawn. */
+export interface DrawnPoints {
+  /** The element each point came from; NaN for a decimated point without a value. */
+  i: Float64Array;
+  /** The position of each point; null when it is the element. */
+  x: Float64Array | null;
+  /** The column of `columnOf`. */
+  y: Float64Array;
+}
+
+/**
+ * The points of each series of `drawn`, by its id. Series drawn at the same
+ * elements or positions share the array.
+ */
+export function pointsOf(drawn: readonly Drawn[], c: Columns): Map<string, DrawnPoints> {
+  const { start } = c.span;
+  // Undecimated, by the number of points: a shorter frame ends before the x column.
+  const shared = new Map<number, Pick<DrawnPoints, 'i' | 'x'>>();
+  // By the elements of a snapshot that lacks the others.
+  const held = new Map<readonly number[], Pick<DrawnPoints, 'i' | 'x'>>();
+  const points = (d: Drawn): DrawnPoints => {
+    if (d.elements !== undefined) {
+      const { i, x } = placesOf(d.elements, c);
+      const at = held.get(d.elements) ?? { i, x: c.fromSource ? x : null };
+      held.set(d.elements, at);
+      return { ...at, y: columnOf(d, c, undefined) };
+    }
+    if (c.buckets > 0) {
+      const i = new Float64Array(2 * c.buckets);
+      const y = columnOf(d, c, undefined, i);
+      for (let k = 0; k < i.length; k++) i[k] += start;
+      return { i, x: c.x, y };
+    }
+    const y = columnOf(d, c, undefined);
+    const n = y.length;
+    const at = shared.get(n) ?? {
+      i: freshIndex(start, n),
+      x: c.fromSource ? c.x.subarray(0, n) : null,
+    };
+    shared.set(n, at);
+    return { ...at, y };
+  };
+  return new Map(drawn.map((d) => [d.id, points(d)]));
 }
 
 function delta(
@@ -260,6 +332,7 @@ export function drawnSeries(input: WaveformPlotInput): Drawn[] {
           band,
           opacity: 1,
           values: entry,
+          ...(row.elements === undefined ? {} : { elements: row.elements }),
         });
       }
     }
@@ -301,6 +374,7 @@ export function drawnSeries(input: WaveformPlotInput): Drawn[] {
         lineStyle: 'solid' as const,
         band: false,
         opacity: 0,
+        ...(row.elements === undefined ? {} : { elements: row.elements }),
       };
       out.push({ ...base, id: bandId(row.pv, 'lo'), kind: 'band-lo', values: lo });
       out.push({ ...base, id: bandId(row.pv, 'hi'), kind: 'band-hi', values: hi });
@@ -311,6 +385,10 @@ export function drawnSeries(input: WaveformPlotInput): Drawn[] {
     if (!row.drawable) continue;
     const curve = own(frames.live, row.pv);
     if (curve === undefined) continue;
+    const full = deltaOn ? refFor(row.pv) : null;
+    if (deltaOn && full === null) continue;
+    // Against a reference of another length the curve is drawn as it is.
+    const against = full?.length === curve.frame.length ? full : null;
     const st = styleOf(state, row.pv);
     const lineType = st.lineType ?? 'line';
     const base = {
@@ -322,9 +400,8 @@ export function drawnSeries(input: WaveformPlotInput): Drawn[] {
       width: st.width ?? DEFAULT_WIDTH,
       lineStyle: st.lineStyle ?? 'solid',
       band: false,
+      ...(against === null || row.elements === undefined ? {} : { elements: row.elements }),
     } as const;
-    const against = deltaOn ? refFor(row.pv) : null;
-    if (deltaOn && against === null) continue;
     const prepare = (a: Float64Array, key: string): Float64Array | null =>
       against === null ? a : delta(a, against, `delta:${key}`, buffers);
 
@@ -368,14 +445,116 @@ export function drawnSeries(input: WaveformPlotInput): Drawn[] {
   return out;
 }
 
+/** A recorded curve as the chart draws it, at positions of its own. */
+export interface RecordedDrawn extends Drawn {
+  /** The positions of `values`. */
+  x: Float64Array;
+  unit: string;
+}
+
+/** The columns of a record as numbers. A record does not change, so each is read once. */
+const numbersOf = new WeakMap<ArrayLike<number | null>, Float64Array>();
+
+function numbers(column: ArrayLike<number | null>): Float64Array {
+  const known = numbersOf.get(column) ?? Float64Array.from(column, (v) => v ?? NaN);
+  numbersOf.set(column, known);
+  return known;
+}
+
+/** Back to front, as live curves are drawn. */
+const RECORDED_ORDER = ['reference', 'trail', 'held', 'curve'] as const;
+const RECORDED_STYLE = {
+  reference: { lineStyle: 'dashed', opacity: 1 },
+  trail: { lineStyle: 'solid', opacity: TRAIL_OPACITY },
+  held: { lineStyle: 'dotted', opacity: HELD_OPACITY },
+  curve: { lineStyle: 'solid', opacity: 1 },
+} as const;
+
+/**
+ * The curves from a record that are drawn, each at the points the record holds:
+ * the element range, Decimation and Average are not applied to them again. A
+ * curve recorded with Δ in the other position than now gets its reference
+ * added or subtracted, point by point. The ±kσ band of a Live curve is drawn
+ * where the record has σ: around the reference, in Δ around zero.
+ */
+export function recordedSeries({
+  state,
+  model,
+}: Pick<WaveformPlotInput, 'state' | 'model'>): RecordedDrawn[] {
+  const deltaOn = model.delta.on;
+  const k = state.spread;
+  const rows = model.recorded ?? [];
+  const out = rows.flatMap(({ curve, axis, at }, index): RecordedDrawn[] => {
+    const { columns, label, role, subtracted } = curve;
+    const positions = at === null ? undefined : columns?.[at];
+    if (columns === null || positions === undefined) return [];
+    const x = numbers(positions);
+    const y = numbers(columns.y);
+    const ref = columns.ref === undefined ? null : numbers(columns.ref);
+    const sign = ref === null || subtracted === deltaOn ? 0 : deltaOn ? -1 : 1;
+    const look = curve.look as Partial<WaveformLook>;
+    const id = recordedId(curve.id);
+    const base = {
+      name: label,
+      color: look.color ?? autoYColor(index),
+      pv: id,
+      axis,
+      unit: curve.units ?? '',
+      x,
+    };
+    const drawn: RecordedDrawn = {
+      ...base,
+      id,
+      kind: role === 'trail' ? 'trail' : role === 'reference' ? 'ref' : 'live',
+      lineType: look.lineType ?? 'line',
+      width: look.width ?? DEFAULT_WIDTH,
+      lineStyle: look.lineStyle ?? RECORDED_STYLE[role].lineStyle,
+      band: look.band ?? false,
+      opacity: look.opacity ?? RECORDED_STYLE[role].opacity,
+      values: sign === 0 || ref === null ? y : y.map((v, n) => v + sign * ref[n]),
+    };
+    if (role !== 'curve' || ref === null || columns.sigma === undefined) return [drawn];
+    if (!(k > 0) || scaleOf(state, axis)?.log === true) return [drawn];
+    const half = numbers(columns.sigma).map((sigma) => k * sigma);
+    const edge = {
+      ...base,
+      lineType: 'line',
+      width: 0,
+      lineStyle: 'solid',
+      band: false,
+      opacity: 0,
+    } as const;
+    return [
+      {
+        ...edge,
+        id: bandId(id, 'lo'),
+        kind: 'band-lo',
+        values: half.map((h, n) => (deltaOn ? 0 : ref[n]) - h),
+      },
+      // The height above the lower edge, which it is stacked on.
+      { ...edge, id: bandId(id, 'hi'), kind: 'band-hi', values: half.map((h) => 2 * h) },
+      drawn,
+    ];
+  });
+  const order = new Map(
+    rows.map(({ curve }) => [recordedId(curve.id), RECORDED_ORDER.indexOf(curve.role)])
+  );
+  return out.sort((a, b) => order.get(a.pv!)! - order.get(b.pv!)!);
+}
+
 export type Series = Record<string, unknown>;
 
-export function seriesOf(d: Drawn, column: Float64Array, widthPx: number): Series {
+export function seriesOf(
+  d: Drawn,
+  column: Float64Array,
+  widthPx: number,
+  datasetIndex = 0
+): Series {
   const common: Series = {
     id: d.id,
     name: d.name,
     color: d.color,
-    datasetIndex: 0,
+    datasetIndex,
     encode: { x: X_COLUMN, y: d.id },
     // The left axis is the default; only a right-axis series names its axis.
     ...(d.axis === WAVEFORM_AXIS2_ID ? { yAxisIndex: 1 } : {}),
@@ -403,6 +582,8 @@ export function seriesOf(d: Drawn, column: Float64Array, widthPx: number): Serie
       ...common,
       type: 'line',
       stack: `band:${d.pv}`,
+      // Also on a lower edge below zero, which ECharts else does not stack on.
+      stackStrategy: 'all',
       showSymbol: false,
       silent: true,
       tooltip: { show: false },

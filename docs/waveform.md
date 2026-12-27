@@ -54,7 +54,8 @@ happens at once, with one click and no dialog.
 
 A snapshot is **session-only**. It is never written to the URL, a saved view
 or the page state, so a reload or a shared link does not have it. To keep a
-reference, use a Reference **PV** instead.
+reference, use a Reference **PV** instead, or log the view: its record in the
+logbook [holds the snapshot](#recorded-views).
 
 The Reference list shows its **Source** under its cards, for example
 "Snapshot 14:02:31 of 3 curves — this session only".
@@ -117,8 +118,9 @@ appears once there is a reference.
   is marked **not in snapshot**.
 - **Against a rolling mean**: each curve subtracts its own rolling mean; see
   [Rolling mean reference](#rolling-reference).
-- A curve whose length differs from its reference frame is not drawn and is
-  marked **length mismatch**.
+- A curve whose length differs from its reference frame is drawn as it is, not
+  subtracted, and is marked **length mismatch**. The line above the canvas says
+  so too.
 - A curve whose unit differs from the reference PV's unit is not drawn either,
   because the difference would mean nothing, and is marked **unit mismatch**.
   A curve or a reference without a unit is subtracted as before.
@@ -274,6 +276,9 @@ applies:
    says why it is not drawn.
 4. **waiting for data**.
 
+A [recorded view](#recorded-views) whose curves hold no data reads **No
+recorded curve has data** instead.
+
 Above the canvas, one line reports the live-data connection while it is not
 up (**Connecting to live data…**, **Live data connection lost —
 reconnecting…**) and the X-axis PV when it cannot be used. The line is absent
@@ -319,6 +324,41 @@ before the plot had a right axis stays on the left one. A drawing on the right
 axis is hidden, with the reason **no right axis**, while the plot has none,
 and returns when it does.
 
+## A view from the logbook { #recorded-views }
+
+When a host such as the CANOPY workspace logs a Waveform view, the entry gets a
+record of it: the settings and drawings, and the curves as they were drawn. You
+can open that record in two ways.
+
+- **Show recorded** draws the curves of the record and nothing live. It needs no
+  machine: Waveform connects to no channel, not even to the Reference PV or the X
+  axis PV, until you add a PV under **Signals**. That PV is drawn beside the
+  recorded curves, also when it is one of the recorded channels.
+- **Reopen live** runs the same PVs live with the recorded settings. A Reference
+  PV and a rolling mean run live too. A snapshot, a frozen shot and curves that
+  were already recorded when the view was logged come back from the record.
+
+A line above the canvas gives the time of the recorded data, and every recorded
+curve has its own time in the legend.
+
+**Subtract reference** works on recorded curves, because the record holds the
+reference at each of their points. Element range, Average and Decimation do not
+change them. A long curve can be in the record with fewer points than it was
+drawn with. A snapshot can then lack elements as well, and a live curve's
+difference is drawn only at the elements it has.
+
+With **Show statistics** on, recorded curves have a table of their own, and each
+number says where it is from:
+
+- **from the capture**: computed from the full data when the view was logged;
+- **from kept points**: computed now, from the points in the record. This is so
+  for a metric that was not shown in the logged view, and after you switch
+  Subtract reference. A metric that compares curves (`y1` … `y8`) reads "–".
+
+Log the view again and each recorded curve keeps its time and the entry it came
+from. A new snapshot or frozen shot is not in the tab's query, so a reload loses
+it; the page says so while it has one.
+
 ## Link format { #link-format }
 
 The tool's state travels in its page URL: the query a host page, a saved
@@ -348,7 +388,7 @@ grammar.
 | `drag=pan`                                   | A left-drag in the plot pans (default: draws a zoom box).                                                                                                                                                                                                                                                                                                                                                              |
 | `rail=0`                                     | The drawing tools off: no drawing rail, no drawing keys (on by default).                                                                                                                                                                                                                                                                                                                                               |
 | `dist=1`                                     | Show distribution (the statistics panel's density block).                                                                                                                                                                                                                                                                                                                                                              |
-| `m=<token>`                                  | One statistics metric, repeated, in column order: a preset id or a custom `label=expr[=unit]`, `-` first when it is not a table column, `~` when it is a strip chart. Written only when the list differs from the default, and then all of them.                                                                                                                                                                       |
+| `m=<token>`                                  | One statistics metric, repeated, in column order: a preset id or a custom `label=expr[=unit]`, `-` first when it is not a table column, `~` when it is a strip chart. Written only when the list differs from the default, and then all of them. A lone empty `m=` is no metric.                                                                                                                                       |
 | `yauto=0` `ymin=<n>` `ymax=<n>` `ylog=1`     | The left Y axis scale; min/max apply only when auto is off and are kept otherwise.                                                                                                                                                                                                                                                                                                                                     |
 | `y2auto=0` `y2min=<n>` `y2max=<n>` `y2log=1` | The right Y axis scale, the same way; kept while the plot has no second unit.                                                                                                                                                                                                                                                                                                                                          |
 | `xauto=0` `xmin=<n>` `xmax=<n>`              | The X axis scale, in the drawn X's units, the same way.                                                                                                                                                                                                                                                                                                                                                                |
@@ -367,3 +407,29 @@ warning: first the labels (the `plot` labels and `xl`), then the whole `plot`
 and the `m` keys (the metrics reopen at the default), then the drawings (note
 text trimmed, then drawings dropped from the end, leaving room for the page
 keys), then trailing Live PVs. `ref` and `xs` are never dropped.
+
+### On a page opened from a record { #record-query }
+
+On a page the host opens with a record (`fromrecord=1`, see
+[Embedding in a host](workbench.md#embedding)) the query is the complete state.
+Waveform reports the settings also at their defaults, and a key that is missing
+has its default, never the record's value. The recorded curves have no key: they
+always come from the record. To change such a page, take the query it reported,
+change it and send all of it. `pv` names live curves only, so adding `pv=<pv>`
+adds a live curve to a recorded view.
+
+These keys exist only there; any other page ignores them:
+
+| Key              | Meaning                                                                                                                                                                                        |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `snap=1`         | The reference is the snapshot of the record. It wins over `ref` and `roll`. `delta=1` subtracts it.                                                                                            |
+| `held=1`         | The frozen shot of the record is shown.                                                                                                                                                        |
+| `dhide=0`        | The drawings are hidden. The value lists plots, counted from 0, and Waveform has one; empty means shown.                                                                                       |
+| `keep=<key>,...` | These keys have the record's value, because it does not fit the 4 KB or cannot be written: any of `ann`, `plot`, `m`, `xl`, `hide` and `pv`. A key that is also written has the written value. |
+
+Two keys can say more there. `delta` is written for every kind of reference. In
+`plot`, a rolling mean or a snapshot has an entry for its own style after those
+of the `pv` keys.
+
+`snap`, `held` and `keep` are written only while the page still shows what the
+record holds.

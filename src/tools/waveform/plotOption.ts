@@ -15,6 +15,11 @@
 //     `subarray` view on it, never a copy. Δ and decimation write into
 //     `WaveformPlotBuffers` when the caller keeps one, so a publish does not
 //     allocate per curve.
+//   - A recorded curve (`recorded:<id>`) has a dataset of its own, the points
+//     of its record at their positions. So have the series of a curve whose
+//     snapshot came from a record without all its elements: they are drawn at
+//     the elements it holds, joined, and break only where a value is missing.
+//     The shared dataset stays the first one.
 //   - NaN passes through and lines break: no `connectNulls`.
 //   - Sampling: `minmax` only when the drawn array is at least SAMPLING_FACTOR
 //     × the plot's device-pixel width and holds no NaN, so a dead element is
@@ -74,7 +79,9 @@
 //   - The hover read-out is read at one x: the X axis's pointer alone
 //     triggers it, and it has one row per curve's latest frame and one per
 //     reference (hoverReadout.ts). Trails, a frozen shot and band edges are
-//     kept out of the tooltip at the series (`tooltip.show: false`).
+//     kept out of the tooltip at the series (`tooltip.show: false`). A
+//     recorded curve has a row where it has a point at the x that is read; its
+//     name, in the legend as well, says when it was recorded.
 //
 //   - A curve's dash is Trace's pattern for the same wire value
 //     (`echartsLineType`), so a dash reads the same in every tool.
@@ -93,7 +100,7 @@ import {
 import { tooltipOption } from '../../plot/readoutDock';
 import type { EChartsOption } from 'echarts';
 import { codeFragment } from '../codeFragment';
-import { readoutFormatter, type ReadoutRow } from './hoverReadout';
+import { readoutFormatter, type ReadoutInput, type ReadoutRow } from './hoverReadout';
 import { finiteExtent, tickLabelFormatter, type TickExtent } from './tickLabels';
 import {
   WAVEFORM_AXIS2_ID,
@@ -107,10 +114,13 @@ import {
   columnOf,
   columns,
   drawnSeries,
+  placesOf,
+  recordedSeries,
   REF_ID,
   seriesOf,
   X_COLUMN,
   type Drawn,
+  type RecordedDrawn,
   type Series,
   type WaveformPlotInput,
 } from './series';
@@ -120,6 +130,7 @@ export {
   bandId,
   heldId,
   liveId,
+  recordedId,
   REF_ID,
   refId,
   renderedXSource,
@@ -131,17 +142,47 @@ export {
   type WaveformPlotInput,
 } from './series';
 
+/** An ECharts dataset of keyed columns. */
+interface Dataset {
+  dimensions: string[];
+  source: Record<string, Float64Array>;
+}
+
 /** The Waveform chart option. */
 export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
   const { state, model, theme, buffers } = input;
   const drawn = drawnSeries(input);
   const cols = columns(input, drawn);
-  const source: Record<string, Float64Array> = { [X_COLUMN]: cols.x };
+  const recorded = recordedSeries(input);
+  const datasets: Dataset[] = [{ dimensions: [X_COLUMN], source: { [X_COLUMN]: cols.x } }];
   const series: Series[] = [];
-  for (const d of drawn) {
-    const column = columnOf(d, cols, buffers);
+  /** The columns as drawn, by series id. */
+  const source: Record<string, Float64Array> = {};
+  const add = (d: Drawn, column: Float64Array, datasetIndex: number) => {
+    const { dimensions, source: into } = datasets[datasetIndex];
+    dimensions.push(d.id);
+    into[d.id] = column;
     source[d.id] = column;
-    series.push(seriesOf(d, column, input.widthPx));
+    series.push(seriesOf(d, column, input.widthPx, datasetIndex));
+  };
+  // The dataset of the series that share `key`: the elements, or the positions.
+  const indexes = new Map<object, number>();
+  const datasetOf = (key: object, x: () => Float64Array): number => {
+    const known = indexes.get(key);
+    if (known !== undefined) return known;
+    indexes.set(key, datasets.length);
+    return datasets.push({ dimensions: [X_COLUMN], source: { [X_COLUMN]: x() } }) - 1;
+  };
+  for (const d of recorded)
+    add(
+      d,
+      d.values,
+      datasetOf(d.x, () => d.x)
+    );
+  for (const d of drawn) {
+    const { elements } = d;
+    const at = elements === undefined ? 0 : datasetOf(elements, () => placesOf(elements, cols).x);
+    add(d, columnOf(d, cols, buffers), at);
   }
   // The band's upper series is stacked on its lower one: turn the decimated
   // upper edge into the height above the decimated lower edge, in place (the
@@ -160,7 +201,7 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
   const xExtent =
     xFixed && xScale.min !== undefined && xScale.max !== undefined
       ? { min: xScale.min, max: xScale.max }
-      : finiteExtent(cols.x);
+      : extentOver(datasets);
   const splitLine = { show: state.grid, lineStyle: { color: theme.splitLine } };
   // The axis pointer triggers the axis tooltip, so it is on while either the
   // crosshair or the tooltip is; without the crosshair it draws no line.
@@ -191,7 +232,7 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
     hideOverlap: true,
   });
   const legendNames: string[] = [];
-  for (const d of drawn) {
+  for (const d of [...drawn, ...recorded]) {
     if (d.kind === 'trail' || d.kind === 'band-lo' || d.kind === 'band-hi') continue;
     if (!legendNames.includes(d.name)) legendNames.push(d.name);
   }
@@ -224,7 +265,7 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
   if (twoAxes) {
     // The colour an axis takes: its one drawn curve's, else the theme's (undefined).
     const rulerColor = (axis: WaveformAxisId): string | undefined => {
-      const curves = drawn.filter((d) => d.kind === 'live' && d.axis === axis);
+      const curves = [...drawn, ...recorded].filter((d) => d.kind === 'live' && d.axis === axis);
       return curves.length === 1 ? curves[0].color : undefined;
     };
     const ruler = (axis: WaveformAxisId, base: { axisLabel: object }) => {
@@ -268,12 +309,16 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
     tooltip: {
       showContent: state.tooltip,
       trigger: 'axis',
-      formatter: readoutFormatter({
-        rows: readoutRows(drawn, source, input),
-        x: cols.x,
-        xExtent,
-        muted: theme.tooltipMuted,
-      }),
+      formatter: readout(
+        [
+          ...readoutRows(drawn, source, input).map((row) => ({
+            row,
+            x: datasets.find((set) => set.dimensions.includes(row.id))!.source[X_COLUMN],
+          })),
+          ...recordedRows(recorded),
+        ],
+        { xExtent, muted: theme.tooltipMuted }
+      ),
       ...(input.readoutDock ? tooltipOption(input.readoutDock) : {}),
       backgroundColor: theme.tooltipBg,
       borderColor: theme.tooltipBorder,
@@ -285,7 +330,7 @@ export function waveformPlotOption(input: WaveformPlotInput): EChartsOption {
       right: gridRight,
       top: WAVEFORM_GRID_INSETS.top + legend.layout.extraInset + legend.unitBand,
     },
-    dataset: { dimensions: [X_COLUMN, ...drawn.map((d) => d.id)], source },
+    dataset: datasets.length === 1 ? datasets[0] : datasets,
     xAxis: {
       type: 'value',
       name: model.xAxis.label,
@@ -331,6 +376,42 @@ function readoutRows(
     ...drawn.filter((d) => d.kind === 'live').map(row),
     ...drawn.filter((d) => d.kind === 'ref').map(row),
   ];
+}
+
+function recordedRows(recorded: readonly RecordedDrawn[]): PlacedRow[] {
+  const inOrder = ['live', 'ref'].flatMap((kind) => recorded.filter((d) => d.kind === kind));
+  return inOrder.map(({ id, name, color, unit, values, x }) => ({
+    row: { id, name, color, unit, values },
+    x,
+  }));
+}
+
+/** A row and the positions of its values. */
+interface PlacedRow {
+  row: ReadoutRow;
+  x: Float64Array;
+}
+
+/** The formatter over rows with positions of their own: the first row that is shown gives the header. */
+function readout(
+  placed: readonly PlacedRow[],
+  rest: Pick<ReadoutInput, 'xExtent' | 'muted'>
+): (params: unknown) => string {
+  const rows = placed.map(({ row }) => row);
+  return (params) => {
+    const shown = new Set((Array.isArray(params) ? params : [params]).map((p) => p?.seriesId));
+    const x = placed.find(({ row }) => shown.has(row.id))?.x ?? [];
+    return readoutFormatter({ rows, x, ...rest })(params);
+  };
+}
+
+/** The X extent over all datasets, or undefined without a finite position. */
+function extentOver(datasets: readonly Dataset[]): TickExtent | undefined {
+  const ends = datasets.flatMap(({ source }) => {
+    const extent = finiteExtent(source[X_COLUMN]);
+    return extent === undefined ? [] : [extent.min, extent.max];
+  });
+  return finiteExtent(ends);
 }
 
 // ------------------------------------------------------------------ layout

@@ -8,8 +8,10 @@
 // targets loads woff2, so a .woff fallback is dead weight in the container
 // image and the Tauri bundle. The site defaults file (`config.json`, from
 // public/) must ship beside the pages as a JSON object: the image's neutral
-// file, which a deployment mounts its own over. Run after `vite build`; exits
-// non-zero on any problem.
+// file, which a deployment mounts its own over. The table of the tools that
+// support records (`tool-records.json`, written by the build from
+// src/record/supported.ts) must ship beside them too, and list only tools whose
+// page is in the build. Run after `vite build`; exits non-zero on any problem.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -50,6 +52,41 @@ export function siteConfigProblem(text) {
   }
   if (typeof data !== 'object' || data === null || Array.isArray(data)) {
     return 'is not a JSON object';
+  }
+  return null;
+}
+
+/** The table of the tools that support records, at the root of dist/. */
+export const TOOL_RECORDS_FILE = 'tool-records.json';
+
+/** The page of each tool the table can list. */
+const TOOL_PAGES = new Map([
+  ['trace', 'index.html'],
+  ['correlation', 'correlation.html'],
+  ['waveform', 'waveform.html'],
+]);
+
+/**
+ * Why `text` is not a usable table of the tools that support records, or null
+ * when it is one: `{"<tool id>": {"settingsVersions": [1]}}`, each tool's page
+ * being one of `paths`, the files in dist/.
+ */
+export function toolRecordsProblem(text, paths) {
+  const problem = siteConfigProblem(text);
+  if (problem !== null) return problem;
+  for (const [id, entry] of Object.entries(JSON.parse(text))) {
+    const page = TOOL_PAGES.get(id);
+    if (page === undefined) return `lists an unknown tool: ${id}`;
+    if (!paths.includes(page)) return `lists ${id}, but ${page} is not in the build`;
+    const versions = entry?.settingsVersions;
+    if (
+      !Array.isArray(versions) ||
+      versions.length === 0 ||
+      !versions.every((version) => Number.isInteger(version) && version >= 1) ||
+      Object.keys(entry).length !== 1
+    ) {
+      return `does not give ${id} as {"settingsVersions": [<whole numbers from 1>]}`;
+    }
   }
   return null;
 }
@@ -103,7 +140,8 @@ function main() {
     console.error('check-dist: no @font-face rules in the built CSS; IBM Plex is not self-hosted');
     failed = true;
   }
-  const woff = findWoffFiles(files.map((file) => relative(distDir, file)));
+  const paths = files.map((file) => relative(distDir, file));
+  const woff = findWoffFiles(paths);
   if (woff.length > 0) {
     console.error('check-dist: .woff fonts in the build output (woff2 only is expected):');
     for (const path of woff) console.error(`  ${path}`);
@@ -121,6 +159,18 @@ function main() {
   const siteProblem = siteText === null ? null : siteConfigProblem(siteText);
   if (siteProblem !== null) {
     console.error(`check-dist: ${SITE_CONFIG_FILE} ${siteProblem}`);
+    failed = true;
+  }
+  let recordsText = null;
+  try {
+    recordsText = readFileSync(join(distDir, TOOL_RECORDS_FILE), 'utf8');
+  } catch {
+    console.error(`check-dist: ${TOOL_RECORDS_FILE} is missing; vite.config.ts writes it`);
+    failed = true;
+  }
+  const recordsProblem = recordsText === null ? null : toolRecordsProblem(recordsText, paths);
+  if (recordsProblem !== null) {
+    console.error(`check-dist: ${TOOL_RECORDS_FILE} ${recordsProblem}`);
     failed = true;
   }
   if (noSwap.length > 0) {

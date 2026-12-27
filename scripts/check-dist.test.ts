@@ -1,4 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { TOOL_RECORDS_FILE as WRITTEN_FILE, toolRecordsText } from '../src/record/supported';
 import {
   FORBIDDEN,
   facesWithoutSwap,
@@ -6,6 +12,8 @@ import {
   findHits,
   findWoffFiles,
   siteConfigProblem,
+  TOOL_RECORDS_FILE,
+  toolRecordsProblem,
 } from './check-dist.mjs';
 
 describe('FORBIDDEN', () => {
@@ -114,5 +122,94 @@ describe('siteConfigProblem', () => {
     expect(siteConfigProblem('[]')).toBe('is not a JSON object');
     expect(siteConfigProblem('null')).toBe('is not a JSON object');
     expect(siteConfigProblem('1')).toBe('is not a JSON object');
+  });
+});
+
+const PAGES = ['index.html', 'correlation.html', 'waveform.html'];
+
+describe('toolRecordsProblem', () => {
+  it('accepts what the build writes', () => {
+    expect(toolRecordsProblem(toolRecordsText(), PAGES)).toBeNull();
+    expect(TOOL_RECORDS_FILE).toBe(WRITTEN_FILE);
+  });
+
+  it('accepts every tool, several versions and an empty table', () => {
+    const entry = { settingsVersions: [1, 2] };
+    const text = JSON.stringify({ trace: entry, correlation: entry, waveform: entry });
+    expect(toolRecordsProblem(text, PAGES)).toBeNull();
+    expect(toolRecordsProblem('{}', PAGES)).toBeNull();
+  });
+
+  it('refuses text that is not a JSON object', () => {
+    expect(toolRecordsProblem('<!doctype html>', PAGES)).toBe('is not valid JSON');
+    expect(toolRecordsProblem('[]', PAGES)).toBe('is not a JSON object');
+  });
+
+  it.each([
+    'null',
+    '[1]',
+    '{}',
+    '{"settingsVersions":1}',
+    '{"settingsVersions":[]}',
+    '{"settingsVersions":["1"]}',
+    '{"settingsVersions":[true]}',
+    '{"settingsVersions":[1.5]}',
+    '{"settingsVersions":[0]}',
+    '{"settingsVersions":[1,null]}',
+    '{"settingsVersions":[1],"more":1}',
+  ])('refuses the entry %s', (entry) => {
+    expect(toolRecordsProblem(`{"waveform":${entry}}`, PAGES)).toBe(
+      'does not give waveform as {"settingsVersions": [<whole numbers from 1>]}'
+    );
+  });
+
+  it('refuses a tool whose page is not in the build, and one it does not know', () => {
+    const text = '{"waveform":{"settingsVersions":[1]}}';
+    expect(toolRecordsProblem(text, ['index.html', 'docs/waveform.html'])).toBe(
+      'lists waveform, but waveform.html is not in the build'
+    );
+    expect(toolRecordsProblem('{"constructor":{"settingsVersions":[1]}}', PAGES)).toBe(
+      'lists an unknown tool: constructor'
+    );
+  });
+});
+
+describe('the check of a build', () => {
+  let dist: string;
+
+  beforeEach(() => {
+    dist = mkdtempSync(join(tmpdir(), 'check-dist-'));
+    for (const page of PAGES) writeFileSync(join(dist, page), '<!doctype html>');
+    writeFileSync(join(dist, 'index.css'), SWAP_FACE);
+    writeFileSync(join(dist, 'config.json'), '{}');
+    writeFileSync(join(dist, TOOL_RECORDS_FILE), toolRecordsText());
+  });
+
+  afterEach(() => rmSync(dist, { recursive: true }));
+
+  function check() {
+    const script = fileURLToPath(new URL('./check-dist.mjs', import.meta.url));
+    const { status, stderr } = spawnSync(process.execPath, [script, dist], { encoding: 'utf8' });
+    return { status, stderr: stderr.trim() };
+  }
+
+  it('passes with the table of the tools that support records', () => {
+    expect(check()).toEqual({ status: 0, stderr: '' });
+  });
+
+  it('fails without it', () => {
+    rmSync(join(dist, TOOL_RECORDS_FILE));
+    expect(check()).toEqual({
+      status: 1,
+      stderr: 'check-dist: tool-records.json is missing; vite.config.ts writes it',
+    });
+  });
+
+  it('fails when it lists a tool whose page was not built', () => {
+    rmSync(join(dist, 'waveform.html'));
+    expect(check()).toEqual({
+      status: 1,
+      stderr: 'check-dist: tool-records.json lists waveform, but waveform.html is not in the build',
+    });
   });
 });
