@@ -4,5 +4,6 @@
 
 export * from './state';
 export { normalizeDrawings, normalizeWaveformState, sameWaveformState } from './normalize';
-export { parseWaveformQuery } from './parse';
+export { parseWaveformQuery, parseWaveformRecordQuery } from './parse';
+export { serializeWaveformRecordQuery } from './record';
 export { serializeWaveformQuery, serializeWaveformQueryWithShed } from './serialize';

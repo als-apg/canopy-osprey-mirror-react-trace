@@ -9,6 +9,7 @@ import { WAVEFORM_METRICS } from '../metrics';
 import type { Catalog } from '../../../annotations/catalog/types';
 import type { ShedSnapshot } from '../../../annotations/host/shedStore';
 import type { Annotation } from '../../../annotations/model';
+import type { HeldShot } from '../menu';
 
 export const MAX_QUERY_BYTES = 4096;
 /** Live capacity: Correlation's MAX_Y, for the same reasons. */
@@ -182,6 +183,23 @@ export interface WaveformState {
   drawings: Annotation[];
 }
 
+/**
+ * What a page shows apart from its recorded curves, on a page opened from a
+ * record: the state, the frozen shot and whether the drawings are hidden.
+ */
+export interface WaveformView {
+  state: WaveformState;
+  held: HeldShot | null;
+  drawingsHidden: boolean;
+}
+
+/**
+ * The keys whose value may be left to the record (`keep=`): the ones that can
+ * be long.
+ */
+export const KEEP_KEYS = ['ann', 'plot', 'm', 'xl', 'hide', 'pv'] as const;
+export type WaveformKeepKey = (typeof KEEP_KEYS)[number];
+
 /** What the parser, the normalizer and the serializer validate drawings against. */
 export interface WaveformQueryOptions {
   /** The plot's drawing catalog; default {@link WAVEFORM_CATALOG}. */
@@ -202,6 +220,14 @@ export interface WaveformSerializeOptions extends WaveformQueryOptions {
 export interface WaveformShedQuery {
   query: string;
   shed: ShedSnapshot;
+}
+
+/** The complete query of a page opened from a record. */
+export interface WaveformRecordQuery extends WaveformShedQuery {
+  /** What the page shows and a reload of it would not, in words. */
+  lost: string[];
+  /** Whether an ordinary page with `query` shows the same view. */
+  linkable: boolean;
 }
 
 export function defaultWaveformState(): WaveformState {

@@ -41,9 +41,10 @@ export function wireFromStyle(style: WaveformStyle | undefined, labels: boolean)
 // 'y' (left) or 'y2' (right), the magnet trace by its curve PV, the value x
 // axis. A drawing is written on its axis whether or not that axis is drawn
 // now: the axes follow the units, which a link does not carry. A drawing placed against Δ while
-// the reference is a snapshot is session data and is left out (counted).
-export function codecOptions(state: WaveformState | null): ContextCodecOptions {
-  const snapshot = state?.reference?.kind === 'snapshot';
+// the reference is a snapshot is session data and is left out (counted), unless
+// the query names the snapshot (`snap`).
+export function codecOptions(state: WaveformState | null, snap = false): ContextCodecOptions {
+  const snapshot = state?.reference?.kind === 'snapshot' && !snap;
   return {
     axisRef: (a) => (a.axisId === WAVEFORM_AXIS2_ID ? WAVEFORM_AXIS2_ID : WAVEFORM_AXIS_ID),
     axisId: (ref) => (ref === WAVEFORM_AXIS_ID || ref === WAVEFORM_AXIS2_ID ? ref : null),

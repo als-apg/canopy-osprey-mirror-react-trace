@@ -1,9 +1,10 @@
 // The Waveform link format; the grammar is documented in docs/waveform.md (Link format).
 //
 // The serializer: every key is omitted at its default, and an over-long link
-// is shed in a fixed order (see `serializeWaveformQueryWithShed`).
+// is shed in a fixed order (see `serializeWaveformQueryWithShed`). The complete
+// query of a page opened from a record is written in record.ts, from the same
+// parts.
 
-import { isDragMode } from '../../../plot/plotToggles';
 import { encodeMetricTokens, metricsAreDefault } from '../../../statistics/model';
 import { WAVEFORM_METRICS } from '../metrics';
 import { WAVEFORM_CATALOG } from '../../../annotations/catalog';
@@ -17,17 +18,91 @@ import {
   type WaveformSerializeOptions,
   type WaveformShedQuery,
   type WaveformState,
+  type WaveformStyle,
 } from './state';
 import { byteLength, codecOptions, wireFromStyle } from './wire';
 
 // Percent-encode a component, leaving ":" readable (every PV name has one), as
 // Trace's and Correlation's serializers do.
-function encodeComponent(v: string): string {
+export function encodeComponent(v: string): string {
   return encodeURIComponent(v).replace(/%3A/gi, ':');
 }
 
-function numberText(n: number): string {
-  return String(n);
+/**
+ * The settings, from the reference to the scales, in the order of the link.
+ * Each is left out at its default. For a page opened from a record (`record`)
+ * each is written at its default too, except the ones whose default is to be
+ * absent (a channel, a rolling reference, a scale's limit); `record.snap`
+ * says whether the snapshot is the record's. Another snapshot is left out with
+ * its `delta`.
+ */
+export function settingParts(state: WaveformState, record?: { snap: boolean }): string[] {
+  const all = record !== undefined;
+  const defaults = defaultWaveformState();
+  const ref = state.reference;
+  const out: string[] = [];
+  const set = (key: string, value: string | number, fallback: string | number) => {
+    if (all || value !== fallback) out.push(`${key}=${value}`);
+  };
+  const flag = (key: string, value: boolean, fallback: boolean) =>
+    set(key, value ? 1 : 0, fallback ? 1 : 0);
+  const limit = (key: string, value: number | undefined) => {
+    if (value !== undefined) out.push(`${key}=${value}`);
+  };
+
+  if (ref?.kind === 'pv') out.push(`ref=${encodeComponent(ref.pv)}`);
+  if (ref?.kind === 'rolling') out.push(`roll=${ref.seconds}`);
+  if (record?.snap) out.push('snap=1');
+  if (state.xs !== '') out.push(`xs=${encodeComponent(state.xs)}`);
+  set('xaxis', state.xAxis, defaults.xAxis);
+  if (ref?.kind !== 'snapshot' || record?.snap) flag('delta', state.delta, defaults.delta);
+  set('persist', state.persist, defaults.persist);
+  set('avg', state.avg, defaults.avg);
+  set('hz', state.hz, defaults.hz);
+  set('elems', `${state.elems?.first ?? ''}:${state.elems?.last ?? ''}`, ':');
+  set('dec', state.dec, defaults.dec);
+  set('draw', state.drawAs, defaults.drawAs);
+  set('spread', state.spread, defaults.spread);
+  flag('legend', state.legend, defaults.legend);
+  flag('grid', state.grid, defaults.grid);
+  flag('cross', state.crosshair, defaults.crosshair);
+  flag('tip', state.tooltip, defaults.tooltip);
+  set('drag', state.drag, defaults.drag);
+  flag('rail', state.drawingTools !== false, true);
+  flag('stats', state.stats, defaults.stats);
+  flag('dist', state.dist, defaults.dist);
+  flag('yauto', state.yScale?.auto !== false, true);
+  limit('ymin', state.yScale?.min);
+  limit('ymax', state.yScale?.max);
+  flag('ylog', state.yScale?.log === true, false);
+  flag('y2auto', state.y2Scale?.auto !== false, true);
+  limit('y2min', state.y2Scale?.min);
+  limit('y2max', state.y2Scale?.max);
+  flag('y2log', state.y2Scale?.log === true, false);
+  flag('xauto', state.xScale?.auto !== false, true);
+  limit('xmin', state.xScale?.min);
+  limit('xmax', state.xScale?.max);
+  return out;
+}
+
+export function hideParts(state: WaveformState, curves: readonly string[]): string[] {
+  return curves
+    .filter((pv) => own(state.hidden, pv) === true)
+    .map((pv) => `hide=${encodeComponent(pv)}`);
+}
+
+export function metricParts(state: WaveformState): string[] {
+  return encodeMetricTokens(WAVEFORM_METRICS, state.metrics).map((t) => `m=${encodeComponent(t)}`);
+}
+
+/** The `plot` key of the styles in the order of the curves; none when all are automatic. */
+export function plotParts(
+  styles: readonly (WaveformStyle | undefined)[],
+  labels: boolean
+): string[] {
+  const traces = styles.map((style) => wireFromStyle(style, labels));
+  while (traces.length > 0 && Object.keys(traces[traces.length - 1]).length === 0) traces.pop();
+  return traces.length === 0 ? [] : [`plot=${encodeComponent(JSON.stringify({ v: 1, traces }))}`];
 }
 
 // Serialize a state into the grammar, defaults omitted. The state is put in
@@ -60,69 +135,25 @@ export function serializeWaveformQueryWithShed(
   const catalog = opts.catalog ?? WAVEFORM_CATALOG;
   const reserve = Math.max(0, opts.reserve ?? 0);
   const state = normalizeWaveformState(input, catalog);
-  const defaults = defaultWaveformState();
   const refPv = state.reference?.kind === 'pv' ? state.reference.pv : null;
-  const rolling = state.reference?.kind === 'rolling' ? state.reference.seconds : null;
-
-  const head: string[] = [];
-  if (refPv !== null) head.push(`ref=${encodeComponent(refPv)}`);
-  if (rolling !== null) head.push(`roll=${rolling}`);
-  if (state.xs !== '') head.push(`xs=${encodeComponent(state.xs)}`);
-  if (state.xAxis !== defaults.xAxis) head.push(`xaxis=${state.xAxis}`);
-  if (state.delta && (refPv !== null || rolling !== null)) head.push('delta=1');
-  if (state.persist !== defaults.persist) head.push(`persist=${state.persist}`);
-  if (state.avg !== defaults.avg) head.push(`avg=${state.avg}`);
-  if (state.hz !== defaults.hz) head.push(`hz=${state.hz}`);
-  if (state.elems !== null) {
-    head.push(`elems=${state.elems.first ?? ''}:${state.elems.last ?? ''}`);
-  }
-  if (state.dec !== defaults.dec) head.push(`dec=${state.dec}`);
-  if (state.drawAs !== defaults.drawAs) head.push(`draw=${state.drawAs}`);
-  if (state.spread !== defaults.spread) head.push(`spread=${state.spread}`);
-  if (state.legend !== defaults.legend) head.push(`legend=${state.legend ? 1 : 0}`);
-  if (state.grid !== defaults.grid) head.push(`grid=${state.grid ? 1 : 0}`);
-  if (state.crosshair !== defaults.crosshair) head.push(`cross=${state.crosshair ? 1 : 0}`);
-  if (state.tooltip !== defaults.tooltip) head.push(`tip=${state.tooltip ? 1 : 0}`);
-  if (isDragMode(state.drag) && state.drag !== defaults.drag) head.push(`drag=${state.drag}`);
-  if (state.drawingTools === false) head.push('rail=0');
-  if (state.stats !== defaults.stats) head.push(`stats=${state.stats ? 1 : 0}`);
-  if (state.dist !== defaults.dist) head.push(`dist=${state.dist ? 1 : 0}`);
+  const head = settingParts(state);
   // The metric tokens, all or none: the list is written only off the default,
   // and shed with the plot styles.
-  const metricParts = metricsAreDefault(WAVEFORM_METRICS, state.metrics)
-    ? []
-    : encodeMetricTokens(WAVEFORM_METRICS, state.metrics).map((t) => `m=${encodeComponent(t)}`);
-  const scale = state.yScale;
-  if (scale?.auto === false) head.push('yauto=0');
-  if (scale?.min !== undefined) head.push(`ymin=${numberText(scale.min)}`);
-  if (scale?.max !== undefined) head.push(`ymax=${numberText(scale.max)}`);
-  if (scale?.log === true) head.push('ylog=1');
-  const y2Scale = state.y2Scale;
-  if (y2Scale?.auto === false) head.push('y2auto=0');
-  if (y2Scale?.min !== undefined) head.push(`y2min=${numberText(y2Scale.min)}`);
-  if (y2Scale?.max !== undefined) head.push(`y2max=${numberText(y2Scale.max)}`);
-  if (y2Scale?.log === true) head.push('y2log=1');
-  const xScale = state.xScale;
-  if (xScale?.auto === false) head.push('xauto=0');
-  if (xScale?.min !== undefined) head.push(`xmin=${numberText(xScale.min)}`);
-  if (xScale?.max !== undefined) head.push(`xmax=${numberText(xScale.max)}`);
+  const metrics = metricsAreDefault(WAVEFORM_METRICS, state.metrics) ? [] : metricParts(state);
 
   type Level = 'full' | 'unlabelled' | 'none';
   const encode = (live: string[], level: Level, ann?: string): string => {
     const parts = live.map((pv) => `pv=${encodeComponent(pv)}`);
     parts.push(...head);
     const curves = refPv === null ? live : [...live, refPv];
-    for (const pv of curves) if (own(state.hidden, pv)) parts.push(`hide=${encodeComponent(pv)}`);
+    parts.push(...hideParts(state, curves));
     if (level === 'full' && state.xLabel !== undefined) {
       parts.push(`xl=${encodeComponent(state.xLabel)}`);
     }
     if (level !== 'none') {
-      parts.push(...metricParts);
-      const traces = curves.map((pv) => wireFromStyle(own(state.styles, pv), level === 'full'));
-      while (traces.length > 0 && Object.keys(traces[traces.length - 1]).length === 0) traces.pop();
-      if (traces.length > 0) {
-        parts.push(`plot=${encodeComponent(JSON.stringify({ v: 1, traces }))}`);
-      }
+      parts.push(...metrics);
+      const styles = curves.map((pv) => own(state.styles, pv));
+      parts.push(...plotParts(styles, level === 'full'));
     }
     if (ann !== undefined) parts.push(`ann=${ann}`);
     return parts.join('&');
