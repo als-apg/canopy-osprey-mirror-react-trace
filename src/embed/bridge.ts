@@ -6,9 +6,10 @@
 //   {type:'canopy:trace-theme', mode: 'light' | 'dark', theme?: string,
 //    series?: {light: string[], dark: string[]}}
 //
-// Anything else is ignored. Once the listener is in place Trace posts
-// `{type:'canopy:trace-ready'}` to the parent so the host knows it can send
-// its current state.
+// Anything else is ignored; the messages that capture and open a recorded view
+// have a listener of their own (record/messages.ts). Once the listener is in
+// place Trace posts `{type:'canopy:trace-ready'}` to the parent so the host
+// knows it can send its current state.
 //
 // The last visibility and theme live in a small external store for
 // useSyncExternalStore. `hiddenAt` is stamped only on a visible->hidden
