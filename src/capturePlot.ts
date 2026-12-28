@@ -1,7 +1,23 @@
 import { captureChartPng, chartThemeFor } from '@slaclab/canopy-charts';
+import { init, type ECharts, type EChartsOption } from 'echarts';
+import { createElement } from 'react';
+import { flushSync } from 'react-dom';
+import { createRoot } from 'react-dom/client';
 import type { Plot } from './types';
+import { AnnotationLayer } from './annotations/AnnotationLayer';
+import type { ChartDrawingTheme } from './annotationTheme';
+import { rulerSettings } from './components/effectiveRulers';
+import {
+  buildPlotOption,
+  computeTraceData,
+  plotLayout,
+  plotLegendLayout,
+  type PlotOptionInput,
+} from './components/plotOption';
 import { effectiveBackground } from './plotBackground';
 import { composeOverlayPng } from './plot/capture';
+import { buildProjection, createProjectionStore, type ProjectionInstance } from './plot/geometry';
+import { createTraceHostConfig } from './tools/trace/drawing/hostConfig';
 import { legendPlacementOf } from './tools/trace/plotView';
 
 /** The pixel ratio of every plot capture (print, export, copy, e-log). */
@@ -46,6 +62,22 @@ export function registerPlotChart(wrapper: Element, chart: CapturableChart): () 
   return () => {
     chartSources.delete(wrapper);
   };
+}
+
+/** The size of a chart, in CSS pixels. */
+export interface PlotSize {
+  width: number;
+  height: number;
+}
+
+/** The size of the first chart mounted in this document; null without one that is laid out. */
+export function mountedPlotSize(): PlotSize | null {
+  for (const wrapper of document.querySelectorAll('[data-plot-id]')) {
+    const chart = chartSources.get(wrapper);
+    const [width, height] = [chart?.getWidth() ?? 0, chart?.getHeight() ?? 0];
+    if (width > 0 && height > 0) return { width, height };
+  }
+  return null;
 }
 
 /**
@@ -131,4 +163,97 @@ export async function capturePlotPng(
     legendPlacementOf(plot) === 'side'
   );
   return dataUrl === '' ? null : dataUrl;
+}
+
+/** What a plot that is not mounted is drawn from. */
+export interface OffScreenPlot extends PlotOptionInput {
+  theme: Readonly<ChartDrawingTheme>;
+}
+
+/** Render the drawings of `plot` over `chart` into `into`; returns the clean-up. */
+function drawDrawings(
+  { plot, archiveResults, liveResults, formulaResults, theme }: OffScreenPlot,
+  chart: ECharts,
+  layout: ReturnType<typeof plotLayout>,
+  into: HTMLElement
+): () => void {
+  const axes = plot.axes.filter((a) => a.visible);
+  const binned = [...archiveResults].filter(([, result]) => result.mode === 'binned');
+  // ECharts' typings keep getModel(), which the projection reads, private.
+  const instance = chart as unknown as ProjectionInstance;
+  const projectionStore = createProjectionStore(() => buildProjection(instance, layout, axes));
+  projectionStore.bump();
+  const config = createTraceHostConfig({
+    traceData: computeTraceData(plot.traces, archiveResults, liveResults, formulaResults),
+    traces: plot.traces
+      .filter((t) => t.visible)
+      .map(({ id, axisId, color, displayName, pvName }) => ({
+        id,
+        axisId,
+        color,
+        name: displayName || pvName,
+      })),
+    binnedTraceIds: new Set(binned.map(([id]) => id)),
+    archiveEndMs: new Map(
+      binned.flatMap(([id, { mean }]) => {
+        const last = mean.at(-1);
+        return last === undefined ? [] : [[id, last.time] as const];
+      })
+    ),
+    axes,
+  });
+  const annotations = plot.annotations ?? [];
+  const root = createRoot(into);
+  flushSync(() =>
+    root.render(
+      createElement(AnnotationLayer, { projectionStore, annotations, axes, theme, config })
+    )
+  );
+  return () => root.unmount();
+}
+
+/**
+ * A plot as a PNG data URL without a chart of it on the page: the same option,
+ * legend and drawings as a mounted one, at `size`, without the room the drawing
+ * rail takes. The chart is drawn before this returns its promise, so the
+ * picture shows `shown` as it is at the call. Null when no image can be made.
+ */
+export async function drawPlotOffScreen(
+  shown: OffScreenPlot,
+  { width, height }: PlotSize,
+  drawingsHidden: boolean
+): Promise<string | null> {
+  const { plot, theme, liveResults } = shown;
+  const root = document.createElement('div');
+  root.setAttribute('aria-hidden', 'true');
+  root.style.cssText = `position:fixed;left:-${2 * width}px;top:0;width:${width}px;height:${height}px`;
+  const [canvas, drawings] = [document.createElement('div'), document.createElement('div')];
+  root.append(canvas, drawings);
+  document.body.append(root);
+  const chart = init(canvas, null, { renderer: 'canvas', width, height });
+  let clear = () => {};
+  try {
+    const fontFamily = getComputedStyle(root).fontFamily || undefined;
+    const legend = plotLegendLayout(plot, liveResults, fontFamily, width, height);
+    const option: EChartsOption = buildPlotOption({ ...shown, fontFamily, legend });
+    chart.setOption(option);
+    if (!drawingsHidden && (plot.annotations ?? []).length > 0) {
+      const visible = plot.axes.filter((a) => a.visible);
+      const rulers = rulerSettings(plot, shown.focusedTraceId);
+      clear = drawDrawings(shown, chart, plotLayout(visible, 0, rulers, legend), drawings);
+    }
+    const dataUrl = await composePlotCapture(
+      root,
+      chart,
+      effectiveBackground(plot.backgroundColor, theme),
+      PLOT_CAPTURE_PIXEL_RATIO,
+      drawingsHidden,
+      legendPlacementOf(plot) === 'side'
+    );
+    return dataUrl === '' ? null : dataUrl;
+  } finally {
+    clear();
+    chart.dispose();
+    root.remove();
+  }
 }

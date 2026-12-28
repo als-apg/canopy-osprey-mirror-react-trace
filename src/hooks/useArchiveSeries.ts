@@ -16,6 +16,8 @@ export interface ArchiveSeriesResult {
   mode?: 'raw' | 'binned';
   mean: ArchiveEntry['mean'];
   band: ArchiveEntry['band'];
+  // The archived samples behind each point of `mean`; only a binned answer has it.
+  counts?: ArchiveEntry['counts'];
   decimated?: boolean;
   archiver?: string;
   error?: { code: string; detail: string };
@@ -36,6 +38,7 @@ function entryToResult(entry: ArchiveEntry): ArchiveSeriesResult {
     mode: entry.mode,
     mean: entry.mean,
     band: entry.band,
+    counts: entry.counts,
     decimated: entry.decimated,
     archiver: entry.archiver || undefined,
     error: entry.error,

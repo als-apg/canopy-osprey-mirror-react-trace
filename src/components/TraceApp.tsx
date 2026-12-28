@@ -40,6 +40,9 @@ import {
   type AnnotationChannel,
 } from './PlotArea';
 import { capturePlotPng } from '../capturePlot';
+import { drawingThemeFor } from '../annotationTheme';
+import type { Captured, CaptureRequest } from '../record/messages';
+import { tracePart, tracePicture, type TraceShown } from './record/build';
 import { useArchiveSeries, type ArchiveSeriesResult } from '../hooks/useArchiveSeries';
 import { useLiveSeries, type LiveSeriesResult } from '../hooks/useLiveSeries';
 import { archiveStore } from '../state/archiveStore';
@@ -259,7 +262,18 @@ function DataInsightFallback({
   );
 }
 
-export function TraceApp() {
+/** What the page gives its record tool. */
+export interface TraceTool {
+  /** The record's part and its picture, of the frame on screen. */
+  capture(request: CaptureRequest): Promise<Captured>;
+}
+
+export interface TraceAppProps {
+  /** Receives the page's tool once it is mounted; the same object for as long as it stays. */
+  onTool?: (tool: TraceTool) => void;
+}
+
+export function TraceApp({ onTool }: TraceAppProps) {
   // Opening state comes from the page query (the CANOPY workspace names PVs
   // and a range); without one Trace opens a single empty plot.
   const [initial] = useState(() => {
@@ -799,6 +813,52 @@ export function TraceApp() {
     },
     []
   );
+
+  // What the charts were last drawn from. A plot sets its chart's option in an
+  // effect, and a child's effects run before its parent's, so a capture's part
+  // and picture are of one frame.
+  const shownRef = useRef<TraceShown | null>(null);
+  useEffect(() => {
+    const theme = drawingThemeFor(colorMode);
+    const axisEnds = new Map(plots.map((p) => [p.id, axisEndFor(p.id)]));
+    shownRef.current = {
+      mode: plots.some((p) => followingFor(p.id)) ? 'live' : 'paused',
+      settings: {
+        theme: colorMode,
+        plots,
+        activePlotId,
+        viewMode,
+        viewWindowByPlot,
+        annotationsHidden,
+        axisEndFor: (plotId) => axisEnds.get(plotId)!,
+      },
+      plots: plots.map((plot) => ({
+        chart: {
+          plot,
+          archiveResults: archiveResultsByPlot.get(plot.id) ?? NO_ARCHIVE,
+          liveResults: liveResultsByPlot.get(plot.id) ?? NO_LIVE,
+          formulaResults: formulaResultsByPlot.get(plot.id) ?? NO_FORMULA,
+          theme,
+          viewWindow: displayWindowByPlotId.get(plot.id)!,
+          endMs: axisEnds.get(plot.id),
+          focusedTraceId: focusedTraceByPlot.get(plot.id),
+        },
+        statsWindow: statsWindowByPlotId.get(plot.id)!,
+        following: followingFor(plot.id),
+        detached: detachedPlotIds.includes(plot.id),
+      })),
+    };
+  });
+  const [recordTool] = useState<TraceTool>(() => ({
+    capture: async ({ maxBytes }) => {
+      const shown = shownRef.current;
+      if (shown === null) throw new Error('The plots are not drawn yet.');
+      const part = tracePart(shown, maxBytes);
+      const image = await tracePicture(shown, (id) => chartInstancesRef.current.get(id));
+      return { part, image };
+    },
+  }));
+  useEffect(() => onTool?.(recordTool), [onTool, recordTool]);
 
   // The Y range each plot's chart last drew, per axis (its `finished` event):
   // what Auto-scale off seeds Min and Max from, as main did. A ref, not state:
