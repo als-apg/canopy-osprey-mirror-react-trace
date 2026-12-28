@@ -98,7 +98,7 @@ describe('parseTraceQuery', () => {
     ['empty range', 'pv=A&range='],
     ['custom without from', 'pv=A&range=custom'],
     ['custom with unparsable from', 'pv=A&range=custom&from=soon'],
-    ['custom with a zone', 'pv=A&range=custom&from=2026-09-30T10:00Z'],
+    ['custom with a zone other than Z', 'pv=A&range=custom&from=2026-09-30T10:00%2B02:00'],
     ['custom with unparsable to', 'pv=A&range=custom&from=2026-09-30T10:00&to=later'],
     ['custom with from after to', 'pv=A&range=custom&from=2026-09-30T12:00&to=2026-09-30T11:00'],
   ])('bad range (%s) warns once and yields -1h', (_label, q) => {

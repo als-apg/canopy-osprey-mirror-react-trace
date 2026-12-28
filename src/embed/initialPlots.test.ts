@@ -21,6 +21,7 @@ import { LIVE_RETENTION_MAX_MS } from '../hooks/useLiveSeries';
 import { resolveLiveRetentionMs } from '../state/liveStore';
 import { drawingThemeFor } from '../annotationTheme';
 import { effectiveBackground } from '../plotBackground';
+import { plotConfigAt, formulaConfigs } from './plotConfig';
 import type { Plot } from '../types';
 import type { ObjectSchema, Target, ToolContext } from '../workbench/types';
 import type { TraceDotState } from '../tools/trace/dots';
@@ -350,5 +351,77 @@ describe('optional-automatic retention and background', () => {
       resolveLiveRetentionMs(t.liveRetentionMs, widened[i], 60_000)
     );
     expect(narrowed).toEqual([1_200_000, 45_000, 1_200_000]);
+  });
+});
+
+describe('buildInitialPlots with plots=', () => {
+  const plots = {
+    v: 1,
+    plots: [
+      {
+        range: 'custom',
+        from: '2026-11-01T08:30:15Z',
+        to: '2026-11-01T09:30:15Z',
+        pvs: ['X:B', 'X:C'],
+        plot: { axes: [{ name: 'Amps' }, { name: 'Volts' }], traces: [{}, { axis: 1 }] },
+      },
+      { pvs: ['X:B'] },
+    ],
+    formulas: [
+      { plot: 1, expression: '{a}+{b}', inputs: { a: 'X:B', b: 'X:C' }, axis: 1 },
+      { plot: 1, at: 1, expression: '{a}*2', inputs: { a: 'X:B' }, displayName: 'Twice' },
+      { plot: 0, expression: '-{a}', inputs: { a: 'X:A' } },
+    ],
+  };
+  const search = `?pv=X:A&range=-1h&plots=${encodeURIComponent(JSON.stringify(plots))}`;
+
+  it('opens every plot with its curves, range and settings', () => {
+    const [first, second, third] = buildInitialPlots(search);
+    expect(first.xAxis).toEqual({ timeRange: '-1h' });
+    expect(first.traces.map((t) => t.pvName || t.expression)).toEqual(['X:A', '-{a}']);
+    expect(second).toMatchObject({
+      title: 'Plot 2',
+      xAxis: {
+        timeRange: 'custom',
+        timeFrom: '2026-11-01T08:30:15Z',
+        timeTo: '2026-11-01T09:30:15Z',
+      },
+    });
+    expect(second.axes.map((a) => a.name)).toEqual(['Amps', 'Volts']);
+    expect(second.traces.map((t) => t.pvName || t.expression)).toEqual([
+      'X:B',
+      '{a}*2',
+      'X:C',
+      '{a}+{b}',
+    ]);
+    const [b, twice, c, sum] = second.traces;
+    expect(sum).toMatchObject({ kind: 'formula', bindings: { a: b.id, b: c.id } });
+    expect(sum.axisId).toBe(second.axes[1].id);
+    expect(twice).toMatchObject({ displayName: 'Twice', lineType: 'direct', useLive: false });
+    expect(third).toMatchObject({ title: 'Plot 3', xAxis: { timeRange: '-1h' } });
+  });
+
+  it('gives every plot, curve and axis an id of its own', () => {
+    const opened = buildInitialPlots(search);
+    const ids = opened.flatMap((p) => [p, ...p.traces, ...p.axes].map((x) => x.id));
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(opened[0].id).toBe(INITIAL_PLOT_ID);
+    expect(opened[0].traces[0].id).toBe('trace-1');
+  });
+
+  it('writes the plots back as it read them', () => {
+    const opened = buildInitialPlots(search);
+    expect(plotConfigAt(opened[1], 1)).toEqual({ v: 1, ...plots.plots[0].plot });
+    expect(plotConfigAt(opened[2], 2)).toBeUndefined();
+    expect(formulaConfigs(opened[1], 1)).toEqual([plots.formulas[1], plots.formulas[0]]);
+  });
+
+  it('leaves an input without a curve on its plot unbound, with one warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const formulas = [{ plot: 0, expression: '{a}+{b}', inputs: { a: 'X:A', b: 'X:B' } }];
+    const json = encodeURIComponent(JSON.stringify({ v: 1, formulas }));
+    const [{ traces }] = buildInitialPlots(`?pv=X:A&plots=${json}`);
+    expect(traces[1].bindings).toEqual({ a: 'trace-1' });
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });

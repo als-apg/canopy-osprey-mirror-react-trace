@@ -161,7 +161,7 @@ only when it comes from `window.parent` at that same origin.
 | `canopy:trace-ready`      | tool → host | `embedded=true`: once, when the tool listens                                | none                                                                                                                |
 | `canopy:trace-visibility` | host → tool | `embedded=true`: the host shows or hides the tool; hidden, it stops polling | `visible` (boolean)                                                                                                 |
 | `canopy:trace-theme`      | host → tool | `embedded=true`: after `canopy:trace-ready` and when the host theme changes | `mode` (`light` or `dark`); `theme` (optional host theme id, ignored when invalid); `series` (optional)             |
-| `canopy:trace-query`      | tool → host | `embedded=true`: 500 ms after the last change to Trace's first plot         | `query` (Trace's link query, no leading `?`); `live` (boolean, only with `fromrecord=1`: the view has a live curve) |
+| `canopy:trace-query`      | tool → host | `embedded=true`: 500 ms after the last change to the tool's state           | `query` (Trace's link query, no leading `?`); `live` (boolean, only with `fromrecord=1`: the view has a live curve) |
 | `canopy:trace-open`       | tool → host | `embedded=true`: the operator opens another tool                            | `tool` (registry id); `query` (that tool's query, no leading `?`)                                                   |
 | `canopy:waveform-frames`  | host → tool | `embedded=true`, Waveform only: the host has a new frame of a host curve    | `frames`: a list of `{id, values, unit?}` ([Curves from the host page](waveform.md#host-curves))                    |
 | `canopy:tool-capture`     | host → tool | `embedded=true`: the host records what the tool shows                       | `version: 1`; `id`; `maxBytes` (the most `part` may take as compact UTF-8 JSON)                                     |
@@ -180,6 +180,11 @@ the first paint uses Trace's default colours until the host replies to
 `canopy:trace-ready`. The recolouring changes nothing in Trace's link query,
 so no `canopy:trace-query` follows it.
 
+`query` of `canopy:trace-query` is described in
+[Trace's link query](#trace-query) and, for Waveform, in
+[Link format](waveform.md#link-format). On a page opened from a record the
+query the view opens with is posted too.
+
 The host chooses the `id` of `canopy:tool-capture` and `canopy:tool-open`, and
 the answer repeats it. `error` is one sentence for the operator; the tool also
 sends it for a `version` it does not know. A request that arrives before the
@@ -195,6 +200,67 @@ entries come first, in the bar's display order, then the menu entries in
 menu order. An action the deployment hides is not reported. The tool runs a
 `canopy:tool-invoke` only for an `id` that its last report listed and did not
 disable; any other `id` is ignored.
+
+### Trace's link query { #trace-query }
+
+Trace's state travels in its page URL: the query a host opens it with, and the
+one it reports back. It covers every plot and every formula curve.
+
+| Key            | Meaning                                                                                                                                             |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pv=<pv>`      | A curve of the first plot, repeated, in order.                                                                                                      |
+| `range=<span>` | The first plot's time range up to now: `-30s`, `-15m`, `-1h`, `-2d`, `-1w`, `-1M` (30 days). Default `-1h`.                                         |
+| `range=custom` | A fixed range, with `from=<time>` and optionally `to=<time>`; without `to` it runs until now.                                                       |
+| `plot=<json>`  | The first plot's settings, curve looks, axes and drawings. A setting that is left out has its default. The fields are in `src/embed/plotConfig.ts`. |
+| `plots=<json>` | The plots after the first, and the formula curves of every plot.                                                                                    |
+
+A time is a UTC instant (`2026-09-30T17:00:00Z`) or a wall time without a zone
+(`2026-09-30T10:00`), which each browser reads in its own time zone. Use UTC
+when the link has to name the same period everywhere.
+
+This `plots` value, before URL encoding, adds a second plot with one curve, and
+a formula curve on it:
+
+```json
+{
+  "v": 1,
+  "plots": [{ "range": "-1h", "pvs": ["TEST:B"], "plot": { "title": "Pump" } }],
+  "formulas": [{ "plot": 1, "expression": "{a} * 2", "inputs": { "a": "TEST:B" } }]
+}
+```
+
+Each entry of `plots` takes `range`, `from`, `to`, `pvs` and `plot`, with the
+meaning of the keys above. A formula names its plot, counted from 0 (the first
+plot is 0). Each of its `inputs` is the PV of a curve on that same plot; an
+input that is not there stays unbound, and the formula draws nothing. A formula
+also takes the looks of a curve, such as `displayName` and `color`.
+
+The query is URL-encoded, has no leading `?` and is at most 4 KB. A query that
+would be longer is shortened, with a console warning: first the curve
+descriptions go, then drawings of the first plot, then the drawings of the
+other plots, then the other plots with all formula curves, then the first
+plot's settings, and last its curves.
+
+#### On a page opened from a record { #trace-record-query }
+
+On a page the host opens with a record (`fromrecord=1`) the query is the
+complete state. A key that is missing has its default, never the record's
+value. To change such a page, take the query it reported, change it and send all
+of it. `pv`, `pvs` and `formulas` name live curves only; the recorded curves
+have no key and always come from the record, as do the plot background, a paused
+time axis, **Break on gaps** and a pinned live retention.
+
+Trace writes fixed ranges in UTC there and, while there is room, the switches
+and axis scales of every plot also at their defaults. These keys exist only
+there; any other page ignores them. Plots are counted from 0:
+
+| Key                      | Meaning                                                                                                                                                                       |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `view=tabs`, `view=grid` | How the plots are shown.                                                                                                                                                      |
+| `active=<plot>`          | The plot in front.                                                                                                                                                            |
+| `win=<plot>,<from>,<to>` | The window that plot shows instead of its range, two UTC instants; one key per plot that was panned or zoomed. To give a plot a new range, take its `win` out.                |
+| `dhide=<plot>,...`       | The plots whose drawings are hidden; empty means none.                                                                                                                        |
+| `keep=<key>,...`         | These keys have the record's value, because it does not fit the 4 KB or cannot be written: any of `plot`, `plots` and `pv`. A key that is also written has the written value. |
 
 ## Right-click menus { #right-click }
 
