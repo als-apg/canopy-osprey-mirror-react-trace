@@ -11,16 +11,25 @@
 // A page opened from a record reports its complete state instead, also the
 // opening one, and the hook returns the report: the page shows what a reload
 // will lose. That is not worked out from the steps the writer took: the query
-// is read back, and what comes back different is lost.
+// is read back, and what comes back different is lost. The recorded curves are
+// found by the place of their plot and axis in the record, so those are
+// compared too.
+//
+// The query is worked out on every change, but what the writer had to leave out
+// is printed once, for the query that is posted.
 //
 // Only while embedded: standalone Trace leaves its URL alone.
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { BUILTIN_CATALOG } from '../annotations/catalog';
 import { encodeDrawings } from '../annotations/config';
 import { NO_SHED } from '../annotations/host/shedStore';
 import { linkPlotConfig } from '../tools/trace/defaults';
-import { usePublishedQuery, type RecordReport } from '../tools/shared/publishQuery';
+import {
+  STATE_OUT_DEBOUNCE_MS,
+  usePublishedQuery,
+  type RecordReport,
+} from '../tools/shared/publishQuery';
 import type { Plot } from '../types';
 import { isEmbedded } from './embedded';
 import {
@@ -41,6 +50,7 @@ import {
   serializeTraceQuery,
   serializeTraceRecordQuery,
   utcRange,
+  type QueryWarn,
   type TraceKeepKey,
   type TraceQueryPlot,
   type TraceQueryPlots,
@@ -58,7 +68,7 @@ export interface StateOutPlot extends PlotConfigSource {
 export interface TraceRecordPage extends TracePageState {
   /** What the record holds: one object for the life of the page. */
   record: TraceView;
-  /** Whether the view has a recorded curve. */
+  /** Whether the page has recorded curves, or the time axis of a recorded view. */
   recorded: boolean;
 }
 
@@ -80,10 +90,11 @@ function queryPlots(plots: readonly StateOutPlot[]): TraceQueryPlots {
 
 // The first plot at the baseline while this site's new plots are not reports
 // the empty config (`linkPlotConfig`).
-function pageQuery(plots: readonly StateOutPlot[]): string {
+function pageQuery(plots: readonly StateOutPlot[], warn: QueryWarn): string {
   const [first] = plots;
   if (first === undefined) return '';
-  return serializeTraceQuery(first.traces, first.xAxis, linkPlotConfig(first), queryPlots(plots));
+  const config = linkPlotConfig(first);
+  return serializeTraceQuery(first.traces, first.xAxis, config, queryPlots(plots), warn);
 }
 
 // ── A page opened from a record ──────────────────────────────────────────────
@@ -190,12 +201,33 @@ function lostParts(view: readonly Shown[], back: readonly Shown[]): string[] {
 }
 
 /**
+ * Whether a plot or an axis of the record is in another place in `view` than in
+ * `back`: its recorded curves are then drawn elsewhere after a reload.
+ */
+function movesRecorded(
+  view: readonly Plot[],
+  back: readonly Plot[],
+  record: readonly Plot[]
+): boolean {
+  const moved = (now: readonly { id: string }[], then: readonly { id: string }[], known: number) =>
+    now.slice(0, known).some(({ id }, i) => then[i] !== undefined && then[i].id !== id);
+  return (
+    moved(view, back, record.length) ||
+    view.some((p, i) => {
+      const [then, from] = [back[i], record[i]];
+      return then?.id === p.id && moved(p.axes, then.axes, from?.axes.length ?? 0);
+    })
+  );
+}
+
+/**
  * The report of a page opened from a record: also the tool's answer to the
- * open request.
+ * open request. `warn` gets what the query leaves out.
  */
 export function traceRecordReport(
   plots: readonly Plot[],
-  { record, recorded, ...page }: TraceRecordPage
+  { record, recorded, ...page }: TraceRecordPage,
+  warn?: QueryWarn
 ): RecordReport {
   const { viewMode, activePlotId, viewWindowByPlot, annotationsHidden } = page;
   const view = shownView({ plots, viewWindowByPlot });
@@ -220,14 +252,22 @@ export function traceRecordReport(
     drawingsHidden: new Set(plots.flatMap((p, i) => (annotationsHidden.has(p.id) ? [i] : []))),
   };
   const written = (keep: readonly TraceKeepKey[]) => {
-    const query = serializeTraceRecordQuery({ ...state, keep: new Set(keep) }, new Set(unchanged));
-    return { query, back: shownView(openTraceRecordQuery(query, record)) };
+    const texts: string[] = [];
+    const all = { ...state, keep: new Set(keep) };
+    const query = serializeTraceRecordQuery(all, new Set(unchanged), (text) => texts.push(text));
+    const opened = openTraceRecordQuery(query, record);
+    return { query, texts, reopened: opened.plots, back: shownView(opened) };
   };
-  let { query, back } = written([]);
+  let { query, texts, reopened, back } = written([]);
   // A value that fits and yet does not come back cannot be written.
   const unwritable = unchanged.filter((key) => !same(keyPart(key, back), keyPart(key, view)));
-  if (unwritable.length > 0) ({ query, back } = written(unwritable));
+  if (unwritable.length > 0) ({ query, texts, reopened, back } = written(unwritable));
+  texts.forEach(warn ?? ((text) => console.warn(text)));
 
+  const lost = lostParts(view, back);
+  if (recorded && movesRecorded(plots, reopened, record.plots)) {
+    lost.push('the place of the recorded curves');
+  }
   const ordinary = new URLSearchParams(query).has('plot')
     ? shownView({ plots: buildInitialPlots(query), viewWindowByPlot: new Map() })
     : null;
@@ -242,8 +282,21 @@ export function traceRecordReport(
       state.activePlot === 0 &&
       windows.size === 0 &&
       state.drawingsHidden.size === 0,
-    lost: lostParts(view, back),
+    lost,
   };
+}
+
+/** Print `texts` once `query` is posted; the opening one of an ordinary page is not. */
+function usePostedWarnings(query: string, texts: readonly string[], posted: boolean): void {
+  const printed = useRef(posted ? null : query);
+  useEffect(() => {
+    if (!isEmbedded() || printed.current === query) return;
+    const timer = window.setTimeout(() => {
+      printed.current = query;
+      for (const text of texts) console.warn(text);
+    }, STATE_OUT_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [query, texts]);
 }
 
 /**
@@ -262,30 +315,24 @@ export function useTraceStateOut(
 ): RecordReport | null {
   const { record, recorded, viewMode, activePlotId, viewWindowByPlot, annotationsHidden } =
     opened ?? {};
-  // Written once per state, so a warning is not repeated per render.
-  const report = useMemo(
-    () =>
+  const { report, query, texts } = useMemo(() => {
+    const texts: string[] = [];
+    const warn: QueryWarn = (text) => texts.push(text);
+    if (
       record === undefined ||
       recorded === undefined ||
       viewMode === undefined ||
       activePlotId === undefined ||
       viewWindowByPlot === undefined ||
       annotationsHidden === undefined
-        ? null
-        : traceRecordReport(plots as readonly Plot[], {
-            record,
-            recorded,
-            viewMode,
-            activePlotId,
-            viewWindowByPlot,
-            annotationsHidden,
-          }),
-    [plots, record, recorded, viewMode, activePlotId, viewWindowByPlot, annotationsHidden]
-  );
-  const query = useMemo(
-    () => report?.query ?? (isEmbedded() ? pageQuery(plots) : ''),
-    [report, plots]
-  );
+    ) {
+      return { report: null, query: isEmbedded() ? pageQuery(plots, warn) : '', texts };
+    }
+    const page = { record, recorded, viewMode, activePlotId, viewWindowByPlot, annotationsHidden };
+    const report = traceRecordReport(plots as readonly Plot[], page, warn);
+    return { report, query: report.query, texts };
+  }, [plots, record, recorded, viewMode, activePlotId, viewWindowByPlot, annotationsHidden]);
   usePublishedQuery(query, NO_SHED, undefined, report?.live);
+  usePostedWarnings(query, texts, report !== null);
   return report;
 }

@@ -71,6 +71,7 @@ import {
 } from './plotConfig';
 import { withCurveCreation, withPlotCreation, type TraceCreation } from '../tools/trace/creation';
 import { configStoreEnabled } from '../api/configStore';
+import { freeCurveId } from '../record/recordedCurves';
 
 export const INITIAL_PLOT_ID = 'plot-1';
 export const INITIAL_AXIS_ID = 'y-axis-1';
@@ -160,14 +161,23 @@ function pvTrace(
   };
 }
 
-/** The plot at `index` of the page as a query states it, read at the baseline. */
+/**
+ * The plot at `index` of the page as a query states it, read at the baseline.
+ * Its axes have the ids of `from` by their place, the plot in that place of a
+ * record: the recorded curves name them.
+ */
 function statedPlot(
   { pvs, xAxis, plot: config }: TraceQueryPlot,
   id: string,
   index: number,
-  newId: NewId
+  newId: NewId,
+  from?: Plot
 ): Plot {
+  const recorded = from?.axes ?? [];
+  const axisId = (i: number): string =>
+    recorded[i]?.id ?? freeCurveId(`${id}-axis-${i + 1}`, recorded);
   const empty = newPlot(id, index);
+  empty.axes[0].id = axisId(0);
   const paletteId = storedPaletteId(config?.palette);
   const palette = paletteOf({ palette: paletteId });
   const plot: Plot = {
@@ -175,9 +185,7 @@ function statedPlot(
     xAxis: { ...xAxis },
     traces: pvs.map((pv, i) => pvTrace(pv, i, palette, empty.axes[0].id, newId)),
   };
-  return config === undefined
-    ? plot
-    : applyPlotConfig(plot, config, { axisId: (i) => `${id}-axis-${i + 1}` });
+  return config === undefined ? plot : applyPlotConfig(plot, config, { axisId });
 }
 
 const formulasOf = (formulas: readonly FormulaConfig[] | undefined, index: number) =>
@@ -319,7 +327,7 @@ export function openTraceRecordQuery(query: string, record: TraceView): TraceVie
     return at < 0 ? newId() : ofRecord.splice(at, 1)[0].id;
   };
 
-  let opening = statedPlot({ ...q, pvs }, plotId(0), 0, newId);
+  let opening = statedPlot({ ...q, pvs }, plotId(0), 0, newId, first);
   if (keep.has('plot')) opening = withRecordConfig(opening, first);
   let plots: Plot[];
   if (keep.has('plots')) {
@@ -328,7 +336,7 @@ export function openTraceRecordQuery(query: string, record: TraceView): TraceVie
   } else {
     const others = (q.plots ?? []).map((stated, i) =>
       withFormulas(
-        statedPlot(stated, plotId(i + 1), i + 1, newId),
+        statedPlot(stated, plotId(i + 1), i + 1, newId, recorded[i + 1]),
         formulasOf(q.formulas, i + 1),
         newId
       )

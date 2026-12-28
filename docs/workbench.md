@@ -233,7 +233,8 @@ Each entry of `plots` takes `range`, `from`, `to`, `pvs` and `plot`, with the
 meaning of the keys above. A formula names its plot, counted from 0 (the first
 plot is 0). Each of its `inputs` is the PV of a curve on that same plot; an
 input that is not there stays unbound, and the formula draws nothing. A formula
-also takes the looks of a curve, such as `displayName` and `color`.
+also takes the looks of a curve, such as `displayName` and `color`. A query
+opens at most 32 plots.
 
 The query is URL-encoded, has no leading `?` and is at most 4 KB. A query that
 would be longer is shortened, with a console warning: first the curve
@@ -247,8 +248,11 @@ On a page the host opens with a record (`fromrecord=1`) the query is the
 complete state. A key that is missing has its default, never the record's
 value. To change such a page, take the query it reported, change it and send all
 of it. `pv`, `pvs` and `formulas` name live curves only; the recorded curves
-have no key and always come from the record, as do the plot background, a paused
-time axis, **Break on gaps** and a pinned live retention.
+have no key and always come from the record, as do the plot background, **Break
+on gaps** and a pinned live retention. A paused time axis comes from the record
+while the plot keeps the record's range. The recorded curves belong to a plot by
+its place: close a plot before another one, and a reload draws them in the wrong
+plot. Trace says so while it is the case.
 
 Trace writes fixed ranges in UTC there and, while there is room, the switches
 and axis scales of every plot also at their defaults. These keys exist only

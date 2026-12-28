@@ -62,6 +62,9 @@ import {
 
 export const MAX_QUERY_BYTES = 4096;
 
+/** The most plots a query opens. */
+export const MAX_PLOTS = 32;
+
 const DEFAULT_RANGE = '-1h';
 
 // "YYYY-MM-DDTHH:mm", optional seconds; wall time, or UTC with a "Z".
@@ -147,15 +150,26 @@ function describeRange(xAxis: TraceQueryXAxis): string {
   return `custom from=${JSON.stringify(xAxis.timeFrom ?? '')} to=${JSON.stringify(xAxis.timeTo ?? '')}`;
 }
 
-// The bytes `params` take as the serializer writes them: each value encoded
-// as `encode` encodes it, the page keys left out.
+// The keys of a page opened from a record whose value is a list. Its commas are
+// written as they are.
+const LIST_KEYS: readonly string[] = ['win', 'dhide', 'keep'];
+
+// A value as it is written.
+function encodeValue(key: string, value: string): string {
+  if (key === 'plot' || key === 'plots') return encodeJsonText(value);
+  const encoded = encodeComponent(value);
+  return LIST_KEYS.includes(key) ? encoded.replace(/%2C/gi, ',') : encoded;
+}
+
+const encodeList = (key: string, items: readonly (string | number)[]): string =>
+  `${key}=${encodeValue(key, items.join(','))}`;
+
+// The bytes `params` take as the serializer writes them, the page keys left out.
 function writtenBytes(params: URLSearchParams): number {
   const parts: string[] = [];
   for (const [key, value] of params) {
     if (PAGE_KEYS.includes(key)) continue;
-    const encoded =
-      key === 'plot' || key === 'plots' ? encodeJsonText(value) : encodeComponent(value);
-    parts.push(`${encodeComponent(key)}=${encoded}`);
+    parts.push(`${encodeComponent(key)}=${encodeValue(key, value)}`);
   }
   return byteLength(parts.join('&'));
 }
@@ -239,16 +253,15 @@ function readRange(range: string, from: string | undefined, to: string | undefin
   return defaultXAxis();
 }
 
-// One entry of `plots.plots`; the plot at `index`.
-function readPlotEntry(raw: unknown, index: number): TraceQueryPlot {
+// One entry of `plots.plots`, the plot at `index`; `noNames` gets the index when
+// something in it is no PV name.
+function readPlotEntry(raw: unknown, index: number, noNames: number[]): TraceQueryPlot {
   const entry = isRecord(raw) ? raw : {};
   const text = (value: unknown) => (typeof value === 'string' ? value : undefined);
   const pvs = Array.isArray(entry.pvs) ? (entry.pvs as unknown[]) : [];
   const names = pvs.filter((name): name is string => typeof name === 'string' && !isBlank(name));
   const readable = isRecord(raw) && (entry.pvs === undefined || Array.isArray(entry.pvs));
-  if (!readable || names.length < pvs.length) {
-    console.warn(`Trace query plots: ignoring what is not a PV name on plot ${index}.`);
-  }
+  if (!readable || names.length < pvs.length) noNames.push(index);
   const xAxis =
     entry.range === undefined
       ? defaultXAxis()
@@ -271,7 +284,18 @@ function readPlots(json: string): TraceQueryPlots {
     return {};
   }
   const entries: unknown[] = Array.isArray(data.plots) ? data.plots : [];
-  const plots = entries.map((entry, i) => readPlotEntry(entry, i + 1));
+  const noNames: number[] = [];
+  const plots = entries
+    .slice(0, MAX_PLOTS - 1)
+    .map((entry, i) => readPlotEntry(entry, i + 1, noNames));
+  if (entries.length > plots.length) {
+    console.warn(`Trace query has ${entries.length + 1} plots; opening the first ${MAX_PLOTS}.`);
+  }
+  if (noNames.length > 0) {
+    console.warn(
+      `Trace query plots: ignoring what is not a PV name on plot ${noNames.join(', ')}.`
+    );
+  }
   const formulas =
     data.formulas === undefined ? [] : readFormulaConfigs(data.formulas, plots.length + 1);
   return {
@@ -419,11 +443,16 @@ function capped(plot: PlotConfig | undefined): PlotConfig | undefined {
   return { ...plot, drawings: drawings.slice(0, MAX_DRAWINGS) };
 }
 
+/** Told what a written query leaves out, one sentence each. */
+export type QueryWarn = (text: string) => void;
+
+const toConsole: QueryWarn = (text) => console.warn(text);
+
 // The range to write, `-1h` with one warning when it is invalid.
-function writtenRange(xAxis: TraceQueryXAxis): TraceQueryXAxis {
+function writtenRange(xAxis: TraceQueryXAxis, warn: QueryWarn): TraceQueryXAxis {
   const range = normalizeXAxis(xAxis);
   if (range !== null) return range;
-  console.warn(`Trace range ${describeRange(xAxis)} is invalid; writing ${DEFAULT_RANGE}.`);
+  warn(`Trace range ${describeRange(xAxis)} is invalid; writing ${DEFAULT_RANGE}.`);
   return defaultXAxis();
 }
 
@@ -432,7 +461,7 @@ function writtenRange(xAxis: TraceQueryXAxis): TraceQueryXAxis {
 // other plots with every formula; then the first plot's config shrinks to its
 // axes and layout, then goes, then trailing PVs, until it fits. One warning
 // per step taken.
-function shortened(q: Written): string {
+function shortened(q: Written, warn: QueryWarn): string {
   const over = `Trace query over ${MAX_QUERY_BYTES} bytes`;
   const write = (change: Partial<Written>) => encode({ ...q, ...change });
   let { plot, plots, formulas } = q;
@@ -444,7 +473,7 @@ function shortened(q: Written): string {
     barePlots.some((config) => config !== undefined) ||
     formulas.some((f) => f.description !== undefined);
   if (described && !fits(write({ plot: capped(plot) }))) {
-    console.warn(`${over}; dropped the curve descriptions.`);
+    warn(`${over}; dropped the curve descriptions.`);
     plot = bare ?? plot;
     plots = plots.map((p, i) => ({ ...p, plot: barePlots[i] ?? p.plot }));
     formulas = formulas.map(withoutDescription);
@@ -484,23 +513,23 @@ function shortened(q: Written): string {
     for (let k = most; k >= fewest; k--) {
       const out = write({ ...step.more, plot: first(k) });
       if (!fits(out)) continue;
-      if (dropped !== undefined) console.warn(`${over}; dropped ${dropped}.`);
-      if (k < n) console.warn(`Trace query: kept ${k} of ${n} drawings.`);
+      if (dropped !== undefined) warn(`${over}; dropped ${dropped}.`);
+      if (k < n) warn(`Trace query: kept ${k} of ${n} drawings.`);
       return out;
     }
   }
-  if (dropped !== undefined) console.warn(`${over}; dropped ${dropped}.`);
+  if (dropped !== undefined) warn(`${over}; dropped ${dropped}.`);
 
   if (plot !== undefined) {
     const axes = axesOnly(plot);
     if (axes !== undefined) {
       const out = write({ ...alone, plot: axes });
       if (fits(out)) {
-        console.warn(`${over}; kept only the axes and layout of the plot config.`);
+        warn(`${over}; kept only the axes and layout of the plot config.`);
         return out;
       }
     }
-    console.warn(`${over}; dropped the plot config.`);
+    warn(`${over}; dropped the plot config.`);
     const out = write({ ...alone, plot: undefined });
     if (fits(out)) return out;
   }
@@ -508,7 +537,7 @@ function shortened(q: Written): string {
   let { pvs } = q;
   const pvsAlone = () => write({ ...alone, plot: undefined, pvs });
   while (pvs.length > 0 && !fits(pvsAlone())) pvs = pvs.slice(0, -1);
-  console.warn(`${over}; kept ${pvs.length} of ${q.pvs.length} PVs.`);
+  warn(`${over}; kept ${pvs.length} of ${q.pvs.length} PVs.`);
   return pvsAlone();
 }
 
@@ -521,7 +550,8 @@ export function serializeTraceQuery(
   traces: readonly (string | TraceQueryTrace)[],
   xAxis: TraceQueryXAxis,
   plot?: PlotConfig,
-  { plots = [], formulas = [] }: TraceQueryPlots = {}
+  { plots = [], formulas = [] }: TraceQueryPlots = {},
+  warn: QueryWarn = toConsole
 ): string {
   const pvs: string[] = [];
   for (const t of traces) {
@@ -529,14 +559,17 @@ export function serializeTraceQuery(
     const name = typeof t === 'string' ? t : t.pvName;
     if (!isBlank(name)) pvs.push(name);
   }
-  return shortened({
-    pvs,
-    xAxis: writtenRange(xAxis),
-    plot,
-    plots: plots.map((p) => ({ ...p, xAxis: writtenRange(p.xAxis) })),
-    formulas,
-    tail: [],
-  });
+  return shortened(
+    {
+      pvs,
+      xAxis: writtenRange(xAxis, warn),
+      plot,
+      plots: plots.map((p) => ({ ...p, xAxis: writtenRange(p.xAxis, warn) })),
+      formulas,
+      tail: [],
+    },
+    warn
+  );
 }
 
 // `2026-09-30T17:00:00Z`; the milliseconds only when there are any.
@@ -564,13 +597,16 @@ function pageParts({ viewMode, activePlot, windows, drawingsHidden }: TraceRecor
   const shown = [...windows].map(([plot, { fromNs, toNs }]) => {
     const from = Math.round(fromNs / 1e6);
     const to = Math.max(Math.round(toNs / 1e6), from + 1);
-    return `win=${plot},${utcText(from)},${utcText(to)}`;
+    return encodeList('win', [plot, utcText(from), utcText(to)]);
   });
   return [
     `view=${viewMode}`,
     `active=${activePlot}`,
     ...shown,
-    `dhide=${[...drawingsHidden].sort((a, b) => a - b).join(',')}`,
+    encodeList(
+      'dhide',
+      [...drawingsHidden].sort((a, b) => a - b)
+    ),
   ];
 }
 
@@ -584,14 +620,15 @@ function pageParts({ viewMode, activePlot, windows, drawingsHidden }: TraceRecor
  */
 export function serializeTraceRecordQuery(
   q: TraceRecordQuery,
-  unchanged: ReadonlySet<TraceKeepKey>
+  unchanged: ReadonlySet<TraceKeepKey>,
+  warn: QueryWarn = toConsole
 ): string {
   const keep = new Set(q.keep);
   const whole: Written = {
     pvs: q.pvs,
-    xAxis: writtenRange(utcRange(q.xAxis)),
+    xAxis: writtenRange(utcRange(q.xAxis), warn),
     plot: q.plot ?? { v: PLOT_CONFIG_VERSION },
-    plots: (q.plots ?? []).map((p) => ({ ...p, xAxis: writtenRange(utcRange(p.xAxis)) })),
+    plots: (q.plots ?? []).map((p) => ({ ...p, xAxis: writtenRange(utcRange(p.xAxis), warn) })),
     formulas: q.formulas ?? [],
     tail: pageParts(q),
   };
@@ -611,7 +648,13 @@ export function serializeTraceRecordQuery(
     tail:
       keep.size === 0
         ? w.tail
-        : [...w.tail, `keep=${KEEP_KEYS.filter((key) => keep.has(key)).join(',')}`],
+        : [
+            ...w.tail,
+            encodeList(
+              'keep',
+              KEEP_KEYS.filter((key) => keep.has(key))
+            ),
+          ],
   });
   const full = encode(left(stated));
   if (fits(full)) return full;
@@ -628,5 +671,5 @@ export function serializeTraceRecordQuery(
     // A value shorter than its name in `keep` stays written.
     if (byteLength(encode(left(whole))) >= byteLength(before)) keep.delete(key);
   }
-  return shortened(left(whole));
+  return shortened(left(whole), warn);
 }

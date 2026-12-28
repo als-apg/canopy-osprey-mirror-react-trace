@@ -6,6 +6,7 @@ import type { DrawingTuple } from '../annotations/config';
 import { BUILTIN_CATALOG } from '../annotations/catalog';
 import type { FormulaConfig, PlotConfig } from './plotConfig';
 import {
+  MAX_PLOTS,
   MAX_QUERY_BYTES,
   parseTraceQuery,
   parseTraceRecordQuery,
@@ -104,6 +105,20 @@ describe('plots=', () => {
     expect(read.plots?.[2].pvs).toEqual(SECOND.pvs);
     expect(read.formulas).toEqual([{ plot: 3, expression: '{a}', inputs: { a: 'X:B' } }]);
     expect(warn).toHaveBeenCalled();
+  });
+
+  it('opens no more plots than a page can show, with two warnings for all of them', () => {
+    const warn = silenceWarn();
+    const plots = Array.from({ length: 1500 }, () => 0);
+    const formulas = [{ plot: MAX_PLOTS, expression: '1', inputs: {} }];
+    const read = parseTraceQuery(`plots=${json({ v: 1, plots })}`);
+    expect(read.plots).toHaveLength(MAX_PLOTS - 1);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn.mock.calls[0]).toEqual([
+      `Trace query has 1501 plots; opening the first ${MAX_PLOTS}.`,
+    ]);
+    const some = `plots=${json({ v: 1, plots: plots.slice(0, 100), formulas })}`;
+    expect(parseTraceQuery(some).formulas).toBeUndefined();
   });
 });
 

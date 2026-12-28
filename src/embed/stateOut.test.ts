@@ -534,6 +534,61 @@ describe('the report of a page opened from a record', () => {
     expect(many.lost).toEqual([`${200 - pvs} live curves`]);
   });
 
+  it('reads back every curve it names, however close to the limit it is', () => {
+    const base = recordView({ traces: [] });
+    const [first, second] = base.plots;
+    const curve = second.traces[0];
+    for (let length = 6; length <= 55; length++) {
+      const traces = Array.from({ length: 400 }, (_, i) => ({
+        ...curve,
+        id: `t-${i}`,
+        axisId: first.axes[0].id,
+        pvName: `T:${String(i).padStart(length, 'x')}`,
+      }));
+      const many = { ...base, plots: [{ ...first, traces }, second] };
+      const { query, lost } = report(many, base);
+      const written = new URLSearchParams(query).getAll('pv').length;
+      expect(written).toBeGreaterThan(0);
+      expect(openTraceRecordQuery(query, base).plots[0].traces).toHaveLength(written);
+      expect(lost).toEqual([`${400 - written} live curves`]);
+    }
+  });
+
+  it('keeps the axes of the record by their ids, which its curves name', () => {
+    const base = recordView();
+    const [first, second] = base.plots;
+    const more = { ...first.axes[0], id: 'plot-1-axis-3', name: 'Second' };
+    const record = { ...base, plots: [{ ...first, axes: [first.axes[0], more] }, second] };
+    const ids = (view: TraceView) => view.plots.map((p) => p.axes.map((a) => a.id));
+    const { query, lost } = report(record, record, true);
+    expect(new URLSearchParams(query).has('plot')).toBe(true);
+    expect(ids(openTraceRecordQuery(query, record))).toEqual(ids(record));
+    expect(lost).toEqual([]);
+    // A plot the query says nothing of, and one with an axis more.
+    expect(ids(openTraceRecordQuery(`pv=${A}`, record))).toEqual([['y-axis-1']]);
+    const axes = [...record.plots[0].axes, { ...more, id: 'new', name: 'Third' }];
+    const wider = { ...record, plots: [{ ...record.plots[0], axes }, second] };
+    const back = openTraceRecordQuery(report(wider, record, true).query, record);
+    expect(ids(back)[0]).toEqual(['y-axis-1', 'plot-1-axis-3', 'plot-1-axis-3-2']);
+  });
+
+  it('tells when a reload draws the recorded curves in another plot or on another axis', () => {
+    const base = recordView();
+    const [first, second] = base.plots;
+    const more = { ...first.axes[0], id: 'other', name: 'Second' };
+    const record = { ...base, plots: [{ ...first, axes: [first.axes[0], more] }, second] };
+    const moved = ['the place of the recorded curves'];
+    const lost = (plots: Plot[], recorded = true) =>
+      report({ ...record, plots }, record, recorded).lost;
+    // The first plot is closed, or the second one is and another plot is added.
+    expect(lost([second])).toEqual(moved);
+    expect(lost([second], false)).toEqual([]);
+    expect(lost([record.plots[0], newPlot('added', 1)])).toEqual(moved);
+    expect(lost([{ ...record.plots[0], traces: [], axes: [more] }, second])).toEqual(moved);
+    expect(lost([record.plots[0]])).toEqual([]);
+    expect(lost([...record.plots, newPlot('added', 2)])).toEqual([]);
+  });
+
   it('is linkable only when an ordinary page shows the same view', () => {
     const plain: TraceView = { ...recordView(), ...DEFAULT_PAGE };
     const view = withSecond(plain, { autoScroll: true, annotations: undefined });
@@ -583,5 +638,25 @@ describe('the report of a page opened from a record', () => {
     advance(STATE_OUT_DEBOUNCE_MS);
     expect(post).toHaveBeenCalledTimes(2);
     expect(post.mock.calls[1][0]).toMatchObject({ live: true });
+  });
+
+  it('says what a query leaves out once, when it is posted, not on every edit', () => {
+    window.history.replaceState(null, '', '/trace/?embedded=true');
+    const many = (n: number) =>
+      plot(Array.from({ length: n }, (_, i) => `TEST:DIAG:BPM:${i}:POSITION:X`));
+    const { rerender } = renderHook(({ p }) => useTraceStateOut(p), {
+      initialProps: { p: [plot([A])] },
+    });
+    for (const n of [200, 201, 202]) {
+      rerender({ p: [many(n)] });
+      advance(STATE_OUT_DEBOUNCE_MS / 2);
+    }
+    expect(warn).not.toHaveBeenCalled();
+    advance(STATE_OUT_DEBOUNCE_MS);
+    expect(post).toHaveBeenCalledTimes(1);
+    const texts = (warn.mock.calls as unknown[][]).map(([text]) => String(text));
+    expect(texts.filter((text) => text.includes('PVs.'))).toEqual([
+      expect.stringContaining('of 202 PVs.'),
+    ]);
   });
 });
