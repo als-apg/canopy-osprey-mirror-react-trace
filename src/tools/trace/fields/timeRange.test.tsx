@@ -139,4 +139,48 @@ describe('TimeRangeControl', () => {
     expect(onChange.mock.calls[0][0].timeRange).toBe('-90s');
     expect(span.getAttribute('aria-invalid')).not.toBe('true');
   });
+
+  describe('a fixed range', () => {
+    const utc = (...local: [number, number, number, number, number, number?]) =>
+      new Date(...local).toISOString();
+    function fields(value: TimeRangeValue) {
+      const onChange = vi.fn();
+      const { container } = render(
+        <TimeRangeControl id="time-range" value={value} onChange={onChange} />
+      );
+      const field = (id: string) => container.querySelector<HTMLInputElement>(id)!;
+      return { from: field('#time-from'), to: field('#time-to'), onChange, container };
+    }
+
+    it('stated in UTC shows the local time of both ends, with its seconds', () => {
+      const { from, to, onChange, container } = fields({
+        timeRange: 'custom',
+        timeFrom: utc(2026, 10, 1, 9, 5),
+        timeTo: utc(2026, 10, 1, 17, 2, 29),
+      });
+      expect(from.value).toBe('2026-11-01T09:05');
+      expect(to.value).toMatch(/^2026-11-01T17:02:29(\.000)?$/);
+      expect(container.querySelector('.trace-time-range__error')).toBeNull();
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it('keeps the end that is not edited as it was stated', () => {
+      const [timeFrom, timeTo] = [utc(2026, 10, 1, 9, 5, 7), utc(2026, 10, 1, 17, 2, 29)];
+      const { from, onChange } = fields({ timeRange: 'custom', timeFrom, timeTo });
+      fireEvent.change(from, { target: { value: '2026-11-01T10:00' } });
+      expect(onChange.mock.calls).toEqual([
+        [{ timeRange: 'custom', timeFrom: '2026-11-01T10:00', timeTo }],
+      ]);
+    });
+
+    it('stated in local time shows as it is, and a blank To stays blank', () => {
+      const { from, to } = fields({ timeRange: 'custom', timeFrom: '2026-11-01T09:05' });
+      expect([from.value, to.value]).toEqual(['2026-11-01T09:05', '']);
+    });
+
+    it('that names no time leaves the field empty', () => {
+      const { from } = fields({ timeRange: 'custom', timeFrom: 'yesterdayZ' });
+      expect(from.value).toBe('');
+    });
+  });
 });

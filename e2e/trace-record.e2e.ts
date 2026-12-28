@@ -82,6 +82,8 @@ const ORANGE = '#ff8800';
 const SECOND_MS = 1_000;
 const MINUTE = 60 * SECOND_MS;
 const HOUR = 60 * MINUTE;
+/** `AWAY_ZONE` is ahead of UTC by this, all year. */
+const AWAY_OFFSET = 5.5 * HOUR;
 const DAY = 24 * HOUR;
 
 /** The recorded period: 09:00 at home. */
@@ -748,6 +750,13 @@ test('Show recorded brings back the grid, the zoom, the hidden drawing and every
   await expect(hlines(tool, 0)).toHaveCount(1);
   await expect(hlines(tool, 1)).toHaveCount(0);
   await expect(outline(tool).locator('.wb-outline-row__name')).toHaveText(['H-line 5']);
+
+  // The range of plot 2, in the time of this browser.
+  const local = (ms: number) =>
+    new Date(ms + AWAY_OFFSET).toISOString().slice(0, ms % MINUTE === 0 ? 16 : 19);
+  await tool.frame.locator('[data-section="axes"] .wb-plot-section__head').click();
+  await expect(tool.frame.locator('#time-from')).toHaveValue(local(PLOT_2.from));
+  await expect(tool.frame.locator('#time-to')).toHaveValue(local(PLOT_2.to));
 
   // The curves of the record where it had them, and the band around the bins.
   await expectDrawn(tool, record);

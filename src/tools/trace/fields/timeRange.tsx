@@ -6,7 +6,7 @@
 
 import { useState, type ReactNode } from 'react';
 import { Select, SelectItem, TextInput } from '@carbon/react';
-import { parseSpanMs, resolveTimeWindow } from '../../../api/time';
+import { parseSpanMs, resolveTimeWindow, toDatetimeLocal } from '../../../api/time';
 import type { Plot } from '../../../types';
 
 export type TimeRangeValue = Plot['xAxis'];
@@ -31,6 +31,19 @@ export const TIME_RANGE_PRESETS: readonly { value: string; label: string }[] = [
 ];
 
 const CUSTOM_RANGE = 'custom';
+
+/**
+ * `time` as a datetime-local input reads it. A UTC instant, which a view opened
+ * from a record holds, is no such text: the input would be empty.
+ */
+function fieldTime(time: string | undefined): string {
+  if (!time?.endsWith('Z')) return time ?? '';
+  const instant = new Date(time);
+  if (Number.isNaN(instant.getTime())) return '';
+  const seconds = instant.getSeconds();
+  const minute = toDatetimeLocal(instant.getTime());
+  return seconds === 0 ? minute : `${minute}:${String(seconds).padStart(2, '0')}`;
+}
 
 const SPAN_ERROR = 'Use a number plus s, m, h, d, w, or M (e.g. 30s, 90m, 1.5h, 2w).';
 
@@ -129,7 +142,7 @@ export function TimeRangeControl({ id, value, onChange }: TimeRangeControlProps)
             labelText="From"
             type="datetime-local"
             size="sm"
-            value={value.timeFrom ?? ''}
+            value={fieldTime(value.timeFrom)}
             onChange={(e) => edit({ ...value, timeFrom: e.target.value })}
           />
           <TextInput
@@ -137,7 +150,7 @@ export function TimeRangeControl({ id, value, onChange }: TimeRangeControlProps)
             labelText="To (blank = now)"
             type="datetime-local"
             size="sm"
-            value={value.timeTo ?? ''}
+            value={fieldTime(value.timeTo)}
             onChange={(e) => edit({ ...value, timeTo: e.target.value })}
           />
           {customError && (
