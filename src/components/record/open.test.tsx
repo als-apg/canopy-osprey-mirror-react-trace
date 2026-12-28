@@ -53,6 +53,15 @@ vi.mock('./build', async (original) => ({
   tracePicture: async () => new Blob(['png'], { type: 'image/png' }),
 }));
 
+vi.mock('../../embed/stateOut', async (original) => {
+  const actual = await original<typeof import('../../embed/stateOut')>();
+  return { ...actual, traceRecordReport: vi.fn(actual.traceRecordReport) };
+});
+vi.mock('../../tools/trace/metrics', async (original) => {
+  const actual = await original<typeof import('../../tools/trace/metrics')>();
+  return { ...actual, recordedStatistics: vi.fn(actual.recordedStatistics) };
+});
+
 /** `make(curves)`, the same map until the curves or their data are others. */
 function perCurve(make: (trace: PVTrace) => unknown) {
   let last = { key: '', map: new Map<string, unknown>() };
@@ -121,7 +130,8 @@ const { UnitLookups } = await import('../../tools/trace/schema/curve');
 const { overlaidPlot } = await import('./overlay');
 const { SUPPORTED_RECORDS } = await import('../../record/supported');
 const { TRACE_SETTINGS_VERSION } = await import('../../io/recordSettings');
-const { STATE_OUT_DEBOUNCE_MS } = await import('../../embed/stateOut');
+const { STATE_OUT_DEBOUNCE_MS, traceRecordReport } = await import('../../embed/stateOut');
+const { recordedStatistics } = await import('../../tools/trace/metrics');
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -414,6 +424,56 @@ describe('the statistics of recorded curves', () => {
     edit(1, (p) => ({ ...p, metrics: [metric, across as typeof metric] }));
     expect(cells().slice(0, 2)).toEqual(['20.00 from kept points', '– from kept points']);
   });
+
+  const whole = ['3 from kept points', '20.00 from kept points'];
+  const part = ['2 from kept points', '15.00 from kept points'];
+  const zoom = ns(T0 - MIN, T0 + 40 * MIN);
+
+  it.each([
+    ['Show recorded', 'recorded', FIXED, part],
+    ['Reopen live with a fixed range', 'live', FIXED, part],
+    ['Reopen live with a relative range', 'live', '"range":"-1h"', whole],
+  ] as const)(
+    'of a part, logged again, are not said to be of the whole curve: %s',
+    async (_, show, range, atFirst) => {
+      await open(await logged({ first: 'range=-1h', second: range }), 'recorded');
+      act(() => area().onViewWindowChange!(plots()[1].id, zoom));
+      const zoomed = await log(OTHER);
+      expect(zoomed.statistics.slice(0, 2).map((s) => s.value)).toEqual([2, 15]);
+
+      await open(zoomed, show, { source: SECOND, now: LATER + DAY });
+      expect(cells().slice(0, 2)).toEqual(atFirst);
+      act(() => area().onViewWindowChange!(plots()[1].id, ns(T0 - MIN, LATER + 2 * DAY)));
+      expect(cells().slice(0, 2)).toEqual(whole);
+      const again = await log();
+      expect(again.statistics.slice(0, 2).map((s) => [s.value, s.basis])).toEqual([
+        [3, 'kept'],
+        [20, 'kept'],
+      ]);
+    }
+  );
+
+  it('are the stored ones for a curve that was live in a zoomed view', async () => {
+    sources.archive = { A: HOUR_A, B: HOUR_B };
+    page(`pv=A&${second(FIXED)}`, END);
+    act(() => area().onSetViewMode('grid'));
+    act(() => area().onViewWindowChange!(plots()[1].id, ns(T0 + 10 * MIN, T0 + 40 * MIN)));
+    act(() => vi.advanceTimersByTime(MIN));
+    await open(await log(), 'recorded');
+    expect(cells().slice(0, 2)).toEqual(['1 from the capture', '20.00 from the capture']);
+  });
+
+  it('are not worked out again while nothing about them changes', async () => {
+    await open(await logged(), 'recorded');
+    const before = cells();
+    vi.mocked(recordedStatistics).mockClear();
+    act(() => vi.advanceTimersByTime(MIN));
+    act(() => area().onAnnotationsHidden!(plots()[1].id, false));
+    expect(recordedStatistics).not.toHaveBeenCalled();
+    act(() => area().onViewWindowChange!(plots()[1].id, zoom));
+    expect(recordedStatistics).toHaveBeenCalled();
+    expect(cells()).not.toEqual(before);
+  });
 });
 
 describe('Reopen live', () => {
@@ -594,6 +654,48 @@ describe('a request the page cannot follow', () => {
     expect(await refused({ ...record, tool: { ...record.tool, settingsVersion: 2 } })).toBe(
       'This Trace view was recorded with settings of version 2; this tool opens version 1.'
     );
+    expect(captured.plotArea).toBeNull();
+  });
+
+  type Damaged = Record<string, unknown> & {
+    curves: Record<string, unknown>[];
+    columns: Record<string, unknown[]>;
+    statistics: Record<string, unknown>[];
+  };
+  it.each<[string, (record: Damaged) => void]>([
+    ['it does not say when it was made', (r) => (r.capturedAt = 'yesterday')],
+    ['it has no list of curves', (r) => delete (r as Partial<Damaged>).curves],
+    ['it has no data', (r) => delete (r as Partial<Damaged>).columns],
+    ['it has no list of statistics', (r) => delete (r as Partial<Damaged>).statistics],
+    ['a statistic cannot be read', (r) => (r.statistics[0].basis = 'guess')],
+    ['a curve has no id', (r) => delete r.curves[0].id],
+    ['two curves have the id ID', (r) => r.curves.push(r.curves[0])],
+    ['curve ID names a plot that is not in it', (r) => (r.curves[0].plot = 2)],
+    ['curve ID has no label', (r) => delete r.curves[0].label],
+    ['curve ID does not say what it shows', (r) => delete r.curves[0].channel],
+    ['curve ID has no time offset', (r) => (r.curves[0].shift = null)],
+    ['curve ID has a time that cannot be read', (r) => (r.curves[0].time = { at: 'noon' })],
+    ['curve ID has a time that cannot be read', (r) => (r.curves[0].time = { from: iso(T0) })],
+    ['curve ID does not say how many points it has', (r) => delete r.curves[0].counts],
+    ['curve ID does not say how it is drawn', (r) => delete r.curves[0].look],
+    ['curve ID does not say which record it is from', (r) => (r.curves[0].recorded = {})],
+    ['curve ID has no data', (r) => (r.curves[0].data = {})],
+    ['curve ID names data that is not in it', (r) => (r.columns = {})],
+    ['curve ID has data of unequal length', (r) => Object.values(r.columns)[0].pop()],
+  ])('says that a record is damaged, and draws nothing: %s', async (what, damage) => {
+    const record = structuredClone(await logged());
+    const id = record.curves[0].id;
+    damage(record as unknown as Damaged);
+    expect(await refused(record)).toBe(`This record is damaged: ${what.replace('ID', id)}.`);
+    expect(captured.plotArea).toBeNull();
+  });
+
+  it('draws nothing when it cannot answer with the query', async () => {
+    const record = await logged();
+    vi.mocked(traceRecordReport).mockImplementationOnce(() => {
+      throw new Error('No query.');
+    });
+    expect(await refused(record)).toBe('No query.');
     expect(captured.plotArea).toBeNull();
   });
 

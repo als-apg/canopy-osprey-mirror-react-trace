@@ -345,8 +345,10 @@ export function TraceApp({ onTool, ...props }: TraceAppProps) {
           open: (request) => {
             if (!fromRecord) throw new Error(NOT_FROM_RECORD);
             const opened = openTrace(request, window.location.search);
+            // Before the page is drawn: a request that fails opens nothing.
+            const report = traceRecordReport(opened.view.plots, recordPage(opened, opened.view));
             setPage((prev) => ({ opened, n: (prev?.n ?? 0) + 1 }));
-            return traceRecordReport(opened.view.plots, recordPage(opened, opened.view));
+            return report;
           },
         })
       ),

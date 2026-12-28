@@ -414,7 +414,7 @@ A line above the plots gives the time of the recorded data. In the legend and th
 With **Show statistics** on, recorded traces have a table of their own, and each number says where it is from:
 
 - **from the capture**: computed from the full data when the view was logged.
-- **from kept points**: computed now, from the points in the record, which can be fewer than were drawn. You see this after you zoom in or for a metric that was not shown in the logged view. A metric that compares traces (`y1`, `y2`, …) reads "–".
+- **from kept points**: computed now, from the points in the record, which can be fewer than were drawn. You see this when the plot shows only part of a recorded trace, or did when you logged the view again, and for a metric that was not shown in the logged view. A metric that compares traces (`y1`, `y2`, …) reads "–".
 
 Log the view again and each recorded trace keeps its time and the entry it came from. If an edit cannot be kept when the tab reloads, a second line above the plots says what will be lost.
 

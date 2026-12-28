@@ -1666,10 +1666,16 @@ export function PlotWithStatistics(props: SinglePlotProps) {
     ...rest
   } = props;
   const { overlay } = rest;
-  const recorded =
-    overlay === undefined || viewWindowNs === undefined || storedStatistics === undefined
-      ? []
-      : recordedStatistics(plot, overlay.curves, viewWindowNs, storedStatistics);
+  // The overlay is a new object each render; of its curves only the shifts change.
+  const shifts = overlay?.curves.map((c) => `${c.id} ${c.shift}`).join();
+  const recorded = useMemo(
+    () =>
+      overlay === undefined || viewWindowNs === undefined || storedStatistics === undefined
+        ? []
+        : recordedStatistics(plot, overlay.curves, viewWindowNs, storedStatistics),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [plot, shifts, viewWindowNs?.fromNs, viewWindowNs?.toNs, storedStatistics]
+  );
   const theme = useChartTheme();
   const metrics = useMemo(() => plotMetrics(plot), [plot]);
   const window =

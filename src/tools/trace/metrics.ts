@@ -27,7 +27,7 @@ import type { FormulaSeriesResult } from '../../hooks/useFormulaSeries';
 import type { LiveSeriesResult } from '../../hooks/useLiveSeries';
 import type { TraceLook } from '../../components/record/build';
 import type { RecordedCurve } from '../../record/recordedCurves';
-import type { ToolRecordStatistic } from '../../record/types';
+import type { ToolRecordCurve, ToolRecordStatistic } from '../../record/types';
 import { cellText, evaluateMetrics, type StatFrame, type StatRow } from '../../statistics/evaluate';
 import { rowReference } from '../../statistics/expr';
 import {
@@ -187,6 +187,7 @@ export function traceUnitOf(plot: Plot, rowId: string, unit: string): string {
 
 /** The statistics a record holds, and the metrics that were on for each of its curves. */
 export interface StoredStatistics {
+  /** Only those of all the data their curve has in the record. */
   statistics: readonly ToolRecordStatistic[];
   /** By curve id: the metrics of its plot. */
   metrics: ReadonlyMap<string, readonly Metric[]>;
@@ -220,9 +221,19 @@ function storedOf(curve: string, { statistics, metrics }: StoredStatistics) {
   return out;
 }
 
-/** Whether the window (epoch ms, at the curve's own time) shows all the data the curve has. */
-function showsAll({ time, look }: RecordedCurve, fromMs: number, toMs: number): boolean {
+/** `window` in epoch ms, at the own time of a curve that is drawn with `shift` (seconds). */
+const ownWindow = ({ fromNs, toNs }: TimeWindowNs, shift: number) => ({
+  fromMs: fromNs / 1e6 - shift * 1000,
+  toMs: toNs / 1e6 - shift * 1000,
+});
+
+/** Whether `window` shows all the data of the curve, drawn with its `shift`. */
+export function showsAll(
+  { time, look, shift }: Pick<ToolRecordCurve, 'time' | 'look' | 'shift'>,
+  window: TimeWindowNs
+): boolean {
   if (time === null) return false;
+  const { fromMs, toMs } = ownWindow(window, shift);
   const { held } = look as unknown as TraceLook;
   const [from, to] = 'at' in time ? [held ?? time.at, held ?? time.at] : [time.from, time.to];
   // The times in a record are whole milliseconds, the window's need not be.
@@ -248,9 +259,8 @@ export function recordedStatistics(
   return curves.flatMap((curve): RecordedStatistics[] => {
     const { id, label, columns, look, shift, units } = curve;
     if (columns === null) return [];
-    const fromMs = window.fromNs / 1e6 - shift * 1000;
-    const toMs = window.toNs / 1e6 - shift * 1000;
-    const known = showsAll(curve, fromMs, toMs) ? storedOf(id, stored) : NO_NUMBERS;
+    const { fromMs, toMs } = ownWindow(window, shift);
+    const known = showsAll(curve, window) ? storedOf(id, stored) : NO_NUMBERS;
     const { color, held } = look as unknown as TraceLook;
 
     const y: number[] = [];

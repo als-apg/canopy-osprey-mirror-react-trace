@@ -11,6 +11,10 @@
 // hold of the axis that comes with it, belong to the time it was recorded at
 // and are dropped. A fixed range is the same period again, so they stay.
 //
+// A curve that was recorded before is in the record with all its points, but
+// its statistics are those of the window the record showed. They are taken only
+// when that window showed all of the curve.
+//
 // Where the recorded curves are drawn is overlay.ts.
 
 import { isEmbedded } from '../../embed/embedded';
@@ -21,7 +25,7 @@ import { withAutomaticColours } from '../../palettes';
 import type { OpenRequest } from '../../record/messages';
 import { recordedCurves, type RecordedCurve } from '../../record/recordedCurves';
 import type { ToolRecord } from '../../record/types';
-import { plotMetrics, type StoredStatistics } from '../../tools/trace/metrics';
+import { plotMetrics, showsAll, type StoredStatistics } from '../../tools/trace/metrics';
 import { utcText, type TraceRecorded } from './overlay';
 
 /** A page opened from a record; one object for its life. */
@@ -42,6 +46,83 @@ export function isFromRecord(): boolean {
   return isEmbedded() && new URLSearchParams(window.location.search).get('fromrecord') === '1';
 }
 
+type Fields = Record<string, unknown>;
+
+const isObject = (value: unknown): value is Fields =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const isInstant = (value: unknown): boolean =>
+  typeof value === 'string' && Number.isFinite(Date.parse(value));
+const isTextOrNull = (value: unknown): boolean => value === null || typeof value === 'string';
+
+/** What is wrong with a curve of a record with these `columns` and `plots` plots; null, nothing. */
+function curveDamage(curve: Fields, columns: Fields, plots: number): string | null {
+  const { plot, label, channel, parent, units, shift, time, counts, look, recorded, data } = curve;
+  if (!Number.isInteger(plot) || Number(plot) < 0 || Number(plot) >= plots) {
+    return 'names a plot that is not in it';
+  }
+  if (typeof label !== 'string') return 'has no label';
+  if (![channel, parent, units].every(isTextOrNull)) return 'does not say what it shows';
+  if (!Number.isFinite(shift)) return 'has no time offset';
+  const instants = !isObject(time) ? [] : 'at' in time ? [time.at] : [time.from, time.to];
+  if (time !== null && !(instants.length > 0 && instants.every(isInstant))) {
+    return 'has a time that cannot be read';
+  }
+  if (!isObject(counts)) return 'does not say how many points it has';
+  if (
+    !isObject(look) ||
+    typeof look.color !== 'string' ||
+    typeof look.axis !== 'string' ||
+    (look.held !== undefined && !isInstant(look.held))
+  ) {
+    return 'does not say how it is drawn';
+  }
+  if (
+    recorded !== null &&
+    !(isObject(recorded) && typeof recorded.source === 'string' && isInstant(recorded.capturedAt))
+  ) {
+    return 'does not say which record it is from';
+  }
+  if (data === null) return null;
+  if (!isObject(data) || data.t === undefined || data.y === undefined) return 'has no data';
+  const used = Object.values(data).map((id) =>
+    typeof id === 'string' && Object.hasOwn(columns, id) ? columns[id] : undefined
+  );
+  if (!used.every(Array.isArray)) return 'names data that is not in it';
+  if (used.some((column) => column.length !== used[0].length)) return 'has data of unequal length';
+  return null;
+}
+
+/**
+ * Throws one sentence when a part of the record this page reads, beside the
+ * settings with their `plots` plots, does not have the form of a record.
+ */
+function checkRecord(record: object, plots: number): void {
+  const damaged = (what: string) => new Error(`This record is damaged: ${what}.`);
+  const { capturedAt, curves, columns, statistics } = record as Fields;
+  if (!isInstant(capturedAt)) throw damaged('it does not say when it was made');
+  if (!Array.isArray(curves)) throw damaged('it has no list of curves');
+  if (!isObject(columns)) throw damaged('it has no data');
+  if (!Array.isArray(statistics)) throw damaged('it has no list of statistics');
+  const ids = new Set<string>();
+  for (const curve of curves as unknown[]) {
+    if (!isObject(curve) || typeof curve.id !== 'string') throw damaged('a curve has no id');
+    if (ids.has(curve.id)) throw damaged(`two curves have the id ${curve.id}`);
+    ids.add(curve.id);
+    const wrong = curveDamage(curve, columns, plots);
+    if (wrong !== null) throw damaged(`curve ${curve.id} ${wrong}`);
+  }
+  for (const statistic of statistics as unknown[]) {
+    if (
+      !isObject(statistic) ||
+      ![statistic.curve, statistic.metric, statistic.text].every((t) => typeof t === 'string') ||
+      !(statistic.value === null || typeof statistic.value === 'number') ||
+      !(statistic.basis === 'capture' || statistic.basis === 'kept')
+    ) {
+      throw damaged('a statistic cannot be read');
+    }
+  }
+}
+
 /**
  * What the page shows of the record the host sent, given the page's own
  * `search`. Throws one sentence for the operator when the record is not one
@@ -55,6 +136,12 @@ export function openTrace(
   if (record.kind !== 'tool' || record.tool?.id !== 'trace') throw new Error(NOT_A_TRACE);
   // Only settings of a known version come here (`supportedTool`).
   const { plots, activePlotId, viewMode, plotViews } = readTraceSettings(record.tool.settings);
+  checkRecord(record, plots.length);
+  const whole = new Set(
+    record.curves
+      .filter((c) => showsAll(c, plotViews.get(plots[c.plot].id)!.window))
+      .map(({ id }) => id)
+  );
   // The window of its own that `plot` opens with, besides its range.
   const windows = new Map(
     plots.flatMap(({ id, xAxis }) => {
@@ -91,8 +178,8 @@ export function openTrace(
       ),
     },
     stored: {
-      statistics: record.statistics,
-      metrics: new Map(record.curves.map(({ id, plot }) => [id, plotMetrics(plots[plot] ?? {})])),
+      statistics: record.statistics.filter((s) => whole.has(s.curve)),
+      metrics: new Map(record.curves.map(({ id, plot }) => [id, plotMetrics(plots[plot])])),
     },
   };
 }
