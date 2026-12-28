@@ -43,6 +43,16 @@ import { capturePlotPng } from '../capturePlot';
 import { drawingThemeFor } from '../annotationTheme';
 import type { Captured, CaptureRequest } from '../record/messages';
 import { tracePart, tracePicture, type TraceShown } from './record/build';
+import {
+  clockPlot,
+  loadedCurves,
+  plotOverlay,
+  recordedEndMs,
+  shownRecorded,
+  unshifted,
+  type PlotOverlay,
+  type TraceRecorded,
+} from './record/overlay';
 import { useArchiveSeries, type ArchiveSeriesResult } from '../hooks/useArchiveSeries';
 import { useLiveSeries, type LiveSeriesResult } from '../hooks/useLiveSeries';
 import { archiveStore } from '../state/archiveStore';
@@ -271,9 +281,11 @@ export interface TraceTool {
 export interface TraceAppProps {
   /** Receives the page's tool once it is mounted; the same object for as long as it stays. */
   onTool?: (tool: TraceTool) => void;
+  /** What the page has of the record it was opened from, until a workspace is loaded over it. */
+  recorded?: TraceRecorded;
 }
 
-export function TraceApp({ onTool }: TraceAppProps) {
+export function TraceApp({ onTool, recorded: openedWith }: TraceAppProps) {
   // Opening state comes from the page query (the CANOPY workspace names PVs
   // and a range); without one Trace opens a single empty plot.
   const [initial] = useState(() => {
@@ -530,13 +542,22 @@ export function TraceApp({ onTool }: TraceAppProps) {
   // boundaries' resets), so a loaded workspace that reuses a plot id remounts
   // its charts instead of inheriting the outgoing workspace's chart state.
   const [workspaceGeneration, setWorkspaceGeneration] = useState(0);
+  // A loaded workspace may reuse the plot ids of the record.
+  const recorded = workspaceGeneration === 0 ? openedWith : undefined;
 
   // Per-plot "now". A following plot's anchor advances once per its refresh
   // interval; any other plot's anchor holds, which freezes its window. While
   // the embedding host hides Trace (and nothing is detached) every anchor
   // holds, so live re-renders neither slide a window nor refetch.
   const anyDetached = detachedPlotIds.length > 0 || (insight.open && insight.detached);
-  const clock = useAutoScrollTimers(plots, viewWindowByPlot, anyDetached);
+  // In a recorded view the axis holds, and the anchor is the present its live
+  // curves are shifted to (record/overlay.ts): it goes on also when panned.
+  const clockPlots = recorded === undefined ? plots : plots.map((p) => clockPlot(p, recorded));
+  const clockWindows =
+    recorded === undefined
+      ? viewWindowByPlot
+      : new Map([...viewWindowByPlot].filter(([id]) => recordedEndMs(recorded, id) === undefined));
+  const clock = useAutoScrollTimers(clockPlots, clockWindows, anyDetached);
 
   // Embedded: report plot 0's PVs and range to the host so a reload keeps them.
   useTraceStateOut(plots);
@@ -549,11 +570,16 @@ export function TraceApp({ onTool }: TraceAppProps) {
   // range at the plot's anchor. The archive and formula requests,
   // `statsWindowNs` and the Data Insight Tool read it. What the chart shows
   // (`displayWindowByPlotId`, below) also follows live samples past the anchor.
+  // It is at the curves' own time: where they are drawn shifted, not the axis's.
   const statsWindowByPlotId = new Map<string, TimeWindowNs>();
   for (const p of plots) {
+    const nowMs = clock.nowFor(p.id);
+    const recordEnd = recordedEndMs(recorded, p.id);
+    const onAxis =
+      fetchWindowByPlot.get(p.id) ?? resolveTimeWindow(p.xAxis, recordEnd ?? nowMs).window;
     statsWindowByPlotId.set(
       p.id,
-      fetchWindowByPlot.get(p.id) ?? resolveTimeWindow(p.xAxis, clock.nowFor(p.id)).window
+      recordEnd === undefined ? onAxis : unshifted(onAxis, Math.round(recordEnd - nowMs))
     );
   }
 
@@ -602,8 +628,9 @@ export function TraceApp({ onTool }: TraceAppProps) {
       return next;
     });
     // A follow-live stretch frame records the display window only; its one
-    // relative write happens on mouseup.
-    if (opts?.follow) return;
+    // relative write happens on mouseup. The axis of a recorded view follows
+    // nothing that would have to stop.
+    if (opts?.follow || recordedEndMs(recorded, plotId) !== undefined) return;
     // The first manual frame on a following plot freezes it where its axis
     // ends, so no tick or live batch slides the axis under the gesture.
     const plot = plots.find((p) => p.id === plotId);
@@ -675,6 +702,8 @@ export function TraceApp({ onTool }: TraceAppProps) {
   // following plot the newest live sample past it. The chart draws to this,
   // and stopping Autoscroll or a pan freezes the plot here, so both agree.
   const axisEndFor = (plotId: string): number => {
+    const recordEnd = recordedEndMs(recorded, plotId);
+    if (recordEnd !== undefined) return recordEnd;
     const plot = plots.find((p) => p.id === plotId);
     const anchorMs = clock.nowFor(plotId);
     if (!plot) return anchorMs;
@@ -683,7 +712,11 @@ export function TraceApp({ onTool }: TraceAppProps) {
   };
   const followingFor = (plotId: string): boolean => {
     const plot = plots.find((p) => p.id === plotId);
-    return plot !== undefined && isFollowing(plot, viewWindowByPlot);
+    return (
+      plot !== undefined &&
+      recordedEndMs(recorded, plotId) === undefined &&
+      isFollowing(plot, viewWindowByPlot)
+    );
   };
 
   // Each plot's display window, what its chart shows: the gesture-written
@@ -695,6 +728,18 @@ export function TraceApp({ onTool }: TraceAppProps) {
       p.id,
       viewWindowByPlot.get(p.id) ?? resolveTimeWindow(p.xAxis, axisEndFor(p.id)).window
     );
+  }
+
+  // What each plot draws of the record, beside its live curves.
+  const overlayByPlotId = new Map<string, PlotOverlay>();
+  for (const p of recorded === undefined ? [] : plots) {
+    const live = liveResultsByPlot.get(p.id) ?? NO_LIVE_MAP;
+    const overlay = plotOverlay(recorded, p, {
+      endMs: axisEndFor(p.id),
+      presentMs: followingEndMs(clockPlot(p, recorded), clock.nowFor(p.id), live),
+      window: displayWindowByPlotId.get(p.id)!,
+    });
+    if (overlay !== undefined) overlayByPlotId.set(p.id, overlay);
   }
 
   // When a following plot stops following, pin its anchor where its axis ends
@@ -783,12 +828,15 @@ export function TraceApp({ onTool }: TraceAppProps) {
       <RangeControls
         xAxis={plot.xAxis}
         viewWindowNs={displayWindowByPlotId.get(plot.id)}
-        results={{
-          archive: archiveResultsByPlot.get(plot.id),
-          live: liveResultsByPlot.get(plot.id),
-          formula: formulaResultsByPlot.get(plot.id),
-        }}
-        visibleTraceIds={plot.traces.filter((t) => t.visible).map((t) => t.id)}
+        {...loadedCurves(
+          {
+            plot,
+            archiveResults: archiveResultsByPlot.get(plot.id) ?? NO_ARCHIVE,
+            liveResults: liveResultsByPlot.get(plot.id) ?? NO_LIVE,
+            formulaResults: formulaResultsByPlot.get(plot.id) ?? NO_FORMULA,
+          },
+          overlayByPlotId.get(plot.id)
+        )}
         getLastRelativeSpan={() => lastRelativeSpanFor(plot.id)}
         onApplyXAxis={(x) => handleApplyXAxis(plot.id, x)}
       />
@@ -822,7 +870,12 @@ export function TraceApp({ onTool }: TraceAppProps) {
     const theme = drawingThemeFor(colorMode);
     const axisEnds = new Map(plots.map((p) => [p.id, axisEndFor(p.id)]));
     shownRef.current = {
-      mode: plots.some((p) => followingFor(p.id)) ? 'live' : 'paused',
+      mode:
+        recorded?.show === 'recorded'
+          ? 'recorded'
+          : plots.some((p) => followingFor(p.id))
+            ? 'live'
+            : 'paused',
       settings: {
         theme: colorMode,
         plots,
@@ -842,11 +895,21 @@ export function TraceApp({ onTool }: TraceAppProps) {
           viewWindow: displayWindowByPlotId.get(plot.id)!,
           endMs: axisEnds.get(plot.id),
           focusedTraceId: focusedTraceByPlot.get(plot.id),
+          overlay: overlayByPlotId.get(plot.id),
         },
+        shift: overlayByPlotId.get(plot.id)?.shift,
         statsWindow: statsWindowByPlotId.get(plot.id)!,
         following: followingFor(plot.id),
         detached: detachedPlotIds.includes(plot.id),
       })),
+      ...(recorded === undefined
+        ? {}
+        : {
+            recorded: shownRecorded(
+              recorded,
+              plots.map((p) => overlayByPlotId.get(p.id))
+            ),
+          }),
     };
   });
   const [recordTool] = useState<TraceTool>(() => ({
@@ -1316,6 +1379,8 @@ export function TraceApp({ onTool }: TraceAppProps) {
       liveResults: liveResultsByPlot.get(plot.id) ?? NO_LIVE,
       formulaResults: formulaResultsByPlot.get(plot.id) ?? NO_FORMULA,
       theme: chartTheme,
+      endMs: overlayByPlotId.get(plot.id)?.endMs,
+      overlay: overlayByPlotId.get(plot.id),
     }),
     inspect: (traceId) => openInsight(traceId),
     createFormula: (traceId) => createFormulaFromTrace(traceId),
@@ -1437,7 +1502,12 @@ export function TraceApp({ onTool }: TraceAppProps) {
             archiveResultsByPlot,
             liveResultsByPlot,
             formulaResultsByPlot,
-            cursorOf: (id) => cursorTimes.get(id),
+            // The menu reads the live curves at their own time.
+            cursorOf: (id) => {
+              const onAxis = cursorTimes.get(id);
+              const shiftMs = (overlayByPlotId.get(id)?.shift ?? 0) * 1000;
+              return onAxis === undefined ? undefined : onAxis - shiftMs;
+            },
             // Move to plot runs the same move as a drop on a tab or cell.
             moveToPlot: (id, plotId) => definition.binding.ops.drop?.(id, plotId),
           }}
@@ -1468,6 +1538,7 @@ export function TraceApp({ onTool }: TraceAppProps) {
                   displayWindowByPlotId={displayWindowByPlotId}
                   axisEndFor={axisEndFor}
                   followingFor={followingFor}
+                  overlayByPlotId={overlayByPlotId}
                   onUpdateAxis={updateAxisInPlot}
                   onApplyXAxis={handleApplyXAxis}
                   lastRelativeSpanFor={lastRelativeSpanFor}
@@ -1608,6 +1679,7 @@ export function TraceApp({ onTool }: TraceAppProps) {
                       viewWindowNs={displayWindowByPlotId.get(plot.id)}
                       endMs={axisEndFor(plot.id)}
                       following={followingFor(plot.id)}
+                      overlay={overlayByPlotId.get(plot.id)}
                       statsWindowNs={statsWindowByPlotId.get(plot.id)}
                       onUpdateAxis={(id, u) => updateAxisInPlot(plot.id, id, u)}
                       // eslint-disable-next-line react-hooks/refs -- ref is written on the chart's finished event, not during render
@@ -1725,6 +1797,7 @@ export function TraceApp({ onTool }: TraceAppProps) {
                     viewWindowNs={displayWindowByPlotId.get(plot.id)}
                     endMs={axisEndFor(plot.id)}
                     following={followingFor(plot.id)}
+                    overlay={overlayByPlotId.get(plot.id)}
                     statsWindowNs={statsWindowByPlotId.get(plot.id)}
                     onUpdateAxis={(id, u) => updateAxisInPlot(plot.id, id, u)}
                     onAxisRangesChange={(r) => handleAxisRangesChange(plot.id, r)}

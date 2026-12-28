@@ -38,6 +38,13 @@ import { axisTitle } from '../embed/plotConfig';
 import { traceLabel } from '../traceLabel';
 import { AXIS_OFFSET } from './axisHitTest';
 import {
+  overlaidPlot,
+  shiftText,
+  utcText,
+  withoutRecordedGaps,
+  type PlotOverlay,
+} from './record/overlay';
+import {
   effectiveRulers,
   rulerSettings,
   type RulerSettings,
@@ -419,6 +426,13 @@ export interface PlotOptionInput {
    * (`plotLayout`'s `railRight`); absent (the Code tab, no rail) is 0.
    */
   railRight?: number;
+  /**
+   * The recorded curves drawn beside the plot's own, and the time offset of
+   * those (record/overlay.ts). The plot and the results above stay without
+   * them; `traceData` and `samples` are of the plot as it is drawn. Absent,
+   * the plot has live curves only, at their own times.
+   */
+  overlay?: PlotOverlay;
 }
 
 /**
@@ -634,10 +648,11 @@ function seriesData(
  * this, so what the Code tab prints is what the chart draws.
  */
 export function buildPlotOption({
-  plot,
-  archiveResults,
-  liveResults,
-  formulaResults,
+  plot: ownPlot,
+  archiveResults: ownArchive,
+  liveResults: ownLive,
+  formulaResults: ownFormula,
+  overlay,
   theme,
   fontFamily,
   viewWindow,
@@ -649,6 +664,16 @@ export function buildPlotOption({
   legend,
   railRight = 0,
 }: PlotOptionInput) {
+  const drawnPlot = overlaidPlot(
+    {
+      plot: ownPlot,
+      archiveResults: ownArchive,
+      liveResults: ownLive,
+      formulaResults: ownFormula,
+    },
+    overlay
+  );
+  const { plot, archiveResults, liveResults, formulaResults, curves: overlaid } = drawnPlot;
   const visibleAxes = plot.axes.filter((a) => a.visible);
   const visibleTraces = plot.traces.filter((t) => t.visible);
   const labels = new Map(plot.traces.map((t) => [t.id, traceLabel(t, plot.traces)]));
@@ -688,7 +713,10 @@ export function buildPlotOption({
     precomputed ?? computeTraceData(plot.traces, archiveResults, liveResults, formulaResults);
   const samples =
     precomputedSamples ??
-    computeTraceSamples(plot.traces, archiveResults, liveResults, formulaResults);
+    withoutRecordedGaps(
+      computeTraceSamples(plot.traces, archiveResults, liveResults, formulaResults),
+      drawnPlot
+    );
 
   // Order traces by axis (in panel order) then by their position within each
   // axis. Earlier axis / earlier trace draws on top — assign higher `z` values
@@ -879,6 +907,8 @@ export function buildPlotOption({
         const series: Record<string, unknown>[] = [];
 
         // Min/max band, drawn as two stacked area series so ECharts fills between them.
+        // `stackStrategy: 'all'`: by default ECharts adds up only values of one
+        // sign, and the height on a minimum below zero would start at zero.
         // Keep the previous band rendered while a fetch is in flight (status may
         // be 'loading') so the band doesn't disappear during panning/zooming.
         if (
@@ -899,6 +929,7 @@ export function buildPlotOption({
             yAxisIndex,
             data: seriesData(bandData.min, step, cut),
             stack: stackId,
+            stackStrategy: 'all',
             lineStyle: { opacity: 0 },
             areaStyle: { opacity: 0 },
             symbol: 'none',
@@ -917,6 +948,7 @@ export function buildPlotOption({
             yAxisIndex,
             data: seriesData(bandData.max, step, cut),
             stack: stackId,
+            stackStrategy: 'all',
             lineStyle: { opacity: 0 },
             areaStyle: { color: trace.color, opacity: dim(trace, 0.18) },
             symbol: 'none',
@@ -1020,9 +1052,11 @@ export function buildPlotOption({
           // the curve ends INVALID (traceGaps.ts). The x axis spans
           // exactly the window, so the line's two ends are its whole data.
           const last = extensionAnchor(trace, drawn, archive, liveResults.get(trace.id));
-          if (last && last[0] < xAxisMax) {
+          // Beside recorded curves it also ends where the period does.
+          const endTime = Math.min(xAxisMax, overlaid.get(trace.id)?.endMs ?? xAxisMax);
+          if (last && last[0] < endTime && endTime > xAxisMin) {
             const startTime = Math.max(last[0], xAxisMin);
-            const data = new Float64Array([startTime, last[1], xAxisMax, last[1]]);
+            const data = new Float64Array([startTime, last[1], endTime, last[1]]);
             series.push({
               id: `${trace.id}-extension`,
               name: `${trace.displayName} (extension)`,
@@ -1116,19 +1150,25 @@ export function buildPlotOption({
               ? ` ${sample.severity}`
               : '';
           // A held value was not measured where it is drawn from (the window
-          // start): it reads with its sample's own time, not an offset.
-          const when = !sample
+          // start): it reads with its sample's own time, not an offset. So does
+          // a sample of a curve drawn at another time, which names that shift.
+          const shiftMs = overlaid.get(trace.id)?.shiftMs ?? 0;
+          const at = !sample
             ? ''
             : sample.heldFrom !== undefined
-              ? lastArchivedText(sample.heldFrom, Date.now())
-              : formatTimeOffset(sample.time - cursorMs);
+              ? lastArchivedText(sample.heldFrom - shiftMs, Date.now())
+              : shiftMs !== 0
+                ? `${utcText(sample.time - shiftMs)} UTC`
+                : formatTimeOffset(sample.time - cursorMs);
+          const when = shiftMs === 0 ? at : `${at}, ${shiftText(shiftMs)}`;
           const valueCell = sample
             ? `${escapeHtml(formatValue(sample.value))}${severity} <span style="color:${theme.tooltipMuted}">(${when})</span>`
             : `<span style="color:${theme.tooltipMuted}">no data</span>`;
           // The tooltip is HTML: escape the label (PV names and display names are
           // user text) and the value, name only a known severity, and use the
           // color only when it is a plain color literal.
-          const label = escapeHtml(labels.get(trace.id) ?? '');
+          const name = overlaid.get(trace.id)?.name ?? labels.get(trace.id) ?? '';
+          const label = escapeHtml(name);
           const swatch = isColorLiteral(trace.color) ? ` style="color:${trace.color}"` : '';
           lines.push(`<span${swatch}>${label}</span>: ${valueCell}`);
         }
@@ -1172,8 +1212,8 @@ export type PlotOption = ReturnType<typeof buildPlotOption>;
  */
 export function notArchivedPvs(
   plot: Plot,
-  archiveResults: Map<string, ArchiveSeriesResult>,
-  liveResults: Map<string, LiveSeriesResult>
+  archiveResults: ReadonlyMap<string, ArchiveSeriesResult>,
+  liveResults: ReadonlyMap<string, LiveSeriesResult>
 ): { pv: string; notice: string }[] {
   const visible = plot.traces.filter((t) => t.visible);
   if (visible.length === 0) return [];

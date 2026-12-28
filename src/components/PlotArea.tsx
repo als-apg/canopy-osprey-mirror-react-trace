@@ -119,6 +119,12 @@ import {
   type GridBand,
 } from './axisHitTest';
 import { drawnTraces, focusedTrace, rulerSettings } from './effectiveRulers';
+import {
+  loadedCurves,
+  overlaidPlot,
+  withoutRecordedGaps,
+  type PlotOverlay,
+} from './record/overlay';
 import { extensionAnchor } from './traceGaps';
 import {
   notArchivedPvs,
@@ -221,6 +227,8 @@ interface PlotAreaProps extends AnnotationChannel {
   axisEndFor?: (plotId: string) => number;
   /** Whether each plot tracks "now" (TraceApp's `followingFor`, see isFollowing). */
   followingFor?: (plotId: string) => boolean;
+  /** What each plot draws of a record; a plot absent from it has live curves only. */
+  overlayByPlotId?: ReadonlyMap<string, PlotOverlay>;
   onAxisRangesChange?: (plotId: string, ranges: Map<string, [number, number]>) => void;
   /** Commits a per-axis min/max (or autoScale flip) from a direct axis pan/zoom. */
   onUpdateAxis?: (plotId: string, axisId: string, updates: Partial<Axis>) => void;
@@ -382,6 +390,11 @@ interface SinglePlotProps {
    * `viewWindowNs` is the configured range ending at the scrolled instant.
    */
   following?: boolean;
+  /**
+   * The recorded curves drawn beside the plot's own, and the time offset of
+   * those. The window and `endMs` are on the axis; the results are not moved.
+   */
+  overlay?: PlotOverlay;
   /** The resolved window the statistics are computed over (PlotWithStatistics). */
   statsWindowNs?: TimeWindowNs;
   onAxisRangesChange?: (ranges: Map<string, [number, number]>) => void;
@@ -451,10 +464,11 @@ interface SinglePlotProps {
 export type { OverlayHandle };
 
 export function SinglePlot({
-  plot,
-  archiveResults,
-  liveResults,
-  formulaResults,
+  plot: ownPlot,
+  archiveResults: ownArchive,
+  liveResults: ownLive,
+  formulaResults: ownFormula,
+  overlay,
   viewWindowNs: viewWindowProp,
   endMs,
   following = false,
@@ -477,6 +491,18 @@ export function SinglePlot({
   onFocusTrace,
   plotIndex,
 }: SinglePlotProps) {
+  // The plot as it is drawn: every curve on the time axis, with the recorded
+  // ones after its own. Without a record it is the plot itself.
+  const drawnPlot = overlaidPlot(
+    {
+      plot: ownPlot,
+      archiveResults: ownArchive,
+      liveResults: ownLive,
+      formulaResults: ownFormula,
+    },
+    overlay
+  );
+  const { plot, archiveResults, liveResults, formulaResults } = drawnPlot;
   // The canopy-charts theme of the current canopy-shell colour mode, with
   // the drawing colours layered on (annotationTheme.ts).
   const { colorMode } = useColorMode();
@@ -509,7 +535,11 @@ export function SinglePlot({
   // drawing overlay instead of recomputed on every render; the samples feed the
   // tooltip and the INVALID markers.
   const traceData = useTraceData(plot.traces, archiveResults, liveResults, formulaResults);
-  const samples = useTraceSamples(plot.traces, archiveResults, liveResults, formulaResults);
+  const allSamples = useTraceSamples(plot.traces, archiveResults, liveResults, formulaResults);
+  const samples = useMemo(
+    () => withoutRecordedGaps(allSamples, drawnPlot),
+    [allSamples, drawnPlot]
+  );
   // The overlay's curves (magnet candidates, the measure's adopted curve, the
   // style panel's curve colours) and the binned-archive facts its measure
   // card reads.
@@ -1309,10 +1339,11 @@ export function SinglePlot({
   });
 
   const built = buildPlotOption({
-    plot,
-    archiveResults,
-    liveResults,
-    formulaResults,
+    plot: ownPlot,
+    archiveResults: ownArchive,
+    liveResults: ownLive,
+    formulaResults: ownFormula,
+    overlay,
     theme,
     fontFamily: chartFontFamily,
     legend: legendBox,
@@ -1346,7 +1377,7 @@ export function SinglePlot({
   useDrawingPlotMenu(menuHost, {
     point: (p) =>
       tracePointMenu(p, {
-        plot,
+        plot: ownPlot,
         window: viewWindowNs,
         colorMode,
         drawingsHidden: annotationsHidden === true,
@@ -1355,11 +1386,13 @@ export function SinglePlot({
         traceData,
       }),
   });
-  // A right-click on a legend entry: that curve's menu.
+  // A right-click on a legend entry: that curve's menu. A recorded curve is not
+  // one of the plot's own and has none.
+  const hasMenu = (id: string) => ownPlot.traces.some((t) => t.id === id);
   const menus = useContextMenu();
   const onLegend = (name: string, e: MouseEvent): boolean => {
     const trace = plot.traces.find((t) => traceLabel(t, plot.traces) === name);
-    if (menus === null || trace === undefined) return false;
+    if (menus === null || trace === undefined || !hasMenu(trace.id)) return false;
     return menus.openSignals([trace.id], {
       x: e.clientX,
       y: e.clientY,
@@ -1391,6 +1424,7 @@ export function SinglePlot({
       focusedId={focusedTrace(plot, focusedTraceId)?.id}
       onFocus={onFocusTrace}
       onMenu={(id, e) => {
+        if (!hasMenu(id)) return;
         const opened = menus?.openSignals([id], {
           x: e.clientX,
           y: e.clientY,
@@ -1652,6 +1686,7 @@ export function PlotArea({
   displayWindowByPlotId,
   axisEndFor,
   followingFor,
+  overlayByPlotId,
   onAxisRangesChange,
   onUpdateAxis,
   onApplyXAxis,
@@ -1676,12 +1711,15 @@ export function PlotArea({
       <RangeControls
         xAxis={plot.xAxis}
         viewWindowNs={displayWindowByPlotId.get(plot.id)}
-        results={{
-          archive: archiveResultsByPlot.get(plot.id),
-          live: liveResultsByPlot.get(plot.id),
-          formula: formulaResultsByPlot.get(plot.id),
-        }}
-        visibleTraceIds={plot.traces.filter((t) => t.visible).map((t) => t.id)}
+        {...loadedCurves(
+          {
+            plot,
+            archiveResults: archiveResultsByPlot.get(plot.id) ?? EMPTY_RESULTS,
+            liveResults: liveResultsByPlot.get(plot.id) ?? EMPTY_LIVE_RESULTS,
+            formulaResults: formulaResultsByPlot.get(plot.id) ?? EMPTY_FORMULA_RESULTS,
+          },
+          overlayByPlotId?.get(plot.id)
+        )}
         getLastRelativeSpan={lastRelativeSpanFor ? () => lastRelativeSpanFor(plot.id) : undefined}
         onApplyXAxis={onApplyXAxis ? (x) => onApplyXAxis(plot.id, x) : undefined}
       />
@@ -1824,6 +1862,7 @@ export function PlotArea({
                 viewWindowNs={displayWindowByPlotId.get(activePlot.id)}
                 endMs={axisEndFor?.(activePlot.id)}
                 following={followingFor?.(activePlot.id)}
+                overlay={overlayByPlotId?.get(activePlot.id)}
                 statsWindowNs={statsWindowByPlotId?.get(activePlot.id)}
                 onAxisRangesChange={
                   onAxisRangesChange ? (r) => onAxisRangesChange(activePlot.id, r) : undefined
@@ -1919,6 +1958,7 @@ export function PlotArea({
                       viewWindowNs={displayWindowByPlotId.get(plot.id)}
                       endMs={axisEndFor?.(plot.id)}
                       following={followingFor?.(plot.id)}
+                      overlay={overlayByPlotId?.get(plot.id)}
                       statsWindowNs={statsWindowByPlotId?.get(plot.id)}
                       onAxisRangesChange={
                         onAxisRangesChange ? (r) => onAxisRangesChange(plot.id, r) : undefined
