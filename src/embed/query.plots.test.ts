@@ -107,6 +107,17 @@ describe('plots=', () => {
     expect(warn).toHaveBeenCalled();
   });
 
+  it.each([{ range: { toString: 1 } }, { range: ['-2h'] }, { range: 5 }])(
+    'gives an entry whose range is no text the default range: %j',
+    (entry) => {
+      const warn = silenceWarn();
+      const read = parseTraceQuery(`pv=X:A&plots=${json({ v: 1, plots: [entry] })}`);
+      expect(read.pvs).toEqual(['X:A']);
+      expect(read.plots).toEqual([{ pvs: [], xAxis: { timeRange: '-1h' } }]);
+      expect(warn).toHaveBeenCalledTimes(1);
+    }
+  );
+
   it('opens no more plots than a page can show, with two warnings for all of them', () => {
     const warn = silenceWarn();
     const plots = Array.from({ length: 1500 }, () => 0);

@@ -265,7 +265,7 @@ function readPlotEntry(raw: unknown, index: number, noNames: number[]): TraceQue
   const xAxis =
     entry.range === undefined
       ? defaultXAxis()
-      : readRange(String(entry.range), text(entry.from), text(entry.to));
+      : readRange(text(entry.range) ?? '', text(entry.from), text(entry.to));
   const plot = isRecord(entry.plot)
     ? readPlotConfig({ v: PLOT_CONFIG_VERSION, ...entry.plot }, `config of plot ${index}`)
     : null;
