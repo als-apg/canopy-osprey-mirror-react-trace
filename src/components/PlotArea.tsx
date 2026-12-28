@@ -97,9 +97,12 @@ import { useStatistics } from '../statistics/useStatistics';
 import {
   frameClockMs,
   plotMetrics,
+  recordedStatistics,
   TRACE_METRICS,
   traceStatFrame,
   traceUnitOf,
+  type RecordedStatistics,
+  type StoredStatistics,
 } from '../tools/trace/metrics';
 import {
   bandAt,
@@ -229,6 +232,8 @@ interface PlotAreaProps extends AnnotationChannel {
   followingFor?: (plotId: string) => boolean;
   /** What each plot draws of a record; a plot absent from it has live curves only. */
   overlayByPlotId?: ReadonlyMap<string, PlotOverlay>;
+  /** The statistics the record holds, for the curves of `overlayByPlotId`. */
+  storedStatistics?: StoredStatistics;
   onAxisRangesChange?: (plotId: string, ranges: Map<string, [number, number]>) => void;
   /** Commits a per-axis min/max (or autoScale flip) from a direct axis pan/zoom. */
   onUpdateAxis?: (plotId: string, axisId: string, updates: Partial<Axis>) => void;
@@ -395,6 +400,8 @@ interface SinglePlotProps {
    * those. The window and `endMs` are on the axis; the results are not moved.
    */
   overlay?: PlotOverlay;
+  /** The statistics the record holds of the curves in `overlay` (PlotWithStatistics). */
+  storedStatistics?: StoredStatistics;
   /** The resolved window the statistics are computed over (PlotWithStatistics). */
   statsWindowNs?: TimeWindowNs;
   onAxisRangesChange?: (ranges: Map<string, [number, number]>) => void;
@@ -1587,6 +1594,55 @@ export function SinglePlot({
   );
 }
 
+const BASIS_TEXT = { capture: 'from the capture', kept: 'from kept points' } as const;
+
+/** The statistics of the recorded curves, each with what it was computed from. */
+function RecordedReadout({ rows }: { rows: readonly RecordedStatistics[] }) {
+  if (rows.length === 0 || rows[0].cells.length === 0) return null;
+  return (
+    <section
+      className="stats-panel"
+      aria-label="Statistics of recorded curves"
+      data-testid="trace-recorded-statistics"
+    >
+      <div className="stats-readout">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Recorded curve</th>
+              {rows[0].cells.map(({ metric }, k) => (
+                <th key={k} scope="col">
+                  {metric}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ curve, label, color, cells }) => (
+              <tr key={curve}>
+                <th scope="row">
+                  <span className="stats-readout__swatch" style={{ color }} aria-hidden="true">
+                    ●{' '}
+                  </span>
+                  {label}
+                </th>
+                {cells.map(({ text, basis }, k) => (
+                  <td key={k} data-basis={basis}>
+                    {text}{' '}
+                    <span style={{ display: 'block', color: 'var(--cds-text-secondary)' }}>
+                      {BASIS_TEXT[basis]}
+                    </span>
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
 /**
  * A plot with its statistics panel docked underneath: the
  * chart fills the stage, the panel (when the plot's Show statistics is on)
@@ -1596,6 +1652,7 @@ export function SinglePlot({
  * newest sample. The window's bounds must be stable between frames: one
  * resolved from the clock on every render would make a new frame each time
  * and the statistics hook's render-phase update would chase it.
+ * The recorded curves have a table of their own, for the window the chart shows.
  */
 export function PlotWithStatistics(props: SinglePlotProps) {
   const {
@@ -1605,8 +1662,14 @@ export function PlotWithStatistics(props: SinglePlotProps) {
     formulaResults,
     viewWindowNs,
     statsWindowNs,
+    storedStatistics,
     ...rest
   } = props;
+  const { overlay } = rest;
+  const recorded =
+    overlay === undefined || viewWindowNs === undefined || storedStatistics === undefined
+      ? []
+      : recordedStatistics(plot, overlay.curves, viewWindowNs, storedStatistics);
   const theme = useChartTheme();
   const metrics = useMemo(() => plotMetrics(plot), [plot]);
   const window =
@@ -1658,6 +1721,7 @@ export function PlotWithStatistics(props: SinglePlotProps) {
         distribution={plot.showDist === true}
         frame={frame}
       />
+      <RecordedReadout rows={recorded} />
     </div>
   );
 }
@@ -1687,6 +1751,7 @@ export function PlotArea({
   axisEndFor,
   followingFor,
   overlayByPlotId,
+  storedStatistics,
   onAxisRangesChange,
   onUpdateAxis,
   onApplyXAxis,
@@ -1863,6 +1928,7 @@ export function PlotArea({
                 endMs={axisEndFor?.(activePlot.id)}
                 following={followingFor?.(activePlot.id)}
                 overlay={overlayByPlotId?.get(activePlot.id)}
+                storedStatistics={storedStatistics}
                 statsWindowNs={statsWindowByPlotId?.get(activePlot.id)}
                 onAxisRangesChange={
                   onAxisRangesChange ? (r) => onAxisRangesChange(activePlot.id, r) : undefined
@@ -1959,6 +2025,7 @@ export function PlotArea({
                       endMs={axisEndFor?.(plot.id)}
                       following={followingFor?.(plot.id)}
                       overlay={overlayByPlotId?.get(plot.id)}
+                      storedStatistics={storedStatistics}
                       statsWindowNs={statsWindowByPlotId?.get(plot.id)}
                       onAxisRangesChange={
                         onAxisRangesChange ? (r) => onAxisRangesChange(plot.id, r) : undefined

@@ -402,6 +402,24 @@ Click the E-Log icon in the actions bar (++cmd+e++ / ++ctrl+e++) to post the plo
 
 ---
 
+## Open a View From the Logbook { #recorded-views }
+
+When Trace runs in a workspace that logs views, such as CANOPY, a logbook entry can hold a record of every plot: its settings and drawings, and the curves as they were drawn. There are two ways to open it.
+
+- **Show recorded** draws the curves of the record and loads nothing, so it needs no machine and no archive. Add a trace to compare: its present is laid over the end of the recorded period, also when it is a PV that was recorded.
+- **Reopen live** opens the same plots and loads their data again. A fixed time range loads the same period; a relative one, such as the last hour, shows the present. Traces that were already recorded when the view was logged come back from the record, moved to end where the plot ends.
+
+A line above the plots gives the time of the recorded data. In the legend and the tooltip every recorded or moved trace has its own time, and a moved one says by how much, for example **shifted by −7 d**. The time axis is right only for the traces that are not moved.
+
+With **Show statistics** on, recorded traces have a table of their own, and each number says where it is from:
+
+- **from the capture**: computed from the full data when the view was logged.
+- **from kept points**: computed now, from the points in the record, which can be fewer than were drawn. You see this after you zoom in or for a metric that was not shown in the logged view. A metric that compares traces (`y1`, `y2`, …) reads "–".
+
+Log the view again and each recorded trace keeps its time and the entry it came from. If an edit cannot be kept when the tab reloads, a second line above the plots says what will be lost.
+
+---
+
 ## Keyboard Shortcuts
 
 | Action                 | macOS        | Windows / Linux |
