@@ -112,7 +112,7 @@ lists (Trace: **Add formula**, **Add axis**).
 
 ## Embedding in a host { #embedding }
 
-A host page can embed a tool in an iframe of the same origin. Four query keys
+A host page can embed a tool in an iframe of the same origin. Five query keys
 on the iframe's URL tell the tool how it is embedded; the tool reads them once
 when it loads:
 
@@ -139,28 +139,35 @@ when it loads:
   host stacks several tool frames in a page that scrolls. A trackpad pinch
   still zooms. Without the key the wheel zooms as described in
   [Drawing](drawing-tools.md).
+- `fromrecord=1` (only together with `embedded=true`): the host opens a
+  recorded view. The tool draws nothing and connects to nothing until
+  `canopy:tool-open` brings the record.
 
 In a short tile the drawing rail wraps onto more columns instead of leaving
 the plot ([Drawing](drawing-tools.md#drawing)). When you want the whole width
 for the plot, hide the rail in the link
 ([Hiding the rail](drawing-tools.md#hiding-the-rail)).
 
-The tool and the host talk through ten messages. Every message is posted
+The tool and the host talk through fourteen messages. Every message is posted
 with `postMessage` at the page's own origin, and the tool accepts a message
 only when it comes from `window.parent` at that same origin.
 
-| Type                      | Direction   | When                                                                        | Payload                                                                                                    |
-| ------------------------- | ----------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `canopy:quick-open`       | tool → host | `embedded=true`: ++ctrl+k++ / ++cmd+k++ outside a text field                | none                                                                                                       |
-| `canopy:save-view`        | tool → host | `hostbar=1`: ++ctrl+s++ / ++cmd+s++, even in a text field                   | none                                                                                                       |
-| `canopy:tool-actions`     | tool → host | `hostbar=1`: on load and whenever an action changes                         | `version: 1`; `state` (optional one-line state, e.g. `2 curves · live`); `actions`; `links: {docs?, bug?}` |
-| `canopy:tool-invoke`      | host → tool | `hostbar=1`: the operator picks a reported entry                            | `id`                                                                                                       |
-| `canopy:trace-ready`      | tool → host | `embedded=true`: once, when the tool listens                                | none                                                                                                       |
-| `canopy:trace-visibility` | host → tool | `embedded=true`: the host shows or hides the tool; hidden, it stops polling | `visible` (boolean)                                                                                        |
-| `canopy:trace-theme`      | host → tool | `embedded=true`: after `canopy:trace-ready` and when the host theme changes | `mode` (`light` or `dark`); `theme` (optional host theme id, ignored when invalid); `series` (optional)    |
-| `canopy:trace-query`      | tool → host | `embedded=true`: 500 ms after the last change to Trace's first plot         | `query` (Trace's link query, no leading `?`)                                                               |
-| `canopy:trace-open`       | tool → host | `embedded=true`: the operator opens another tool                            | `tool` (registry id); `query` (that tool's query, no leading `?`)                                          |
-| `canopy:waveform-frames`  | host → tool | `embedded=true`, Waveform only: the host has a new frame of a host curve    | `frames`: a list of `{id, values, unit?}` ([Curves from the host page](waveform.md#host-curves))           |
+| Type                      | Direction   | When                                                                        | Payload                                                                                                             |
+| ------------------------- | ----------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `canopy:quick-open`       | tool → host | `embedded=true`: ++ctrl+k++ / ++cmd+k++ outside a text field                | none                                                                                                                |
+| `canopy:save-view`        | tool → host | `hostbar=1`: ++ctrl+s++ / ++cmd+s++, even in a text field                   | none                                                                                                                |
+| `canopy:tool-actions`     | tool → host | `hostbar=1`: on load and whenever an action changes                         | `version: 1`; `state` (optional one-line state, e.g. `2 curves · live`); `actions`; `links: {docs?, bug?}`          |
+| `canopy:tool-invoke`      | host → tool | `hostbar=1`: the operator picks a reported entry                            | `id`                                                                                                                |
+| `canopy:trace-ready`      | tool → host | `embedded=true`: once, when the tool listens                                | none                                                                                                                |
+| `canopy:trace-visibility` | host → tool | `embedded=true`: the host shows or hides the tool; hidden, it stops polling | `visible` (boolean)                                                                                                 |
+| `canopy:trace-theme`      | host → tool | `embedded=true`: after `canopy:trace-ready` and when the host theme changes | `mode` (`light` or `dark`); `theme` (optional host theme id, ignored when invalid); `series` (optional)             |
+| `canopy:trace-query`      | tool → host | `embedded=true`: 500 ms after the last change to Trace's first plot         | `query` (Trace's link query, no leading `?`); `live` (boolean, only with `fromrecord=1`: the view has a live curve) |
+| `canopy:trace-open`       | tool → host | `embedded=true`: the operator opens another tool                            | `tool` (registry id); `query` (that tool's query, no leading `?`)                                                   |
+| `canopy:waveform-frames`  | host → tool | `embedded=true`, Waveform only: the host has a new frame of a host curve    | `frames`: a list of `{id, values, unit?}` ([Curves from the host page](waveform.md#host-curves))                    |
+| `canopy:tool-capture`     | host → tool | `embedded=true`: the host records what the tool shows                       | `version: 1`; `id`; `maxBytes` (the most `part` may take as compact UTF-8 JSON)                                     |
+| `canopy:tool-captured`    | tool → host | the answer to `canopy:tool-capture`                                         | `version: 1`; `id`; `part` (the tool's fields of the record) and `image` (a PNG `Blob`), or `error`                 |
+| `canopy:tool-open`        | host → tool | `fromrecord=1`: after `canopy:trace-ready`                                  | `version: 1`; `id`; `show` (`live` or `recorded`); `source` (`<n>-<entry id>`, names the record); `record`          |
+| `canopy:tool-opened`      | tool → host | the answer to `canopy:tool-open`                                            | `version: 1`; `id`; `linkable`, `query` and `live`, or `error`                                                      |
 
 `series` of `canopy:trace-theme` carries the host theme's chart colours:
 `{light: [...], dark: [...]}`, two lists of colour literals (hex, `rgb()` or
@@ -172,6 +179,14 @@ does not fit this form is ignored. The lists arrive only with the message, so
 the first paint uses Trace's default colours until the host replies to
 `canopy:trace-ready`. The recolouring changes nothing in Trace's link query,
 so no `canopy:trace-query` follows it.
+
+The host chooses the `id` of `canopy:tool-capture` and `canopy:tool-open`, and
+the answer repeats it. `error` is one sentence for the operator; the tool also
+sends it for a `version` it does not know. A request that arrives before the
+tool is drawn is answered once it is. In `canopy:tool-opened`, `query` is the
+tool's full query, `live` says whether the view has a live curve, and
+`linkable` whether a page with that query alone, without `fromrecord=1`, shows
+the same view.
 
 Each entry of `actions` has `id`, `label`, `kind` (`button` or `toggle`),
 `placement` (`bar` or `menu`), and when they apply `pressed`, `disabled` (the

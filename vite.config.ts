@@ -5,6 +5,7 @@ import { loadEnv, type Plugin, type ProxyOptions } from 'vite';
 import react from '@vitejs/plugin-react';
 import { canopyDevProxy, type CanopyDevProxyOptions } from '@slaclab/canopy-vite';
 import { normalizeBasePath } from './src/api/basePath';
+import { TOOL_RECORDS_FILE, toolRecordsText } from './src/record/supported.ts';
 
 // VITE_CANOPY_BASE_PATH for the dev proxy. '..' (the page's parent directory,
 // src/api/connection.ts) is a deployed layout; the dev server serves the page at
@@ -125,13 +126,25 @@ function dupGuard(): Plugin {
   };
 }
 
+// Write the tools that support records beside the pages, where the host looks
+// for them.
+function toolRecords(): Plugin {
+  return {
+    name: 'trace-tool-records',
+    apply: 'build',
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName: TOOL_RECORDS_FILE, source: toolRecordsText() });
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
 
   return {
     base: env.VITE_BASE_PATH || '/',
-    plugins: [react(), dupGuard()],
+    plugins: [react(), dupGuard(), toolRecords()],
     // Force react and @carbon/react to this app's single copy; a dependency
     // that brings its own (the @slaclab SDK packages do) would otherwise bundle
     // a second React/Carbon.

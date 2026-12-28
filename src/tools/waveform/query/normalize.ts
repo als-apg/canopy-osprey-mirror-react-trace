@@ -47,7 +47,7 @@ import {
 // Structural equality of normalized values: plain objects by their
 // defined keys in any order, arrays element-wise, anything else (a snapshot's
 // typed arrays included) by identity.
-function sameValue(a: unknown, b: unknown): boolean {
+export function sameValue(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
   if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) return false;

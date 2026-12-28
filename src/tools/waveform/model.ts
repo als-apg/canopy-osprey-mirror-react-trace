@@ -34,12 +34,12 @@
 //     counts only when the curve's ring was not reset after `snapshot.time`,
 //     else the curve is not drawn and carries "not in snapshot".
 //   - Live vs reference: in Δ a curve of another length than its
-//     reference frame is not drawn and carries "length mismatch"; in Δ
-//     against a PV reference, a curve whose unit differs from the reference's
+//     reference frame is drawn as it is, not subtracted, and carries
+//     "length mismatch"; in Δ against a PV reference, a curve whose unit differs from the reference's
 //     (both non-empty) is not drawn and carries "unit mismatch", since the
 //     difference of two quantities has no axis.
 //   - One usability rule for the X source: a live curve is a candidate when
-//     connected, non-empty, unit-accepted and (in Δ) of the reference's length.
+//     it would be drawn: connected, non-empty and unit-accepted.
 //     The X source is usable when connected, non-empty, numeric and the length
 //     of at least one candidate. Unusable → every curve on index, the axis
 //     reads "Element" and the X row's chip names the reason; usable → a curve
@@ -47,9 +47,21 @@
 //   - The canvas message, in order: no live PV → "Add a waveform PV"; Δ waiting for a
 //     reference frame; frames but nothing drawable → "No curve can be
 //     drawn — see the Waveforms list" with counts; else, with nothing drawn
-//     yet or the unit undecided, "waiting for data".
+//     yet or the unit undecided, "waiting for data". A recorded curve that is
+//     drawn makes the canvas ready.
+//   - Recorded curves (`recorded`, of a view opened from a record) are on the
+//     axis of their unit too. Their units come first, each on the side it had
+//     when it was recorded, so a live curve added later never moves them; the
+//     live units take what is left, and one that finds no axis is refused.
+//   - The X axis is the X source of the recorded curves while no live curve is
+//     drawn and the X item is still that PV. A curve recorded along a PV is
+//     drawn at its elements on an element axis; on the axis of another PV a
+//     recorded curve is not drawn, and the notice says so.
+//   - A snapshot from a record can lack elements. In Δ its curve is drawn at
+//     the elements it holds, and carries their number.
 
 import type { RowStatus } from '../../workbench/types';
+import type { RecordedCurve, RecordedSnapshot, RecordedView } from '../../record/recordedCurves';
 import { ringCapacity } from './frames';
 import { isHostCurve } from './hostCurves';
 import {
@@ -58,6 +70,7 @@ import {
   type WaveformAxisId,
   type WaveformState,
 } from './query';
+import type { WaveformLook } from './record/build';
 
 /**
  * Structural equality over plain data (the model holds no typed arrays): the
@@ -123,6 +136,12 @@ export interface WaveformModelInput {
   metaExpired?: Readonly<Record<string, boolean | undefined>>;
   /** Per live PV, the frames its rolling window keeps; absent = none. */
   rolling?: Readonly<Record<string, number | undefined>>;
+  /**
+   * What the view has from a record. Keep the object: its curves are compared
+   * by identity. A snapshot of it in `state.reference` has its full number of
+   * elements, NaN where the record holds none.
+   */
+  recorded?: RecordedView;
 }
 
 export interface WaveformLiveRow {
@@ -142,6 +161,25 @@ export interface WaveformLiveRow {
   drawable: boolean;
   /** The frames the memory budget lets the curve keep, when below what was asked. */
   historyLimit?: number;
+  /** Set in Δ when the reference has another length: the curve is drawn as it is. */
+  unsubtracted?: true;
+  /**
+   * The elements its snapshot holds, ascending, when it came from a record
+   * without the others: the difference, the snapshot's line and its band are
+   * drawn at these alone.
+   */
+  elements?: readonly number[];
+}
+
+/** A curve from a record. */
+export interface WaveformRecordedRow {
+  curve: RecordedCurve;
+  /** The y axis of its unit. */
+  axis: WaveformAxisId;
+  /** The column that places it on the X axis; null when it is not drawn. */
+  at: 'x' | 'i' | null;
+  /** Why a curve with data is not drawn. */
+  message?: string;
 }
 
 export interface WaveformReferenceRow {
@@ -181,6 +219,8 @@ export interface WaveformXAxis {
   label: string;
   /** The X source's length when the axis uses it. */
   length: number | null;
+  /** Set when the axis is the X source of the recorded curves, without a live frame of it. */
+  recorded?: true;
 }
 
 export type WaveformCanvasState =
@@ -192,10 +232,14 @@ export type WaveformCanvasState =
       counts: { live: number; hidden: number; refused: number };
     }
   | { kind: 'waiting'; message: string }
+  | { kind: 'recorded-empty'; message: string }
   | { kind: 'ready' };
 
 export interface WaveformModel {
-  /** The left axis unit; null while undecided or when no PV has an EGU. */
+  /**
+   * The left axis unit; null while undecided, when no PV has an EGU, or when
+   * the recorded curves use the right axis alone.
+   */
   unit: string | null;
   /**
    * The right axis unit, the second distinct EGU; null while undecided or
@@ -204,6 +248,8 @@ export interface WaveformModel {
   unit2: string | null;
   unitDecided: boolean;
   live: WaveformLiveRow[];
+  /** The curves of a view opened from a record, in its order; absent without any. */
+  recorded?: WaveformRecordedRow[];
   reference: WaveformReferenceRow | null;
   x: WaveformXRow | null;
   xAxis: WaveformXAxis;
@@ -215,6 +261,7 @@ export const ELEMENT_LABEL = 'Element';
 export const CANVAS_ADD = 'Add a waveform PV';
 export const CANVAS_NONE_DRAWABLE = 'No curve can be drawn — see the Waveforms list';
 export const CANVAS_WAITING = 'waiting for data';
+export const CANVAS_RECORDED_EMPTY = 'No recorded curve has data';
 export const NOT_IN_SNAPSHOT = 'not in snapshot — take a new snapshot';
 export const ROLLING_COLLECTING = 'collecting';
 export const LENGTH_MISMATCH = 'length mismatch';
@@ -263,14 +310,35 @@ export function historyLimitNotice(model: WaveformModel): string | null {
   return `history limited to ${frames} frames for ${rows.map((r) => r.pv).join(', ')}`;
 }
 
+/** The chip of a curve drawn at the elements its snapshot holds. */
+export function snapshotElementsChip(held: number, length: number): string {
+  return `${held} of ${length} elements`;
+}
+
+/** What the health line says about the curves; null for nothing. */
+export function waveformNotice(model: WaveformModel): string | null {
+  const parts = [
+    historyLimitNotice(model),
+    ...model.live
+      .filter((r) => r.drawable && (r.unsubtracted || (model.delta.on && r.elements !== undefined)))
+      .map((r) => `${r.pv}: ${r.message}`),
+    ...(model.recorded ?? []).map((r) => r.message ?? null),
+  ].filter((part) => part !== null);
+  return parts.length === 0 ? null : parts.join(' · ');
+}
+
 export function metaMissingMessage(pv: string): string {
   return `${pv} sent no metadata or data: check the name, or whether its IOC is up.`;
 }
 
-/** Why a curve of a unit no axis has is refused: `axes` are the axes' units, left first. */
-export function unitMessage(pv: string, units: string, axes: readonly string[]): string {
+function unitConflict(name: string, units: string, axes: readonly (string | null)[]): string {
   const where = axes.length === 1 ? `the axis is ${axes[0]}` : `the axes are ${axes.join(' and ')}`;
-  return `${pv} is in ${units}; ${where}. Open a new Waveform tab (+) for it.`;
+  return `${name} is in ${units}; ${where}.`;
+}
+
+/** Why a curve of a unit no axis has is refused: `axes` are the axes' units, left first. */
+export function unitMessage(pv: string, units: string, axes: readonly (string | null)[]): string {
+  return `${unitConflict(pv, units, axes)} Open a new Waveform tab (+) for it.`;
 }
 
 export function unitMismatchMessage(
@@ -300,41 +368,88 @@ function refPv(state: WaveformState): string | null {
 /** The most y axes a Waveform plot has: left and right. */
 export const MAX_AXES = 2;
 
+const lookOf = (curve: RecordedCurve) => curve.look as Partial<WaveformLook>;
+
 /**
- * The axes' units over the live PVs, then the PV reference: the first
- * MAX_AXES distinct non-empty EGUs in that order, left first. Empty while
- * undecided or when no PV has an EGU.
+ * The axes' units, left first: MAX_AXES distinct non-empty ones at most. The
+ * recorded curves come first, each unit on the side it was recorded on, or on
+ * the other when that is taken; null stands for a left axis no unit took. Then
+ * the EGUs of the live PVs and of the PV reference, in that order, once they
+ * are decided.
  */
 export function axisUnitsOf(
   state: WaveformState,
   meta: WaveformMetaMap,
   timedOut = false,
-  expired: Readonly<Record<string, boolean | undefined>> = {}
-): { decided: boolean; units: string[] } {
+  expired: Readonly<Record<string, boolean | undefined>> = {},
+  recorded: readonly RecordedCurve[] = []
+): { decided: boolean; units: (string | null)[] } {
   const ref = refPv(state);
   const order = ref === null ? state.pvs : [...state.pvs, ref];
   const decided = timedOut || order.every((pv) => meta[pv] !== undefined || expired[pv] === true);
-  const units: string[] = [];
-  if (!decided) return { decided, units };
-  for (const pv of order) {
-    const egu = meta[pv]?.egu ?? '';
-    if (egu !== '' && !units.includes(egu)) units.push(egu);
-    if (units.length === MAX_AXES) break;
+  const sides: (string | null)[] = Array.from({ length: MAX_AXES }, () => null);
+  const take = (units: string | null | undefined, side: number) => {
+    if (units && side >= 0 && !sides.includes(units)) sides[side] ??= units;
+  };
+  for (const curve of recorded) {
+    take(curve.units, lookOf(curve).axis === WAVEFORM_AXIS2_ID ? 1 : 0);
   }
-  return { decided, units };
+  for (const curve of recorded) take(curve.units, sides.indexOf(null));
+  if (decided) for (const pv of order) take(meta[pv]?.egu, sides.indexOf(null));
+  return { decided, units: sides.slice(0, sides.findLastIndex((u) => u !== null) + 1) };
 }
 
 /** The axis a curve of `egu` is on, or null when it has a unit no axis has. */
-function axisOfUnit(egu: string, units: readonly string[]): WaveformAxisId | null {
+function axisOfUnit(egu: string, units: readonly (string | null)[]): WaveformAxisId | null {
   if (egu === '' || units.length === 0 || egu === units[0]) return WAVEFORM_AXIS_ID;
   if (egu === units[1]) return WAVEFORM_AXIS2_ID;
   return null;
 }
 
+/** The snapshot of `pv` that the record holds, when the view's snapshot, of `time`, is that one. */
+function snapshotFromRecord(
+  recorded: RecordedView | undefined,
+  pv: string,
+  time: number
+): RecordedSnapshot | undefined {
+  return recorded?.snapshots.find(({ channel, reference }) => {
+    const at = reference.time !== null && 'at' in reference.time ? reference.time.at : '';
+    return channel === pv && Date.parse(at) === time;
+  });
+}
+
+/** What a recorded curve was drawn along: `index` or `src:<pv>`. */
+const recordedXSource = (curve: RecordedCurve): string => lookOf(curve).x?.source ?? 'index';
+
+/** `along` is what the X axis shows: `index` or `src:<pv>`. */
+function recordedRow(
+  curve: RecordedCurve,
+  units: readonly (string | null)[],
+  along: string,
+  delta: boolean
+): WaveformRecordedRow {
+  const { label, columns, role } = curve;
+  const axis = axisOfUnit(curve.units ?? '', units);
+  const row = { curve, axis: axis ?? WAVEFORM_AXIS_ID, at: null };
+  // The line of a reference is not drawn in Δ, as beside live curves.
+  if (columns === null || (delta && role === 'reference')) return row;
+  if (axis === null) return { ...row, message: unitConflict(label, curve.units ?? '', units) };
+  const from = recordedXSource(curve);
+  if (from === along && columns.x !== undefined) return { ...row, at: 'x' };
+  if ((from === along || along === 'index') && columns.i !== undefined) return { ...row, at: 'i' };
+  const name = (source: string) =>
+    source === 'index' ? 'the element index' : source.replace(/^src:/, '');
+  return {
+    ...row,
+    message: `${label} was recorded along ${name(from)}, not ${name(along)}: not drawn`,
+  };
+}
+
 export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
   const { state, rings, meta } = input;
   const expired = input.metaExpired ?? {};
-  const { decided, units } = axisUnitsOf(state, meta, input.metaTimedOut, expired);
+  const fromRecord = input.recorded?.curves ?? [];
+  const { decided, units } = axisUnitsOf(state, meta, input.metaTimedOut, expired, fromRecord);
   const unit = units[0] ?? null;
   const egu = (pv: string) => meta[pv]?.egu ?? '';
   // Refused only once decided: until then every curve waits.
@@ -464,6 +579,11 @@ export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
       row.message = unitMessage(pv, row.egu, units);
       return row;
     }
+    const returned =
+      ref?.kind === 'snapshot' ? snapshotFromRecord(input.recorded, pv, ref.time) : undefined;
+    if (returned !== undefined && returned.i.length < (returned.reference.length ?? 0)) {
+      row.elements = returned.i;
+    }
     if (row.hidden) return row;
     const gate = metaGate(pv);
     if (gate === 'missing') {
@@ -502,7 +622,8 @@ export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
         const entry = Object.prototype.hasOwnProperty.call(ref.frames, pv)
           ? ref.frames[pv]
           : undefined;
-        if (entry === undefined || summary.resetEpoch > ref.time) {
+        // A snapshot from a record is older than the ring.
+        if (entry === undefined || (returned === undefined && summary.resetEpoch > ref.time)) {
           row.status = 'stale';
           row.chip = NOT_IN_SNAPSHOT;
           return row;
@@ -531,16 +652,20 @@ export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
       if (against !== null && against.length !== length) {
         row.status = 'error';
         row.chip = LENGTH_MISMATCH;
-        row.message = `${length} elements; ${against.what} has ${against.length}`;
-        return row;
+        row.message = `${length} elements; ${against.what} has ${against.length}. Drawn as it is, not subtracted`;
+        row.unsubtracted = true;
+      } else if (row.elements !== undefined) {
+        const held = row.elements.length;
+        row.chip = snapshotElementsChip(held, length);
+        row.message = `The snapshot holds ${held} of ${length} elements; the difference is drawn at these`;
       }
     }
     row.drawable = true;
     if (summary.historyLimit !== undefined) {
       const asked = ringCapacity(state.persist, state.avg);
       row.historyLimit = summary.historyLimit;
-      row.chip = historyLimitChip(summary.historyLimit);
-      row.message = historyLimitMessage(length, summary.historyLimit, asked);
+      row.chip ??= historyLimitChip(summary.historyLimit);
+      row.message ??= historyLimitMessage(length, summary.historyLimit, asked);
     }
     return row;
   });
@@ -588,10 +713,26 @@ export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
     }
   }
 
+  // ── Recorded curves ──────────────────────────────────────────────────────
+  const source = `src:${state.xs}`;
+  const first = fromRecord.find((c) => c.columns !== null && recordedXSource(c) === source);
+  const alone = !live.some((r) => r.drawable) && !(reference?.kind === 'pv' && reference.drawable);
+  if (alone && state.xAxis === 'source' && first !== undefined) {
+    const label = state.xLabel || lookOf(first).x?.label || ELEMENT_LABEL;
+    xAxis = { mode: 'source', label, length: null, recorded: true };
+  }
+  const along = xAxis.mode === 'source' ? source : 'index';
+  const recorded = fromRecord.map((c) => recordedRow(c, units, along, delta));
+
   // ── Canvas ─────────────────────────────────────────────────────────
   let canvas: WaveformCanvasState;
-  if (live.length === 0) canvas = { kind: 'add', message: CANVAS_ADD };
-  else if (deltaWaiting !== null) canvas = { kind: 'delta-waiting', message: deltaWaiting };
+  if (recorded.some((r) => r.at !== null)) canvas = { kind: 'ready' };
+  else if (live.length === 0) {
+    canvas =
+      recorded.length > 0
+        ? { kind: 'recorded-empty', message: CANVAS_RECORDED_EMPTY }
+        : { kind: 'add', message: CANVAS_ADD };
+  } else if (deltaWaiting !== null) canvas = { kind: 'delta-waiting', message: deltaWaiting };
   else if (live.some((r) => r.drawable)) canvas = { kind: 'ready' };
   else if (decided && live.some((r) => r.length !== null || r.hidden || r.status === 'refused')) {
     canvas = {
@@ -610,6 +751,7 @@ export function deriveWaveformModel(input: WaveformModelInput): WaveformModel {
     unit2: units[1] ?? null,
     unitDecided: decided,
     live,
+    ...(recorded.length > 0 ? { recorded } : {}),
     reference,
     x,
     xAxis,

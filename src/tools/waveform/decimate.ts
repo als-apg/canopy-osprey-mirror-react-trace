@@ -38,14 +38,16 @@ export function freshIndex(start: number, n: number): Float64Array {
  * each writes two points: its minimum and maximum in element order, at the
  * bucket's first and last x. A bucket holding a non-finite element writes its
  * second point as NaN. `outY` (and `outX`, when given) hold 2 × buckets.
- * Elements of `y` past its length (shorter than `x`) count as NaN.
+ * Elements of `y` past its length (shorter than `x`) count as NaN. `outI`, when
+ * given, gets the element of `y` each point came from, NaN for a NaN point.
  */
 export function decimateInto(
   y: Float64Array,
   x: Float64Array,
   buckets: number,
   outY: Float64Array,
-  outX?: Float64Array | null
+  outX?: Float64Array | null,
+  outI?: Float64Array | null
 ): void {
   const n = x.length;
   for (let b = 0; b < buckets; b++) {
@@ -82,6 +84,10 @@ export function decimateInto(
     if (outX) {
       outX[2 * b] = x[from];
       outX[2 * b + 1] = x[to - 1];
+    }
+    if (outI) {
+      outI[2 * b] = iMin >= 0 ? Math.min(iMin, iMax) : NaN;
+      outI[2 * b + 1] = iMin >= 0 && !dead ? Math.max(iMin, iMax) : NaN;
     }
   }
 }

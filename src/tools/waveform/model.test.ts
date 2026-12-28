@@ -313,17 +313,18 @@ describe('reference and Δ', () => {
     expect(m.canvas).toEqual({ kind: 'delta-waiting', message: msg });
   });
 
-  it('subtracts a PV reference of the same length and hides a mismatched curve', () => {
+  it('subtracts a PV reference of the same length and draws a mismatched curve as it is', () => {
     const s = state({ pvs: [A, B], reference: { kind: 'pv', pv: R }, delta: true });
     const m = deriveWaveformModel(
       input({ state: s, meta, rings: { [A]: ring(8), [B]: ring(6), [R]: ring(8) } })
     );
     expect(m.live[0]).toMatchObject({ drawable: true, status: 'ok' });
     expect(m.live[1]).toMatchObject({
-      drawable: false,
+      drawable: true,
+      unsubtracted: true,
       status: 'error',
       chip: 'length mismatch',
-      message: '6 elements; reference has 8',
+      message: '6 elements; reference has 8. Drawn as it is, not subtracted',
     });
     expect(m.reference?.chip).toBeNull();
     expect(m.delta).toEqual({ on: true, waiting: null });
@@ -409,7 +410,7 @@ describe('reference and Δ', () => {
     expect(m.live[0]).toMatchObject({ drawable: true, chip: null });
   });
 
-  it('hides a curve whose snapshot entry has another length in Δ', () => {
+  it('draws a curve as it is when its snapshot entry has another length in Δ', () => {
     const s = state({
       pvs: [A],
       delta: true,
@@ -417,9 +418,10 @@ describe('reference and Δ', () => {
     });
     const m = deriveWaveformModel(input({ state: s, meta: { [A]: mm }, rings: { [A]: ring(4) } }));
     expect(m.live[0]).toMatchObject({
-      drawable: false,
+      drawable: true,
+      unsubtracted: true,
       chip: 'length mismatch',
-      message: '4 elements; snapshot has 3',
+      message: '4 elements; snapshot has 3. Drawn as it is, not subtracted',
     });
   });
 });
@@ -547,7 +549,7 @@ describe('X source', () => {
     });
   }
 
-  it('does not count a unit- or Δ-mismatched curve as a candidate', () => {
+  it('does not count a curve that is not drawn, or of another length, as a candidate', () => {
     const s = state({ pvs: [A, B], xs: S, reference: { kind: 'pv', pv: R }, delta: true });
     const m = deriveWaveformModel(
       input({
@@ -556,7 +558,7 @@ describe('X source', () => {
         rings: { [A]: ring(8), [B]: ring(6), [R]: ring(4), [S]: ring(6) },
       })
     );
-    // A mismatches the reference's length, B its unit: no candidate has length 6.
+    // B, of length 6, is not drawn: its unit is not the reference's.
     expect(m.x).toMatchObject({ usable: false, chip: 'length 6 matches no curve' });
     expect(m.xAxis.mode).toBe('index');
   });

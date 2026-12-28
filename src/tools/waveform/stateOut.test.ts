@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
-import { parseWaveformQuery, type WaveformSnapshot, type WaveformState } from './query';
-import { useWaveformStateOut } from './stateOut';
+import {
+  parseWaveformQuery,
+  parseWaveformRecordQuery,
+  type WaveformSnapshot,
+  type WaveformState,
+  type WaveformView,
+} from './query';
+import { useWaveformStateOut, waveformRecordReport, type WaveformRecordPage } from './stateOut';
 import { createShedStore } from '../../annotations/host/shedStore';
 import type { Annotation } from '../../annotations/model';
 import { STATE_OUT_DEBOUNCE_MS, pageKeyReserve } from '../shared/publishQuery';
@@ -211,5 +217,71 @@ describe('useWaveformStateOut: drawings', () => {
     const snap = { ...opening, reference: snapshot(), delta: true };
     rerender({ s: { ...snap, drawings: [{ ...note(0, ''), delta: true as const }] } });
     expect(shed.get()).toEqual({ dropped: 1, trimmed: 0 });
+  });
+});
+
+describe('useWaveformStateOut on a page opened from a record', () => {
+  const SEARCH = '?embedded=true&fromrecord=1&theme=dark';
+  const held = { time: 1_760_000_000_000, live: { [A]: new Float64Array([1, 2, 3]) } };
+  const record: WaveformView = {
+    state: { ...parseWaveformQuery(OPENING), reference: snapshot(), delta: true },
+    held,
+    drawingsHidden: false,
+  };
+  const page: WaveformRecordPage = { record, held, drawingsHidden: false, unstated: false };
+
+  function open(state: WaveformState, opened: WaveformRecordPage) {
+    window.history.replaceState(null, '', `${PATH}${SEARCH}`);
+    return renderHook(({ s, o }) => useWaveformStateOut(s, { opened: o }), {
+      initialProps: { s: state, o: opened },
+    });
+  }
+
+  it('reports the complete query on opening, and the page reloads from it', () => {
+    const { result } = open(record.state, page);
+    advance(STATE_OUT_DEBOUNCE_MS);
+    expect(posted()).toEqual([result.current?.query]);
+    expect(post.mock.calls[0][0]).toMatchObject({ live: true });
+    expect(result.current).toMatchObject({ live: true, linkable: false, lost: [] });
+    expect(window.location.search).toContain(`pv=${A}`);
+    const back = parseWaveformRecordQuery(window.location.search, record);
+    expect(back).toEqual({ state: record.state, held, drawingsHidden: false });
+  });
+
+  it('gives the opening reply the query the page then reports', () => {
+    window.history.replaceState(null, '', `${PATH}${SEARCH}`);
+    const reply = waveformRecordReport(record.state, page);
+    const { result } = open(record.state, page);
+    expect(result.current).toEqual(reply);
+    advance(STATE_OUT_DEBOUNCE_MS);
+    expect(posted()).toEqual([reply.query]);
+  });
+
+  it('is live only with a Live PV, and linkable only with nothing recorded', () => {
+    const plain = { ...record.state, reference: null, delta: false };
+    const shown = { ...page, held: null };
+    const { rerender, result } = open({ ...plain, pvs: [] }, shown);
+    expect(result.current).toMatchObject({ live: false, linkable: true });
+    rerender({ s: plain, o: shown });
+    expect(result.current).toMatchObject({ live: true, linkable: true });
+    rerender({ s: plain, o: { ...shown, unstated: true } });
+    expect(result.current).toMatchObject({ live: true, linkable: false });
+  });
+
+  it('tells the page what a reload will lose, also when the query stays the same', () => {
+    const { rerender, result } = open(record.state, { ...page, held: null });
+    advance(STATE_OUT_DEBOUNCE_MS);
+    const query = result.current?.query;
+    rerender({ s: record.state, o: { ...page, held: { ...held, time: held.time + 1 } } });
+    expect(result.current?.lost).toEqual(['the new frozen shot']);
+    expect(result.current?.query).toBe(query);
+    advance(5000);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns no report on any other page', () => {
+    window.history.replaceState(null, '', `${PATH}?embedded=true&${OPENING}`);
+    const { result } = renderHook(() => useWaveformStateOut(record.state));
+    expect(result.current).toBeNull();
   });
 });

@@ -2,9 +2,12 @@
 // Trace's index.html and correlation.html in the same build. It opens with the
 // state its URL query carries (query.ts) and, while embedded, reports state
 // changes back to the host (stateOut.ts) over Trace's bridge, and draws the
-// curves the host posts to it (hostCurves.ts).
+// curves the host posts to it (hostCurves.ts). The host can also capture the
+// view for a record and open the page with one (record/messages.ts).
 
 import '../../bootstrap';
+// Before `startPage`: the host may send its record as soon as the page is ready.
+import '../../record/messages';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { HarePVService } from '@slaclab/canopy-client';

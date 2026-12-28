@@ -83,7 +83,7 @@ import {
   type WaveformDrawingData,
   waveformSwatches,
 } from './measure';
-import { historyLimitNotice, type WaveformModel } from './model';
+import { waveformNotice, type WaveformModel } from './model';
 import {
   WaveformPlotBuffers,
   renderedXSource,
@@ -490,7 +490,7 @@ export function WaveformPlot({
 
   return (
     <div className="waveform-plot stats-canvas" data-testid="waveform-plot">
-      <WaveformHealthLine status={hare} notice={historyLimitNotice(model)} />
+      <WaveformHealthLine status={hare} notice={waveformNotice(model)} />
       <div className="waveform-plot__stage stats-canvas__stage" ref={stage}>
         <div className="waveform-plot__chart" ref={host} data-testid="waveform-chart" />
         {canvas.kind !== 'ready' && (

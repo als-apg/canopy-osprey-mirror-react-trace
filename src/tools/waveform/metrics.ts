@@ -14,14 +14,22 @@
 // when the curve has no such reference, so only metrics that use them read
 // "–"; `n` the finite elements in range.
 // Units: the unit of the curve's axis (`y`), the X source's EGU (`x`), or none.
+//
+// The curves of a record are rows of their own (`recordedStatistics`), never
+// part of the frame above, so `y<k>` always counts the Live list alone.
 
+import { cellText, evaluateMetrics } from '../../statistics/evaluate';
 import type { StatFrame, StatRow } from '../../statistics/evaluate';
-import type { MetricCatalog } from '../../statistics/model';
+import { rowReference } from '../../statistics/expr';
+import { compileMetric } from '../../statistics/model';
+import type { Metric, MetricCatalog } from '../../statistics/model';
+import type { ToolRecordStatistic } from '../../record/types';
 import { deltaFrame, elementSpan } from './frames';
 import type { WaveformModel } from './model';
 import type { WaveformPlotFrames } from './plotOption';
 import { WAVEFORM_AXIS2_ID, type WaveformState } from './query';
 import { referenceFor } from './reference';
+import { recordedId, recordedSeries } from './series';
 import { autoYColor } from '../shared/colors';
 
 export const WAVEFORM_METRICS: MetricCatalog = {
@@ -126,7 +134,9 @@ function drawnValues(
     same && reference.spread !== null && reference.spread.length === raw.length
       ? reference.spread
       : null;
-  if (!(model.delta.on && state.reference !== null)) return { raw, values: raw, r, s };
+  // A curve whose reference has another length is drawn as it is.
+  const subtracts = model.delta.on && state.reference !== null && row.unsubtracted !== true;
+  if (!subtracts) return { raw, values: raw, r, s };
   if (r === null) return null;
   const values = deltaFrame(raw, r);
   return values === null ? null : { raw, values, r, s };
@@ -205,4 +215,99 @@ export function waveformUnitOf(model: WaveformModel, unit: string, pv?: string):
   }
   if (unit === 'x') return model.xAxis.mode === 'source' ? (model.x?.egu ?? '') : '';
   return '';
+}
+
+/** The statistics a record holds, and the settings they were computed under. */
+export interface StoredStatistics {
+  statistics: readonly ToolRecordStatistic[];
+  settings: Pick<WaveformState, 'metrics' | 'delta' | 'xs' | 'xAxis'>;
+}
+
+/** A recorded curve's statistics: one per metric that is on, in their order. */
+export interface RecordedStatistics {
+  /** The curve's id in the record. */
+  curve: string;
+  label: string;
+  color: string;
+  cells: ToolRecordStatistic[];
+}
+
+/** The variables of a metric; none for one that does not compile. */
+function variablesOf(metric: Metric): readonly string[] {
+  const result = compileMetric(WAVEFORM_METRICS, metric.expr);
+  return result.ok ? result.compiled.vars : [];
+}
+
+/** The stored number of each metric of `curve`, by what the metric computes. */
+function storedOf(curve: string, { statistics, settings }: StoredStatistics) {
+  const left = statistics.filter((s) => s.curve === curve);
+  const out = new Map<string, ToolRecordStatistic>();
+  for (const { label, expr, unit, on } of settings.metrics) {
+    const at = on ? left.findIndex((s) => s.metric === label) : -1;
+    if (at >= 0) out.set(JSON.stringify([expr, unit]), left.splice(at, 1)[0]);
+  }
+  return out;
+}
+
+/**
+ * The statistics of the recorded curves that are drawn. A number the record
+ * holds is shown as it was, with its `basis`, while it still describes what is
+ * drawn: the same expression, the subtraction in the same position and, for a
+ * metric over `x`, the same X axis. Any other is computed from the kept points,
+ * as they are drawn. A metric over other curves (`y<k>`) is then "–": the kept
+ * points of two curves are at different elements.
+ */
+export function recordedStatistics(
+  state: WaveformState,
+  model: WaveformModel,
+  stored: StoredStatistics
+): RecordedStatistics[] {
+  const metrics = state.metrics.filter((m) => m.on);
+  const drawn = new Map(recordedSeries({ state, model }).map((d) => [d.id, d]));
+  const { settings } = stored;
+  const sameX = state.xs === settings.xs && state.xAxis === settings.xAxis;
+  return (model.recorded ?? []).flatMap(({ curve, at }): RecordedStatistics[] => {
+    const d = drawn.get(recordedId(curve.id));
+    const { columns, role } = curve;
+    if (role !== 'curve' || d === undefined || columns === null) return [];
+    const known = storedOf(curve.id, stored);
+    const same = columns.ref === undefined || model.delta.on === settings.delta;
+
+    const empty = nanColumn(d.values.length);
+    const { i = empty, ref, sigma = empty } = columns;
+    const less = (v: number, k: number) => v - (ref?.[k] ?? NaN);
+    const row: StatRow = {
+      id: curve.id,
+      label: curve.label,
+      columns: {
+        y: d.values,
+        i,
+        x: at === 'x' && model.xAxis.mode === 'source' ? d.x : i,
+        r: ref ?? empty,
+        s: sigma,
+        // Δ draws the deviation itself.
+        d: ref !== undefined && model.delta.on ? d.values : d.values.map(less),
+      },
+    };
+    const [kept] = evaluateMetrics(WAVEFORM_METRICS, { rows: [row] }, metrics).rows;
+    const cells = metrics.map((metric): ToolRecordStatistic => {
+      const vars = variablesOf(metric);
+      const before = known.get(JSON.stringify([metric.expr, metric.unit]));
+      if (before !== undefined && same && (sameX || !vars.includes('x'))) {
+        return { ...before, metric: metric.label };
+      }
+      const across = vars.some((name) => rowReference(name) !== null);
+      const computed = across ? null : kept.cells[metric.id].value;
+      const value = computed !== null && Number.isFinite(computed) ? computed : null;
+      const unit = metric.unit === 'y' ? (curve.units ?? '') : waveformUnitOf(model, metric.unit);
+      return {
+        curve: curve.id,
+        metric: metric.label,
+        text: cellText(metric, value, unit),
+        value,
+        basis: 'kept',
+      };
+    });
+    return [{ curve: curve.id, label: curve.label, color: d.color, cells }];
+  });
 }

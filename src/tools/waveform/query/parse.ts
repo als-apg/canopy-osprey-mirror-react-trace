@@ -2,6 +2,11 @@
 //
 // The parser: unknown keys are ignored; invalid values fall back to their
 // defaults, with one console warning per parse naming every key that did.
+//
+// One reader for both kinds of page. A page opened from a record has the keys
+// `snap`, `held`, `dhide` and `keep` too, and `plot` has a place for the own
+// style of a snapshot or rolling reference, after the Live PVs. A key that is
+// missing has its default there as well, never the record's value.
 
 import { isDragMode } from '../../../plot/plotToggles';
 import { decodeMetricTokens } from '../../../statistics/model';
@@ -11,6 +16,7 @@ import { decodeContextDrawings, withoutContextDrawings } from '../../../annotati
 import { normalizeStyle, normalizeWaveformState, pvName } from './normalize';
 import {
   defaultWaveformState,
+  KEEP_KEYS,
   MAX_AVG,
   MAX_DEC,
   MAX_HZ,
@@ -23,9 +29,11 @@ import {
   MIN_HZ,
   MIN_ROLL_S,
   type WaveformElementRange,
+  type WaveformKeepKey,
   type WaveformQueryOptions,
   type WaveformState,
   type WaveformStyle,
+  type WaveformView,
 } from './state';
 import { byteLength, codecOptions } from './wire';
 
@@ -96,6 +104,29 @@ function warnInvalid(invalid: string[], what: string): void {
 // rejected and the defaults open. Drawings are validated against
 // `opts.catalog` (default WAVEFORM_CATALOG).
 export function parseWaveformQuery(s: string, opts: WaveformQueryOptions = {}): WaveformState {
+  return readQuery(s, opts, null).state;
+}
+
+/**
+ * The view a query names on a page opened from a record. `s` is the complete
+ * query, without the page keys; `record` is what the record holds, the same
+ * object for the life of the page (a snapshot and a frozen shot are told apart
+ * by identity). Only what `keep`, `snap=1` and `held=1` name comes from it. A
+ * page opened without any query shows the record and does not call this.
+ */
+export function parseWaveformRecordQuery(
+  s: string,
+  record: WaveformView,
+  opts: WaveformQueryOptions = {}
+): WaveformView {
+  return readQuery(s, opts, record);
+}
+
+function readQuery(
+  s: string,
+  opts: WaveformQueryOptions,
+  record: WaveformView | null
+): WaveformView {
   const catalog = opts.catalog ?? WAVEFORM_CATALOG;
   const raw = s.startsWith('?') ? s.slice(1) : s;
   const state = defaultWaveformState();
@@ -106,12 +137,12 @@ export function parseWaveformQuery(s: string, opts: WaveformQueryOptions = {}): 
         `Waveform query is ${byteLength(raw)} bytes, over the ${MAX_QUERY_BYTES}-byte limit; ` +
           'ignoring its drawings.'
       );
-      return parseWaveformQuery(stripped, opts);
+      return readQuery(stripped, opts, record);
     }
     console.warn(
       `Waveform query is ${byteLength(raw)} bytes, over the ${MAX_QUERY_BYTES}-byte limit; ignoring it.`
     );
-    return state;
+    return { state, held: null, drawingsHidden: false };
   }
 
   const params = new URLSearchParams(raw);
@@ -125,7 +156,20 @@ export function parseWaveformQuery(s: string, opts: WaveformQueryOptions = {}): 
     return all.length > 0 ? all[0] : null;
   };
 
+  // The keys left to the record. One that is also written has the written value.
+  const keep = new Set<WaveformKeepKey>();
+  if (record !== null) {
+    for (const key of single('keep')?.split(',') ?? []) {
+      const known = KEEP_KEYS.find((k) => k === key);
+      if (known !== undefined && !params.has(known)) keep.add(known);
+      else if (key !== '') bad('keep');
+    }
+  }
+  const kept = (key: WaveformKeepKey): WaveformState | null =>
+    record !== null && keep.has(key) ? record.state : null;
+
   // Live PVs, in order: the positional `plot` traces line up with these.
+  state.pvs.push(...(kept('pv')?.pvs ?? []));
   for (const value of params.getAll('pv')) {
     const pv = pvName(value);
     if (pv === null) bad('pv');
@@ -153,6 +197,39 @@ export function parseWaveformQuery(s: string, opts: WaveformQueryOptions = {}): 
     }
   }
 
+  const flag = (key: string, set: (v: boolean) => void) => {
+    const value = single(key);
+    if (value === null) return;
+    const parsed = parseFlag(value);
+    if (parsed === null) bad(key);
+    else set(parsed);
+  };
+
+  // The record's snapshot wins over both, and the record's frozen shot; its
+  // own style is in `plot`.
+  let held: WaveformView['held'] = null;
+  let drawingsHidden = false;
+  if (record !== null) {
+    flag('snap', (v) => {
+      if (!v) return;
+      if (record.state.reference?.kind !== 'snapshot') {
+        bad('snap');
+        return;
+      }
+      if (state.reference !== null) bad(state.reference.kind === 'pv' ? 'ref' : 'roll');
+      state.reference = { ...record.state.reference, style: undefined };
+    });
+    flag('held', (v) => {
+      if (v && record.held === null) bad('held');
+      else if (v) held = record.held;
+    });
+    // The plots with hidden drawings, counted from 0: this page has one.
+    for (const plot of single('dhide')?.split(',') ?? []) {
+      if (plot === '0') drawingsHidden = true;
+      else if (plot !== '') bad('dhide');
+    }
+  }
+
   const spread = single('spread');
   if (spread !== null) {
     const k = Number(spread);
@@ -167,8 +244,8 @@ export function parseWaveformQuery(s: string, opts: WaveformQueryOptions = {}): 
     else state.xs = pv;
   }
 
-  const xl = single('xl');
-  if (xl !== null) state.xLabel = xl;
+  const xl = single('xl') ?? kept('xl')?.xLabel;
+  if (xl !== undefined) state.xLabel = xl;
 
   const xaxis = single('xaxis');
   if (xaxis !== null) {
@@ -176,13 +253,6 @@ export function parseWaveformQuery(s: string, opts: WaveformQueryOptions = {}): 
     else bad('xaxis');
   }
 
-  const flag = (key: string, set: (v: boolean) => void) => {
-    const value = single(key);
-    if (value === null) return;
-    const parsed = parseFlag(value);
-    if (parsed === null) bad(key);
-    else set(parsed);
-  };
   flag('delta', (v) => (state.delta = v));
   flag('legend', (v) => (state.legend = v));
   flag('grid', (v) => (state.grid = v));
@@ -199,10 +269,12 @@ export function parseWaveformQuery(s: string, opts: WaveformQueryOptions = {}): 
     if (!v) state.drawingTools = false;
   });
   flag('dist', (v) => (state.dist = v));
-  // Any `m` key: the list is exactly the decoded tokens; a bad token is
-  // skipped (and `m` reported once).
+  // Any `m` key: the list is exactly the decoded tokens, a lone empty `m=` no
+  // metric; a bad token is skipped (and `m` reported once).
   const tokens = params.getAll('m');
-  if (tokens.length > 0) {
+  state.metrics = kept('m')?.metrics ?? state.metrics;
+  if (tokens.length === 1 && tokens[0] === '') state.metrics = [];
+  else if (tokens.length > 0) {
     let badToken = false;
     state.metrics = decodeMetricTokens(WAVEFORM_METRICS, tokens, () => (badToken = true));
     if (badToken) bad('m');
@@ -273,19 +345,32 @@ export function parseWaveformQuery(s: string, opts: WaveformQueryOptions = {}): 
     else state.xScale = { ...state.xScale, [key === 'xmin' ? 'min' : 'max']: parsed };
   }
 
+  Object.assign(state.hidden, kept('hide')?.hidden);
   for (const value of params.getAll('hide')) {
     const pv = pvName(value);
     if (pv === null) bad('hide');
     else state.hidden[pv] = true;
   }
 
+  const ownStyle = (style: WaveformStyle | undefined) => {
+    const ref = state.reference;
+    if (style !== undefined && ref !== null && ref.kind !== 'pv')
+      state.reference = { ...ref, style };
+  };
+  const keptStyles = kept('plot');
+  if (keptStyles !== null) {
+    Object.assign(state.styles, keptStyles.styles);
+    if (keptStyles.reference?.kind !== 'pv') ownStyle(keptStyles.reference?.style);
+  }
   const plot = single('plot');
   if (plot !== null) {
     const traces = parsePlotTraces(plot);
     if (traces === null) bad('plot');
     else {
       const refPv = state.reference?.kind === 'pv' ? state.reference.pv : null;
-      const slots = refPv === null ? state.pvs : [...state.pvs, refPv];
+      // null is the reference's own style.
+      const slots: (string | null)[] = refPv === null ? [...state.pvs] : [...state.pvs, refPv];
+      if (record !== null && refPv === null && state.reference !== null) slots.push(null);
       if (traces.length > slots.length) bad('plot');
       traces.forEach((entry, i) => {
         if (i >= slots.length) return;
@@ -293,15 +378,18 @@ export function parseWaveformQuery(s: string, opts: WaveformQueryOptions = {}): 
           typeof entry === 'object' && entry !== null && Object.keys(entry).length === 0;
         const style = styleFromWire(entry);
         if (style === undefined && !isEmpty) bad('plot');
-        if (style !== undefined) state.styles[slots[i]] = style;
+        const slot = slots[i];
+        if (slot === null) ownStyle(style);
+        else if (style !== undefined) state.styles[slot] = style;
       });
     }
   }
 
   // The drawings: the context codec resolves the tables and warns once itself.
+  state.drawings = kept('ann')?.drawings ?? state.drawings;
   const ann = single('ann');
   if (ann !== null) state.drawings = decodeContextDrawings(ann, catalog, codecOptions(null));
 
   warnInvalid(invalid, 'query');
-  return normalizeWaveformState(state, catalog);
+  return { state: normalizeWaveformState(state, catalog), held, drawingsHidden };
 }

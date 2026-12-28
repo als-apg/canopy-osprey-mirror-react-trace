@@ -1,6 +1,6 @@
 // Waveform's drawing data reads: the curves a drawing sees — each
 // visible live curve over the element range, at the x the chart plots, after
-// Δ when Δ is on — and the two host pieces built on them: the `nearestPoint`
+// Δ when Δ is on, then each recorded curve at the points of its record — and the two host pieces built on them: the `nearestPoint`
 // magnet's series and the Measure card.
 //
 // The card is a Δx Δy header, then one row per visible live curve over the
@@ -28,6 +28,7 @@ import type { WaveformModel } from './model';
 import { renderedXSource, type WaveformPlotFrames } from './plotOption';
 import { WAVEFORM_AXIS2_ID, type WaveformAxisId, type WaveformState } from './query';
 import { referenceFor } from './reference';
+import { recordedSeries } from './series';
 import { autoYColor } from '../shared/colors';
 
 /** What the drawing reads see of the latest publish. */
@@ -39,9 +40,11 @@ export interface WaveformDrawingData {
 
 /** One drawn curve as a drawing sees it. */
 export interface WaveformDrawnCurve {
+  /** The PV; for a recorded curve the id of its series. */
   pv: string;
-  /** The curve's pinned Label, else the PV. */
+  /** The curve's pinned Label, else the PV; a recorded curve's with the time of its data. */
   name: string;
+  color: string;
   /** The y axis the curve is drawn against. */
   axis: WaveformAxisId;
   /** The values the chart draws (Δ applied when Δ is on), full range. */
@@ -58,6 +61,7 @@ export interface WaveformDrawnCurve {
  * the chart draws it: its values after Δ when Δ is on (a curve without a
  * reference is skipped then), its element range, and the x it is plotted at —
  * the element index, or the X source's value when the chart plots the source.
+ * After them every recorded curve and frozen shot the chart draws.
  */
 export function waveformDrawnCurves(data: WaveformDrawingData): WaveformDrawnCurve[] {
   const { state, model, frames } = data;
@@ -70,7 +74,8 @@ export function waveformDrawnCurves(data: WaveformDrawingData): WaveformDrawnCur
     let values: Float64Array | null = frame;
     if (model.delta.on) {
       const against = referenceFor(state, frames, row.pv)?.values ?? null;
-      values = against === null ? null : deltaFrame(frame, against);
+      // Against a reference of another length the curve is drawn as it is.
+      values = against === null ? null : (deltaFrame(frame, against) ?? frame);
     }
     if (values === null) continue;
     const span = elementSpan(values.length, state.elems);
@@ -80,6 +85,7 @@ export function waveformDrawnCurves(data: WaveformDrawingData): WaveformDrawnCur
     out.push({
       pv: row.pv,
       name: state.styles[row.pv]?.label ?? row.pv,
+      color: state.styles[row.pv]?.color ?? autoYColor(state.pvs.indexOf(row.pv)),
       axis: row.axis,
       values,
       start,
@@ -87,15 +93,16 @@ export function waveformDrawnCurves(data: WaveformDrawingData): WaveformDrawnCur
       xAt: xs === null ? (i) => i : (i) => xs[i],
     });
   }
+  for (const { id, kind, name, color, axis, values, x } of recordedSeries(data)) {
+    if (kind !== 'live') continue;
+    out.push({ pv: id, name, color, axis, values, start: 0, end: x.length, xAt: (i) => x[i] });
+  }
   return out;
 }
 
 /** The drawn curves' colours and names, for the style panel. */
 export function waveformSwatches(data: WaveformDrawingData): StyleSwatch[] {
-  return waveformDrawnCurves(data).map((c) => ({
-    color: data.state.styles[c.pv]?.color ?? autoYColor(data.state.pvs.indexOf(c.pv)),
-    name: c.name,
-  }));
+  return waveformDrawnCurves(data).map(({ color, name }) => ({ color, name }));
 }
 
 /** The magnet's candidates: one series per drawn curve, on the y axis it is drawn against. */
