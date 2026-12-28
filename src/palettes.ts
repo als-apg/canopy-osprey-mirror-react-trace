@@ -174,6 +174,21 @@ export function colorForIndex(palette: Palette, index: number): string {
   return palette.colors[i];
 }
 
+/**
+ * The automatic colour of the curve at `index` on a plot that also draws curves
+ * in the colours `taken`: the palette's colours in order without those, or all
+ * of them when none is left.
+ */
+export function freeColorForIndex(
+  palette: Palette,
+  index: number,
+  taken: readonly string[]
+): string {
+  const used = new Set(taken.map((colour) => colour.toLowerCase()));
+  const colors = palette.colors.filter((colour) => !used.has(colour.toLowerCase()));
+  return colorForIndex(colors.length === 0 ? palette : { ...palette, colors }, index);
+}
+
 // ── Per-plot palette ─────────────────────────────────────────────────────────
 
 /** True iff `id` names a known palette. */

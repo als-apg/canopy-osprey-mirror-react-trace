@@ -71,7 +71,7 @@ import { useFormulaSeries, type FormulaSeriesResult } from '../hooks/useFormulaS
 import type { TimeWindowNs } from '../api/time';
 import { relativeRangeMs, resolveTimeWindow } from '../api/time';
 import { useHostSeries, useHostThemeId } from '../state/colorMode';
-import { automaticPalette, colorForIndex, paletteOf, withAutomaticColours } from '../palettes';
+import { automaticPalette, freeColorForIndex, paletteOf, withAutomaticColours } from '../palettes';
 import { withFilePalette } from '../io/paletteInference';
 import { downloadBlob, downloadDataUrl, pickFile } from '../io/download';
 import {
@@ -844,6 +844,8 @@ function TracePage({
     });
     if (overlay !== undefined) overlayByPlotId.set(p.id, overlay);
   }
+  const recordedColors = (plotId: string) =>
+    (overlayByPlotId.get(plotId)?.curves ?? []).map(({ look }) => String(look.color));
 
   // When a following plot stops following, pin its anchor where its axis ends
   // right now so freezing doesn't pull the axis back: at its axis end (it may
@@ -1167,7 +1169,7 @@ function TracePage({
       kind: 'formula',
       pvName: '',
       displayName: `f(${source.pvName || source.displayName || 'curve'})`,
-      color: colorForIndex(paletteOf(plot), plot.traces.length),
+      color: freeColorForIndex(paletteOf(plot), plot.traces.length, recordedColors(plot.id)),
       visible: true,
       axisId: source.axisId,
       useLive: false,
@@ -1196,7 +1198,13 @@ function TracePage({
   // the active plot.
   const addSearchedPvs = (plotId: string, pvNames: string[]) => {
     const ids = addPvCurves<TraceState>(
-      { getState: () => tool, update, lookups: unitLookups, lookupUnit: moleUnitLookup },
+      {
+        getState: () => tool,
+        update,
+        lookups: unitLookups,
+        lookupUnit: moleUnitLookup,
+        recordedColors,
+      },
       plotId,
       pvNames
     );
@@ -1501,6 +1509,7 @@ function TracePage({
   const chartTheme = chartThemeFor(colorMode);
   const model: TraceModel = {
     palette: paletteOf(activePlot),
+    recordedColors,
     fragmentInput: (plot) => ({
       plot,
       archiveResults: archiveResultsByPlot.get(plot.id) ?? NO_ARCHIVE,

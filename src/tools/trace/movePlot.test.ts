@@ -125,6 +125,12 @@ describe('moveCurveToPlot: colour', () => {
     expect(curveIn(next, 'p2', 'fast')?.color).toBe(colorForIndex(VIRIDIS, 1));
   });
 
+  it('passes over the colours taken on the target plot', () => {
+    const taken = [colorForIndex(VIRIDIS, 1), colorForIndex(VIRIDIS, 0)];
+    const next = moveCurveToPlot(state({ palette: 'viridis' }), 'fast', 'p2', 'x', taken);
+    expect(curveIn(next, 'p2', 'fast')?.color).toBe(colorForIndex(VIRIDIS, 3));
+  });
+
   it('a user-set colour travels', () => {
     const s = state(
       { palette: 'viridis' },

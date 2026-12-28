@@ -5,7 +5,8 @@
 // state cannot say "automatic" by absence):
 //   - curve Colour — pinned iff the colour is not a member of the palette of
 //     the plot holding the curve (`plot.palette`, else the automatic one);
-//     reset writes that palette's colour at the curve's position.
+//     reset writes that palette's colour at the curve's position, past the
+//     colours of the recorded curves on that plot.
 //   - axis Label   — pinned iff it is neither `Y-Axis <n>` nor the stamped
 //     `axis.units`; reset writes `axis.units`, else `Y-Axis <n>` at the axis's
 //     position.
@@ -29,7 +30,7 @@
 // the plot whose id the target names, else the active plot.
 
 import {
-  colorForIndex,
+  freeColorForIndex,
   paletteOf,
   paletteSlot,
   storedPaletteId,
@@ -54,6 +55,11 @@ export interface TraceDotState {
  */
 export interface TraceDotModel {
   palette: Palette;
+  /**
+   * The colours of the recorded curves drawn on a plot, which a new curve there
+   * does not take; absent, the page has none.
+   */
+  recordedColors?(plotId: string): readonly string[];
 }
 
 type Ctx<S, M, Ui extends ToolUi> = ToolContext<S, M, Ui>;
@@ -172,7 +178,7 @@ export function curveColourDot<
       const plot = plotHoldingCurve(ctx.state, ctx.target.id);
       if (!plot) return undefined;
       const index = plot.traces.findIndex((t) => t.id === ctx.target.id);
-      return colorForIndex(paletteOf(plot), index);
+      return freeColorForIndex(paletteOf(plot), index, ctx.model.recordedColors?.(plot.id) ?? []);
     },
     set: (state, target, colour) =>
       colour === undefined ? state : patchCurve(state, target.id, { color: colour }),

@@ -9,6 +9,7 @@ import {
   automaticWireColour,
   getPalette,
   colorForIndex,
+  freeColorForIndex,
   hostPalette,
   isPaletteId,
   paletteOf,
@@ -62,6 +63,24 @@ describe('colorForIndex', () => {
 
   it('returns a fallback color for an empty palette', () => {
     expect(colorForIndex({ id: 'empty', label: 'Empty', colors: [] }, 0)).toBe('#000000');
+  });
+});
+
+describe('freeColorForIndex', () => {
+  const palette: Palette = { id: 'test', label: 'Test', colors: ['#aaa', '#bbb', '#ccc'] };
+  const colours = (taken: string[]) =>
+    [0, 1, 2, 3].map((index) => freeColorForIndex(palette, index, taken));
+
+  it('is the palette in order when nothing is taken', () => {
+    expect(colours([])).toEqual(['#aaa', '#bbb', '#ccc', '#aaa']);
+  });
+
+  it('passes over the taken colours, whatever their hex case', () => {
+    expect(colours(['#AAA', '#123456'])).toEqual(['#bbb', '#ccc', '#bbb', '#ccc']);
+  });
+
+  it('repeats the palette when every colour is taken', () => {
+    expect(colours(['#ccc', '#aaa', '#bbb'])).toEqual(['#aaa', '#bbb', '#ccc', '#aaa']);
   });
 });
 

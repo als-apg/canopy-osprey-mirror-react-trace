@@ -43,6 +43,10 @@ vi.mock('../PlotArea', async (original) => {
 vi.mock('../../workbench/WorkbenchLayout', async (original) =>
   (await import('../../test/traceAppHarness')).mocks.WorkbenchLayout(await original())
 );
+vi.mock(
+  '../PVSearchModal',
+  async () => (await import('../../test/traceAppHarness')).mocks.PVSearchModal
+);
 vi.mock('../../io/download', async (original) => ({
   ...(await original<object>()),
   ...(await import('../../test/traceAppHarness')).mocks.download,
@@ -381,6 +385,25 @@ describe('Show recorded', () => {
     expect(Object.keys(drawn(0))).toEqual([`A, ${PERIOD}`]);
     expect(reported()).toMatchObject({ live: true });
     expect(mark()).toBe(`Recorded data: ${PERIOD}`);
+  });
+
+  it('gives every curve and formula added there a colour no curve on the plot has', async () => {
+    await open(await logged(), 'recorded');
+    const { id, axes } = plots()[1];
+    const { ops } = captured.layout!.definition.binding;
+    const button = (label: RegExp) => screen.getByRole('button', { name: label });
+    const recordedColors = area()
+      .overlayByPlotId!.get(id)!
+      .curves.map(({ look }) => look.color);
+    expect(recordedColors).toHaveLength(2);
+    // The add row, Search PVs, Add formula and a curve's Create formula.
+    await act(async () => void (await ops.add(axes[0].id, 'B')));
+    act(() => captured.pvSearchModal!.onAdd(id, ['C', 'D']));
+    act(() => button(/^add formula/i).click());
+    act(() => captured.layout!.model.createFormula(plots()[1].traces[0].id));
+    const added = plots()[1].traces.map(({ color }) => color);
+    expect(added).toHaveLength(5);
+    expect(new Set([...recordedColors, ...added]).size).toBe(7);
   });
 
   it('says so when the view has no data', async () => {

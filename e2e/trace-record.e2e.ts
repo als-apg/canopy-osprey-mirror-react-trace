@@ -838,6 +838,9 @@ test('a live curve and a live formula beside the recorded ones return when the t
     expect.objectContaining({ plot: 1, channel: D }),
     expect.objectContaining({ plot: 1, expression: '{x1} * 2', inputs: { x1: D } }),
   ]);
+  // No two curves of the plot look the same.
+  const colours = before.curves.filter((c) => c.plot === 1).map((c) => c.look.color);
+  expect(new Set(colours).size).toBe(colours.length);
   await expect(reloadLoss(tool)).toHaveCount(0);
 
   // The drawings of plot 2 were shown for a look at its curves, and are hidden again.
