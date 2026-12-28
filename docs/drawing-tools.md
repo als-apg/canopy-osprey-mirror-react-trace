@@ -296,15 +296,13 @@ Drawings are part of the plot:
 - A **.trc.json** workspace keeps every drawing of every plot.
 - Exported images, printouts and E-Log attachments show the drawings as you
   see them, unless they are hidden.
-- An embedded Trace tile keeps the drawings of its **first plot** in its URL,
-  up to 64 of them. When the URL runs out of room, the last drawings are
-  dropped first (the browser console logs how many were kept); if not even
-  one fits, none are kept. A tile always reopens with everything its URL
-  kept, also from **Copy link to this view**; a link that is over the limit
-  when it arrives (one edited by hand) opens without its drawings, or
-  without its plot settings, rather than empty. The status line of
-  any other plot in an embedded tile says _Drawings on this plot are not
-  saved in the tile_.
+- An embedded Trace tile keeps the drawings of every plot in its URL, up to 64
+  per plot. When the URL runs out of room, the last drawings are dropped first,
+  those of the first plot before those of the others (the browser console logs
+  how many were kept); if not even one fits, none are kept. A tile always
+  reopens with everything its URL kept, also from **Copy link to this view**; a
+  link that is over the limit when it arrives (one edited by hand) opens without
+  its drawings, or without its plot settings, rather than empty.
 
 Correlation and Waveform links keep drawings as described in [Drawings in
 the link](#link-notices).

@@ -3,11 +3,10 @@
 // A 20 px line rendered as a sibling BELOW the plot wrapper (SinglePlot wraps
 // both in a flex column), so the wrapper still exactly overlays the canvas.
 // It shows the time under the pointer and the primary Y axis's value there,
-// plus two slots — the armed tool's hint and the embedded hint. The hints derive purely from props (`tool`, `plotIndex`) so
-// they never touch the plot's option build: a 1-point tool reads "click to
-// place", a 2-point tool (Measure too) "drag or click twice"; embedded,
-// every plot but the first (the only one the tile publishes, see
-// embed/stateOut.ts) says its drawings are not saved.
+// plus two slots: the armed tool's hint and a notice of the owner. The hint
+// derives purely from the `tool` prop, so it never touches the plot's option
+// build: a 1-point tool reads "click to place", a 2-point tool (Measure too)
+// "drag or click twice".
 //
 // Through the catalog: the time is the plot's x axis
 // descriptor's `'status'` form (Trace: the time axis, the crosshair's format),
@@ -33,7 +32,7 @@ import {
 } from '../plot/geometry';
 import type { Catalog, GridProjection, XAxisDescriptor } from './catalog/types';
 import type { Tool } from './tools';
-import { embeddedHintFor, toolHintIn } from './statusHints';
+import { toolHintIn } from './statusHints';
 
 /** Height of the status line in CSS pixels. */
 const STATUS_LINE_HEIGHT = 20;
@@ -53,17 +52,10 @@ export interface StatusLineProps {
   primaryAxisId?: string;
   /** The armed tool; its hint fills the tool slot unless `toolHint` is given. */
   tool?: Tool;
-  /** This plot's position in the plot list (0 = the one an embedded tile saves). */
-  plotIndex?: number;
-  /**
-   * The app runs embedded in a host tile (Trace's `isEmbedded()`, injected so
-   * the drawing core reads no app state); absent = not embedded.
-   */
-  embedded?: boolean;
   /** Explicit tool-slot content; overrides the hint derived from `tool`. */
   toolHint?: ReactNode;
-  /** Explicit embedded-slot content; overrides the hint derived from `plotIndex`. */
-  embeddedHint?: ReactNode;
+  /** What the line says after the hint. */
+  notice?: ReactNode;
   /** The plot's tools (the hint's source). */
   catalog: Catalog;
   /** The plot's x axis (the time slot's format). */
@@ -103,17 +95,13 @@ export function StatusLine({
   projectionStore,
   primaryAxisId,
   tool,
-  plotIndex,
-  embedded = false,
   toolHint: toolHintProp,
-  embeddedHint: embeddedHintProp,
+  notice,
   catalog,
   xAxis,
   focusAxisId,
 }: StatusLineProps) {
   const toolHint = toolHintProp !== undefined ? toolHintProp : toolHintIn(catalog, tool, { xAxis });
-  const embeddedHint =
-    embeddedHintProp !== undefined ? embeddedHintProp : embeddedHintFor(plotIndex, embedded);
   const cursor = useSyncExternalStore(cursorStore.subscribe, cursorStore.get, cursorStore.get);
   const projection = useProjection(projectionStore);
 
@@ -156,7 +144,7 @@ export function StatusLine({
       <span data-status-tool-hint="" style={{ marginLeft: 'auto' }}>
         {toolHint}
       </span>
-      {embeddedHint != null && <span data-status-embedded-hint="">{embeddedHint}</span>}
+      {notice != null && <span data-status-notice="">{notice}</span>}
     </div>
   );
 }

@@ -47,7 +47,6 @@ import { PlotTabName } from './PlotTabName';
 import { AxisMenu, TimeBandMenu } from '../tools/trace/plot/menus';
 import { BUILTIN_CATALOG } from '../annotations/catalog';
 import { DrawingLayers, DrawingRailFor } from '../annotations/host/DrawingOverlay';
-import { isEmbedded } from '../embed/embedded';
 import { DrawingStatusLine } from '../annotations/host/DrawingStatusLine';
 import {
   useDrawingHost,
@@ -456,11 +455,6 @@ interface SinglePlotProps {
   focusedTraceId?: string | null;
   /** Puts a curve in focus (a click near it in the plot area). */
   onFocusTrace?: (traceId: string) => void;
-  /**
-   * This plot's position in the plot list. Embedded, only the first plot is
-   * saved in the tile; the status line of any other says so.
-   */
-  plotIndex?: number;
 }
 
 /**
@@ -496,7 +490,6 @@ export function SinglePlot({
   onPlotLayout,
   focusedTraceId,
   onFocusTrace,
-  plotIndex,
 }: SinglePlotProps) {
   // The plot as it is drawn: every curve on the time axis, with the recorded
   // ones after its own. Without a record it is the plot itself.
@@ -527,8 +520,6 @@ export function SinglePlot({
       onAnnotationsHidden !== undefined ||
       onPlotView !== undefined);
   const railRight = railShown ? railEdge : 0;
-  // Embedded in a host tile (the page query does not change while mounted).
-  const [embedded] = useState(isEmbedded);
   const visibleAxes = plot.axes.filter((a) => a.visible);
   // Slots, sides and grid insets, under the plot's Rulers setting and the
   // curve in focus (effectiveRulers.ts). The bottom inset is for a legend of
@@ -1587,9 +1578,7 @@ export function SinglePlot({
         )}
       </div>
       {sideLegend}
-      {plot.showStatusLine !== false && (
-        <DrawingStatusLine host={host} plotIndex={plotIndex} embedded={embedded} />
-      )}
+      {plot.showStatusLine !== false && <DrawingStatusLine host={host} />}
     </div>
   );
 }
@@ -1921,7 +1910,6 @@ export function PlotArea({
             <ErrorBoundary key={activePlot.id} resetKeys={[activePlot]}>
               <PlotWithStatistics
                 plot={activePlot}
-                plotIndex={plots.indexOf(activePlot)}
                 archiveResults={archiveResultsByPlot.get(activePlot.id) ?? EMPTY_RESULTS}
                 liveResults={liveResultsByPlot.get(activePlot.id) ?? EMPTY_LIVE_RESULTS}
                 formulaResults={formulaResultsByPlot.get(activePlot.id) ?? EMPTY_FORMULA_RESULTS}
@@ -2018,7 +2006,6 @@ export function PlotArea({
                   <ErrorBoundary resetKeys={[plot]}>
                     <PlotWithStatistics
                       plot={plot}
-                      plotIndex={plots.indexOf(plot)}
                       archiveResults={archiveResultsByPlot.get(plot.id) ?? EMPTY_RESULTS}
                       liveResults={liveResultsByPlot.get(plot.id) ?? EMPTY_LIVE_RESULTS}
                       formulaResults={formulaResultsByPlot.get(plot.id) ?? EMPTY_FORMULA_RESULTS}
