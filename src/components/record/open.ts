@@ -26,7 +26,7 @@ import {
 } from '../../embed/initialPlots';
 import type { TraceRecordPage } from '../../embed/stateOut';
 import { readTraceSettings } from '../../io/recordSettings';
-import { automaticPalette, withAutomaticColours } from '../../palettes';
+import { automaticPalette, withAutomaticColours, withoutClashes } from '../../palettes';
 import type { OpenRequest } from '../../record/messages';
 import { recordedCurves, type RecordedCurve } from '../../record/recordedCurves';
 import type { ToolRecord } from '../../record/types';
@@ -155,19 +155,6 @@ export function openTrace(
       return kept ? [[id, window] as const] : [];
     })
   );
-  const view: TraceView = {
-    plots: plots.map((plot) => {
-      if (show === 'recorded') return { ...plot, traces: [] };
-      const dropped = plotViews.get(plot.id)!.moved && !windows.has(plot.id);
-      return withAutomaticColours(dropped ? { ...plot, autoScroll: true } : plot);
-    }),
-    activePlotId,
-    viewMode,
-    viewWindowByPlot: windows,
-    annotationsHidden: new Set(
-      plots.filter(({ id }) => plotViews.get(id)!.drawingsHidden).map(({ id }) => id)
-    ),
-  };
   const recorded: TraceRecorded = {
     show,
     view: { ...recordedCurves(record, source, show), statistics: record.statistics },
@@ -176,6 +163,20 @@ export function openTrace(
         id,
         { index, endMs: Math.round(plotViews.get(id)!.window.toNs / 1e6) },
       ])
+    ),
+  };
+  const view: TraceView = {
+    plots: plots.map((plot) => {
+      if (show === 'recorded') return { ...plot, traces: [] };
+      const dropped = plotViews.get(plot.id)!.moved && !windows.has(plot.id);
+      const live = withAutomaticColours(dropped ? { ...plot, autoScroll: true } : plot);
+      return withoutClashes(live, recordedColours(recorded, plot.id));
+    }),
+    activePlotId,
+    viewMode,
+    viewWindowByPlot: windows,
+    annotationsHidden: new Set(
+      plots.filter(({ id }) => plotViews.get(id)!.drawingsHidden).map(({ id }) => id)
     ),
   };
   const held = {

@@ -448,6 +448,29 @@ export function withAutomaticColours<P extends PalettedPlot>(
 }
 
 /**
+ * `plot`, which follows the automatic palette and also draws curves in the
+ * colours `recorded`, with a free colour (see {@link curveColours}) for each
+ * curve in an automatic colour that a recorded one has. A record keeps only the
+ * slot of such a colour, so this is what a plot read from one needs under
+ * another theme. Unchanged (same object) when none clashes.
+ */
+export function withoutClashes<P extends PalettedPlot>(plot: P, recorded: readonly string[]): P {
+  if (isPaletteId(plot.palette)) return plot;
+  const own = plot.traces.map(({ color }) => color);
+  const free = own.map(
+    (colour) =>
+      colour !== undefined &&
+      automaticSlot(colour) >= 0 &&
+      recorded.some((other) => sameColour(colour, other))
+  );
+  if (!free.includes(true)) return plot;
+  const stated = own.map((colour, i) => (free[i] ? undefined : colour));
+  const colours = curveColours(stated, automaticPalette(), recorded);
+  const traces = plot.traces.map((t, i) => (free[i] ? { ...t, color: colours[i] } : t));
+  return { ...plot, traces };
+}
+
+/**
  * `plot` switched to palette `id` (undefined = automatic): the stored id is
  * normalised and every curve still at a colour of the old palette is
  * recoloured by slot, or beside curves in the colours `recorded` as

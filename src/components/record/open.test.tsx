@@ -454,6 +454,29 @@ describe('Show recorded', () => {
       expect(keep()).toBe('plot,plots');
       expect(loss()).toBeNull();
     });
+
+    it('gives no live curve the colour of a recorded one when it is opened again', async () => {
+      setHostSeries(SERIES);
+      setColorMode('light');
+      const first = await logged();
+      setColorMode('dark');
+      await open(first, 'recorded');
+      act(() => captured.pvSearchModal!.onAdd(plots()[0].id, ['A', 'B']));
+      expect(colours()[0]).toEqual(SERIES.dark.slice(0, 2));
+      const record = await log();
+
+      // In the light theme the slot of the first curve has the recorded curve's colour.
+      setColorMode('light');
+      await open(record, 'live', { source: SECOND });
+      const [{ look }] = area().overlayByPlotId!.get(plots()[0].id)!.curves;
+      expect(look.color).toBe(SERIES.light[0]);
+      const expected = [SERIES.light[2], SERIES.light[1]];
+      expect(colours()[0]).toEqual(expected);
+      const { query } = reported();
+      expect(loss()).toBeNull();
+      await open(record, 'live', { source: SECOND, query: String(query) });
+      expect(colours()[0]).toEqual(expected);
+    });
   });
 
   it('says so when the view has no data', async () => {
