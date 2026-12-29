@@ -25,12 +25,15 @@
 //     downloads nothing; ⌘P, ⌘O, ⌘I and Alt+D still act with the bar absent;
 //   * Correlation's and Waveform's Pause, invoked by the host, flips the
 //     reported state, and Waveform's Snapshot adds a reference curve;
+//   * a Trace plot whose chart was created while the host hid the frame has the
+//     size of its plot once the frame is shown;
 //   * the same pages with `embedded=true` alone keep the actions bar and the
 //     standalone plot row, and post no report.
 
 import { expect, test, type Page } from '@playwright/test';
 
 import {
+  HOST_PATH,
   installHost,
   invokeTool,
   messagesOfType,
@@ -407,4 +410,34 @@ test.describe('waveform under the host bar', () => {
     );
     expect(report.actions.find((a) => a.id === 'pause')?.pressed).toBe(true);
   });
+});
+
+test('a plot created while the host hides the frame is drawn once it is shown', async ({
+  page,
+}) => {
+  await mockMole(page);
+  await mockHare(page);
+  await mockFormulaEngine(page);
+  await installHost(page);
+  const src = encodeURIComponent(`/?embedded=true&pv=${MOLE_PV}&range=-1h`);
+  await page.goto(`${HOST_PATH}?src=${src}`, { waitUntil: 'commit' });
+  await page.locator('#tool').waitFor({ state: 'attached' });
+  // In the page, so that the frame is shown right after the chart is there:
+  // that resize is the one the chart library drops.
+  await page.evaluate(async () => {
+    const frame = document.getElementById('tool') as HTMLIFrameElement;
+    frame.style.display = 'none';
+    while (!frame.contentDocument?.querySelector('.echarts-for-react > div'))
+      await new Promise((next) => setTimeout(next, 1));
+    frame.style.display = '';
+  });
+  const tool = page.frameLocator('#tool');
+  const slot = tool.locator('.echarts-for-react');
+  const canvas = slot.locator('canvas').first();
+  await expect
+    .poll(async () => {
+      const [drawn, plot] = [await canvas.boundingBox(), await slot.boundingBox()];
+      return drawn !== null && plot !== null && plot.width > 0 && drawn.width === plot.width;
+    })
+    .toBe(true);
 });

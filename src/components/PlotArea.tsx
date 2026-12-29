@@ -612,6 +612,15 @@ export function SinglePlot({
   // onto deepen the grid's bottom inset, in the option and in everything that
   // reads the layout (projection, hit-testing, badges).
   const height = useElementHeight(wrapRef);
+  // A chart created while the page is hidden has no size, and draws nothing
+  // until it is resized. echarts-for-react drops the first resize after a chart
+  // is created, which is the one that shows the page.
+  useEffect(() => {
+    const chart = liveChart();
+    if (width > 0 && height > 0 && chart?.getWidth() === 0) {
+      chart.resize({ width: 'auto', height: 'auto' });
+    }
+  }, [liveChart, width, height]);
   const legendBox = plotLegendLayout(plot, liveResults, chartFontFamily, width, height);
   const gridBottom = baseLayout.gridBottom + legendBox.extraInset;
   const layout = { ...baseLayout, gridBottom };
