@@ -136,6 +136,8 @@ const { SUPPORTED_RECORDS } = await import('../../record/supported');
 const { TRACE_SETTINGS_VERSION } = await import('../../io/recordSettings');
 const { STATE_OUT_DEBOUNCE_MS, traceRecordReport } = await import('../../embed/stateOut');
 const { recordedStatistics } = await import('../../tools/trace/metrics');
+const { setHostSeries, setupColorMode } = await import('../../state/colorMode');
+const { setColorMode } = await import('@slaclab/canopy-shell/color-mode');
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -404,6 +406,54 @@ describe('Show recorded', () => {
     const added = plots()[1].traces.map(({ color }) => color);
     expect(added).toHaveLength(5);
     expect(new Set([...recordedColors, ...added]).size).toBe(7);
+  });
+
+  describe('beside live curves, when the theme of the host changes', () => {
+    const SERIES = {
+      light: ['#101010', '#202020', '#303030', '#404040', '#505050', '#606060'],
+      dark: ['#a1a1a1', '#b2b2b2', '#c3c3c3', '#d4d4d4', '#e5e5e5', '#f6f6f6'],
+    };
+    const colours = () => plots().map((p) => p.traces.map(({ color }) => color));
+    afterEach(() => {
+      setHostSeries(null);
+      window.localStorage.clear();
+      setupColorMode();
+    });
+
+    it('leaves the view to the record as before', async () => {
+      setHostSeries(SERIES);
+      setColorMode('dark');
+      await open(await logged(), 'recorded');
+      const [first, second] = plots();
+      act(() => captured.pvSearchModal!.onAdd(first.id, ['A', 'B']));
+      act(() => captured.pvSearchModal!.onAdd(second.id, ['B']));
+      // On a curve only the record has: no query can write the plots.
+      plots().forEach(({ id, axes }, i) => {
+        const [{ id: curve }] = area().overlayByPlotId!.get(id)!.curves;
+        const note = {
+          id: `note-${i}`,
+          kind: 'note' as const,
+          points: [{ t: T0, v: 1 }],
+          axisId: axes[0].id,
+          traceId: curve,
+          color: '#ff00ff',
+          width: 0.75 as const,
+          text: 'here',
+        };
+        edit(i, (p) => ({ ...p, annotations: [note] }));
+      });
+      const record = await log();
+      const keep = () => new URLSearchParams(String(reported().query)).get('keep');
+
+      await open(record, 'live', { source: SECOND });
+      const dark = colours();
+      expect(keep()).toBe('plot,plots');
+      act(() => setColorMode('light'));
+      const light = colours();
+      expect(light).not.toEqual(dark);
+      expect(keep()).toBe('plot,plots');
+      expect(loss()).toBeNull();
+    });
   });
 
   it('says so when the view has no data', async () => {

@@ -24,6 +24,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { BUILTIN_CATALOG } from '../annotations/catalog';
 import { encodeDrawings } from '../annotations/config';
 import { NO_SHED } from '../annotations/host/shedStore';
+import { automaticPalette, withAutomaticColours } from '../palettes';
 import { linkPlotConfig } from '../tools/trace/defaults';
 import {
   STATE_OUT_DEBOUNCE_MS,
@@ -240,15 +241,28 @@ function movesRecorded(
 }
 
 /**
+ * `record` with its automatic colours brought to the palette in force, as the
+ * page does with its own curves when the host's theme changes.
+ */
+function underTheme(record: TraceRecordView): TraceRecordView {
+  const automatic = automaticPalette();
+  const plots = record.plots.map((p, i) =>
+    withAutomaticColours(p, automatic, record.automatic, record.recordedColors[i])
+  );
+  return { ...record, plots, automatic };
+}
+
+/**
  * The report of a page opened from a record: also the tool's answer to the
  * open request. `warn` gets what the query leaves out.
  */
 export function traceRecordReport(
   plots: readonly Plot[],
-  { record, recorded, ...page }: TraceRecordPage,
+  { record: opened, recorded, ...page }: TraceRecordPage,
   warn?: QueryWarn
 ): RecordReport {
   const { viewMode, activePlotId, viewWindowByPlot, annotationsHidden } = page;
+  const record = underTheme(opened);
   // By place: after a reload the recorded curves are in the plots of the record's places.
   const { recordedColors } = record;
   const view = shownView({ plots, viewWindowByPlot }, recordedColors);

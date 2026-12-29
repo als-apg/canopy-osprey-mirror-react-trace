@@ -26,7 +26,7 @@ import {
 } from '../../embed/initialPlots';
 import type { TraceRecordPage } from '../../embed/stateOut';
 import { readTraceSettings } from '../../io/recordSettings';
-import { withAutomaticColours } from '../../palettes';
+import { automaticPalette, withAutomaticColours } from '../../palettes';
 import type { OpenRequest } from '../../record/messages';
 import { recordedCurves, type RecordedCurve } from '../../record/recordedCurves';
 import type { ToolRecord } from '../../record/types';
@@ -178,7 +178,11 @@ export function openTrace(
       ])
     ),
   };
-  const held = { ...view, recordedColors: plots.map(({ id }) => recordedColours(recorded, id)) };
+  const held = {
+    ...view,
+    recordedColors: plots.map(({ id }) => recordedColours(recorded, id)),
+    automatic: automaticPalette(),
+  };
   const query = plotQuery(search);
   return {
     record: held,

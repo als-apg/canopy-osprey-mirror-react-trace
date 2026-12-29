@@ -256,6 +256,8 @@ export interface TraceView extends TracePageState {
 export interface TraceRecordView extends TraceView {
   /** Per plot, in their order, the colours of the recorded curves the page draws in it. */
   recordedColors: readonly (readonly string[])[];
+  /** The automatic palette in force when the record was opened, which its live curves have. */
+  automatic: Palette;
 }
 
 function sameRange(a: TraceQueryXAxis, b: TraceQueryXAxis): boolean {

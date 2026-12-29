@@ -18,7 +18,15 @@ import { MAX_QUERY_BYTES, parseTraceRecordQuery } from './query';
 import { newFormula, newPlot } from './plotConfig';
 import { defaultAnnotationColor } from '../annotationTheme';
 import type { Annotation } from '../annotations/model';
-import { colorForIndex, DEFAULT_PALETTE_ID, getPalette } from '../palettes';
+import {
+  automaticPalette,
+  colorForIndex,
+  DEFAULT_PALETTE_ID,
+  getPalette,
+  withAutomaticColours,
+} from '../palettes';
+import { setHostSeries, setupColorMode, type HostSeries } from '../state/colorMode';
+import { setColorMode } from '@slaclab/canopy-shell/color-mode';
 import type { Plot } from '../types';
 
 const A = 'TEST:DIAG:BPM:01:POSITION:X';
@@ -296,6 +304,7 @@ function recordView(over: Partial<Plot> = {}): TraceRecordView {
     viewWindowByPlot: new Map([['plot-9', zoom]]),
     annotationsHidden: new Set(['plot-9']),
     recordedColors: [],
+    automatic: automaticPalette(),
   };
 }
 
@@ -603,6 +612,66 @@ describe('the report of a page opened from a record', () => {
       expect(lost).toEqual([]);
       expect(parseTraceRecordQuery(query).plot?.traces).toEqual([{}, { color: colors[4] }]);
       expect(lookOf(openTraceRecordQuery(query, record))).toEqual(lookOf(view));
+    });
+
+    describe('after the theme of the host changed', () => {
+      const SERIES: HostSeries = {
+        light: ['#101010', '#202020', '#303030', '#404040', '#505050', '#606060'],
+        dark: ['#a1a1a1', '#b2b2b2', '#c3c3c3', '#d4d4d4', '#e5e5e5', '#f6f6f6'],
+      };
+      const OTHER: HostSeries = {
+        light: ['#111111', '#212121', '#313131', '#414141', '#515151', '#616161'],
+        dark: ['#aa1111', '#bb2222', '#cc3333', '#dd4444', '#ee5555', '#ff6666'],
+      };
+      afterEach(() => {
+        setHostSeries(null);
+        window.localStorage.clear();
+        setupColorMode();
+      });
+
+      const changes: [string, () => void, () => void][] = [
+        [
+          'the colour mode',
+          () => (setHostSeries(SERIES), setColorMode('dark')),
+          () => setColorMode('light'),
+        ],
+        ['the series colours arrive', () => {}, () => setHostSeries(SERIES)],
+        ['the series colours', () => setHostSeries(SERIES), () => setHostSeries(OTHER)],
+      ];
+      it.each(changes)('leaves to the record what it did before: %s', (_, before, after) => {
+        before();
+        const from = automaticPalette();
+        // In both plots a recorded curve has the first colour; the live ones have the next.
+        const at = (i: number) => colorForIndex(from, i);
+        const base = recordedView();
+        const formula = { ...newFormula('f0', curve.axisId, at(3)), expression: '1' };
+        const inSecond = {
+          traces: [live(C, at(1), { axisId: base.plots[1].axes[0].id })],
+          // On a curve that only the record has, so no query can write either plot.
+          annotations: [note(8, { axisId: base.plots[1].axes[0].id, traceId: 'recorded-2' })],
+        };
+        const annotations = [note(1, { traceId: 'recorded-1' })];
+        const record: TraceRecordView = {
+          ...withSecond(
+            withFirst(base, { traces: [live(A, at(1)), live(B, at(2)), formula], annotations }),
+            inSecond
+          ),
+          recordedColors: [[at(0)], [at(0)]],
+          automatic: from,
+        };
+        expect(keepOf(report(record, record, true).query)).toEqual(['plot', 'plots']);
+
+        after();
+        const to = automaticPalette();
+        // What the page does with its curves.
+        const plots = record.plots.map((p, i) =>
+          withAutomaticColours(p, to, from, record.recordedColors[i])
+        );
+        expect(plots[0].traces[0].color).not.toBe(at(1));
+        const { query, lost } = report({ ...record, plots }, record, true);
+        expect(lost).toEqual([]);
+        expect(keepOf(query)).toEqual(['plot', 'plots']);
+      });
     });
 
     it('comes back beside the live curves and formulas the record has', () => {
