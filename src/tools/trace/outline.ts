@@ -75,7 +75,7 @@ import { TIME_X_AXIS } from '../../annotations/catalog/xAxis';
 import { hasValueAxisIn } from '../../annotations/model';
 import { DRAWING_STAYS_REASON } from '../shared/drawingOutline';
 import { makeId } from '../../id';
-import { freeColorForIndex, paletteOf, paletteSlot } from '../../palettes';
+import { newCurveColours, paletteOf, paletteSlot } from '../../palettes';
 import type { PvSearch } from '../../pvSearch';
 import { traceLabel } from '../../traceLabel';
 import type { Axis, Plot, PVTrace } from '../../types';
@@ -258,14 +258,15 @@ export function moveToPlotRefusal(state: TraceDotState, id: string, plotId: stri
  * curves: on the axis with the source axis's unit, else a new axis
  * `newAxisId` with that unit, else the first axis. Same id and settings; a
  * colour still on the source palette takes the target palette's slot for its
- * new position, past the colours in `taken`. Unchanged when `moveToPlotRefusal` refuses.
+ * new position, or beside its recorded curves, in the colours `recorded`, a
+ * free one (palettes.ts `curveColours`). Unchanged when `moveToPlotRefusal` refuses.
  */
 export function moveCurveToPlot<S extends TraceDotState>(
   state: S,
   id: string,
   plotId: string,
   newAxisId: string,
-  taken: readonly string[] = []
+  recorded: readonly string[] = []
 ): S {
   if (moveToPlotRefusal(state, id, plotId) !== null) return state;
   const from = plotHoldingCurve(state, id)!;
@@ -274,7 +275,7 @@ export function moveCurveToPlot<S extends TraceDotState>(
   const firstAxisId = to.axes[0].id;
   const color =
     paletteSlot(curve.color, paletteOf(from)) >= 0
-      ? freeColorForIndex(paletteOf(to), to.traces.length, taken)
+      ? newCurveColours(to.traces, 1, paletteOf(to), recorded)[0]
       : curve.color;
   const moved: PVTrace = { ...curve, axisId: firstAxisId, color };
   const next: S = {
@@ -477,8 +478,8 @@ export async function reassignUnitAxis<S extends TraceDotState>(
 /**
  * The Search PVs dialog's Add: one curve per PV (trimmed, blanks and repeats
  * dropped), from the shared new-curve defaults, on the first axis of the plot
- * `plotId`, coloured on from that plot's palette past the colours of its
- * recorded curves, all in one write. Each new
+ * `plotId`, in the automatic colours of that plot (palettes.ts
+ * `curveColours`), all in one write. Each new
  * curve then asks for its unit's axis on the plot's archiver, so PVs with the
  * same unit end up sharing one. Returns the new curves' ids in order; none
  * when there is no such plot, it has no axis, or no name is left.
@@ -492,18 +493,10 @@ export function addPvCurves<S extends TraceDotState>(
   const axisId = plot?.axes[0]?.id;
   const names = [...new Set(pvNames.map((name) => name.trim()).filter(Boolean))];
   if (!plot || !axisId || names.length === 0) return [];
-  const palette = paletteOf(plot);
-  const taken = io.recordedColors?.(plotId) ?? [];
+  const recorded = io.recordedColors?.(plotId) ?? [];
+  const colours = newCurveColours(plot.traces, names.length, paletteOf(plot), recorded);
   // displayName stays '': the row label follows the PV.
-  const curves = names.map((pv, i) =>
-    newSiteTrace(
-      makeId('trace'),
-      pv,
-      axisId,
-      freeColorForIndex(palette, plot.traces.length + i, taken),
-      []
-    )
-  );
+  const curves = names.map((pv, i) => newSiteTrace(makeId('trace'), pv, axisId, colours[i], []));
   io.update((state) => appendCurves(state, plotId, curves));
   for (const curve of curves) {
     void reassignUnitAxis(io, curve.id, curve.pvName, axisId, plot.archiver);
@@ -539,7 +532,7 @@ export function traceBinding<S extends TraceDotState, M extends TraceCurveModel>
 
   const recordedColors = (plotId: string) => getModel().recordedColors?.(plotId) ?? [];
   const newCurveColor = (plot: Plot) =>
-    freeColorForIndex(getModel().palette, plot.traces.length, recordedColors(plot.id));
+    newCurveColours(plot.traces, 1, getModel().palette, recordedColors(plot.id))[0];
 
   async function add(sectionId: string, raw: string): Promise<AddRefusal | void> {
     const pv = raw.trim();

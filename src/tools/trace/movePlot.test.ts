@@ -125,10 +125,10 @@ describe('moveCurveToPlot: colour', () => {
     expect(curveIn(next, 'p2', 'fast')?.color).toBe(colorForIndex(VIRIDIS, 1));
   });
 
-  it('passes over the colours taken on the target plot', () => {
-    const taken = [colorForIndex(VIRIDIS, 1), colorForIndex(VIRIDIS, 0)];
-    const next = moveCurveToPlot(state({ palette: 'viridis' }), 'fast', 'p2', 'x', taken);
-    expect(curveIn(next, 'p2', 'fast')?.color).toBe(colorForIndex(VIRIDIS, 3));
+  it('is one no recorded and no other curve of the target plot has', () => {
+    const recorded = [colorForIndex(VIRIDIS, 1), colorForIndex(VIRIDIS, 0)];
+    const next = moveCurveToPlot(state({ palette: 'viridis' }), 'fast', 'p2', 'x', recorded);
+    expect(curveIn(next, 'p2', 'fast')?.color).toBe(colorForIndex(VIRIDIS, 2));
   });
 
   it('a user-set colour travels', () => {

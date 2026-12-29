@@ -52,6 +52,7 @@ import {
   clockPlot,
   loadedCurves,
   plotOverlay,
+  recordedColours,
   recordedEndMs,
   shownRecorded,
   unshifted,
@@ -71,7 +72,7 @@ import { useFormulaSeries, type FormulaSeriesResult } from '../hooks/useFormulaS
 import type { TimeWindowNs } from '../api/time';
 import { relativeRangeMs, resolveTimeWindow } from '../api/time';
 import { useHostSeries, useHostThemeId } from '../state/colorMode';
-import { automaticPalette, freeColorForIndex, paletteOf, withAutomaticColours } from '../palettes';
+import { automaticPalette, newCurveColours, paletteOf, withAutomaticColours } from '../palettes';
 import { withFilePalette } from '../io/paletteInference';
 import { downloadBlob, downloadDataUrl, pickFile } from '../io/download';
 import {
@@ -549,6 +550,12 @@ function TracePage({
     detached: boolean;
     pv?: string;
   }>({ open: false, minimized: false, detached: false });
+  // Bumped on every workspace load. It keys the plot subtree (and the error
+  // boundaries' resets), so a loaded workspace that reuses a plot id remounts
+  // its charts instead of inheriting the outgoing workspace's chart state.
+  const [workspaceGeneration, setWorkspaceGeneration] = useState(0);
+  // A loaded workspace may reuse the plot ids of the record.
+  const recorded = workspaceGeneration === 0 ? openedWith : undefined;
   const { colorMode } = useColorMode();
   // The automatic palette: the host theme's series colours in the current
   // mode, else the built-in default. When it changes (the host's colours
@@ -565,10 +572,12 @@ function TracePage({
     if (from === automatic) return;
     automaticRef.current = automatic;
     setTool((s) => {
-      const next = s.plots.map((p) => withAutomaticColours(p, automatic, from));
+      const next = s.plots.map((p) =>
+        withAutomaticColours(p, automatic, from, recordedColours(recorded, p.id))
+      );
       return next.every((p, i) => p === s.plots[i]) ? s : { ...s, plots: next };
     });
-  }, [automatic]);
+  }, [automatic, recorded]);
   const elogConfig = useElogConfig();
   const capabilities = useTraceCapabilities();
   // E-Log post dialog. `captured` holds the plot PNGs snapshotted at open time
@@ -637,13 +646,6 @@ function TracePage({
       fetchTimerRef.current = null;
     };
   }, [viewWindowByPlot]);
-  // Bumped on every workspace load. It keys the plot subtree (and the error
-  // boundaries' resets), so a loaded workspace that reuses a plot id remounts
-  // its charts instead of inheriting the outgoing workspace's chart state.
-  const [workspaceGeneration, setWorkspaceGeneration] = useState(0);
-  // A loaded workspace may reuse the plot ids of the record.
-  const recorded = workspaceGeneration === 0 ? openedWith : undefined;
-
   // Per-plot "now". A following plot's anchor advances once per its refresh
   // interval; any other plot's anchor holds, which freezes its window. While
   // the embedding host hides Trace (and nothing is detached) every anchor
@@ -844,8 +846,7 @@ function TracePage({
     });
     if (overlay !== undefined) overlayByPlotId.set(p.id, overlay);
   }
-  const recordedColors = (plotId: string) =>
-    (overlayByPlotId.get(plotId)?.curves ?? []).map(({ look }) => String(look.color));
+  const recordedColors = (plotId: string) => recordedColours(recorded, plotId);
 
   // When a following plot stops following, pin its anchor where its axis ends
   // right now so freezing doesn't pull the axis back: at its axis end (it may
@@ -1164,12 +1165,13 @@ function TracePage({
     const source = plot?.traces.find((t) => t.id === sourceTraceId);
     if (!plot || !source) return;
     const id = makeId('formula');
+    const [color] = newCurveColours(plot.traces, 1, paletteOf(plot), recordedColors(plot.id));
     const base: PVTrace = {
       id,
       kind: 'formula',
       pvName: '',
       displayName: `f(${source.pvName || source.displayName || 'curve'})`,
-      color: freeColorForIndex(paletteOf(plot), plot.traces.length, recordedColors(plot.id)),
+      color,
       visible: true,
       axisId: source.axisId,
       useLive: false,

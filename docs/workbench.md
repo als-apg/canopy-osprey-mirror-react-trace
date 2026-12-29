@@ -254,6 +254,11 @@ while the plot keeps the record's range. The recorded curves belong to a plot by
 its place: close a plot before another one, and a reload draws them in the wrong
 plot. Trace says so while it is the case.
 
+On a plot with recorded curves, a live curve without a `color` gets the first
+colour of the palette that no other curve of the plot has, recorded or live;
+Trace leaves that colour out of the query it reports. When every colour is
+taken, it gets the colour of its place, as on any other page.
+
 Trace writes fixed ranges in UTC there and, while there is room, the switches
 and axis scales of every plot also at their defaults. These keys exist only
 there; any other page ignores them. Plots are counted from 0:

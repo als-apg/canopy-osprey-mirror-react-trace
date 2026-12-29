@@ -174,19 +174,64 @@ export function colorForIndex(palette: Palette, index: number): string {
   return palette.colors[i];
 }
 
+const sameColour = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
 /**
- * The automatic colour of the curve at `index` on a plot that also draws curves
- * in the colours `taken`: the palette's colours in order without those, or all
- * of them when none is left.
+ * The colours of the curves of one plot, in their order: `own` has the ones
+ * that are stated, and undefined for a curve whose colour is automatic. That is
+ * the palette's colour at the curve's place. On a plot that also draws recorded
+ * curves, in the colours `recorded`, it is the first one of the palette that
+ * neither these nor another curve of the plot has, or that at its place when
+ * none is left.
  */
-export function freeColorForIndex(
+export function curveColours(
+  own: readonly (string | undefined)[],
   palette: Palette,
-  index: number,
-  taken: readonly string[]
-): string {
-  const used = new Set(taken.map((colour) => colour.toLowerCase()));
-  const colors = palette.colors.filter((colour) => !used.has(colour.toLowerCase()));
-  return colorForIndex(colors.length === 0 ? palette : { ...palette, colors }, index);
+  recorded: readonly string[]
+): string[] {
+  const taken = [...recorded, ...own.filter((colour) => colour !== undefined)];
+  return own.map((stated, index) => {
+    if (stated !== undefined) return stated;
+    const free =
+      recorded.length === 0
+        ? undefined
+        : palette.colors.find((colour) => !taken.some((other) => sameColour(colour, other)));
+    const colour = free ?? colorForIndex(palette, index);
+    taken.push(colour);
+    return colour;
+  });
+}
+
+/** The colours of `count` curves added after `traces` (see {@link curveColours}). */
+export function newCurveColours(
+  traces: readonly { color?: string }[],
+  count: number,
+  palette: Palette,
+  recorded: readonly string[]
+): string[] {
+  const own = [...traces.map(({ color }) => color), ...new Array<undefined>(count).fill(undefined)];
+  return curveColours(own, palette, recorded).slice(traces.length);
+}
+
+/**
+ * Per curve whether its colour, of those in `colours`, need not be stated:
+ * `curveColours` gives it again from the others that are.
+ */
+export function automaticCurves(
+  colours: readonly (string | undefined)[],
+  palette: Palette,
+  recorded: readonly string[]
+): boolean[] {
+  const own = new Array<string | undefined>(colours.length).fill(undefined);
+  // Stating one colour can change what the others are given, so one at a time.
+  for (;;) {
+    const given = curveColours(own, palette, recorded);
+    const at = colours.findIndex(
+      (colour, i) => colour !== undefined && own[i] === undefined && !sameColour(colour, given[i])
+    );
+    if (at < 0) return own.map((colour) => colour === undefined);
+    own[at] = colours[at];
+  }
 }
 
 // ── Per-plot palette ─────────────────────────────────────────────────────────
@@ -299,16 +344,35 @@ export function automaticWireColour(
   index: number,
   series: HostSeries | null = getHostSeries()
 ): string | undefined {
-  const builtIn = getPalette(DEFAULT_PALETTE_ID);
-  if (colour === colorForIndex(builtIn, index)) return undefined;
-  if (series === null) return colour;
-  for (const list of [series.light, series.dark]) {
+  if (colour === colorForIndex(getPalette(DEFAULT_PALETTE_ID), index)) return undefined;
+  const host = hostSlot(colour, series);
+  if (host !== null && host.slot === index % host.list.length) return undefined;
+  return themelessColour(colour, series);
+}
+
+/** Where the host's light, else its dark colours have `colour`; null, in neither. */
+function hostSlot(
+  colour: string,
+  series: HostSeries | null
+): { slot: number; list: readonly string[] } | null {
+  for (const list of series === null ? [] : [series.light, series.dark]) {
     const slot = slotIn(colour, list);
-    if (slot < 0) continue;
-    if (slot === index % list.length) return undefined;
-    return slot < builtIn.colors.length ? builtIn.colors[slot] : colour;
+    if (slot >= 0) return { slot, list };
   }
-  return colour;
+  return null;
+}
+
+/**
+ * How a colour of an automatic-palette plot is written when it is stated: a
+ * host colour as the built-in default's colour of its slot, any other as it is
+ * (see {@link automaticWireColour}).
+ */
+export function themelessColour(
+  colour: string,
+  series: HostSeries | null = getHostSeries()
+): string {
+  const { colors } = getPalette(DEFAULT_PALETTE_ID);
+  return colors[hostSlot(colour, series)?.slot ?? -1] ?? colour;
 }
 
 /**
@@ -331,24 +395,35 @@ interface PalettedPlot {
  * automatic palette in force: what follows a host theme that arrives or a
  * colour mode that flips. A curve's slot is its colour's in `from` (the
  * automatic palette until now) when given, else `automaticSlot`; a colour with
- * no slot is user-set and stays. A plot that states a palette is left alone.
+ * no slot is user-set and stays. On a plot that also draws curves in the
+ * colours `recorded`, the automatic colours of `from` become those of `to`,
+ * which may be other slots. A plot that states a palette is left alone.
  * Unchanged (same object) when no colour moves.
  */
 export function withAutomaticColours<P extends PalettedPlot>(
   plot: P,
   to: Palette = automaticPalette(),
-  from?: Palette
+  from?: Palette,
+  recorded: readonly string[] = []
 ): P {
   if (isPaletteId(plot.palette)) return plot;
+  let colours = plot.traces.map(({ color }) => {
+    if (color === undefined) return undefined;
+    const known = from === undefined ? -1 : paletteSlot(color, from);
+    const slot = known >= 0 ? known : automaticSlot(color);
+    return slot < 0 ? color : colorForIndex(to, slot);
+  });
+  if (from !== undefined && recorded.length > 0) {
+    const before = plot.traces.map(({ color }) => color);
+    const automatic = automaticCurves(before, from, recorded);
+    const stated = colours.map((colour, i) => (automatic[i] ? undefined : colour));
+    colours = curveColours(stated, to, recorded);
+  }
   let changed = false;
-  const traces = plot.traces.map((t) => {
-    if (t.color === undefined) return t;
-    const known = from === undefined ? -1 : paletteSlot(t.color, from);
-    const slot = known >= 0 ? known : automaticSlot(t.color);
-    if (slot < 0) return t;
-    const color = colorForIndex(to, slot);
+  const traces = plot.traces.map((t, i) => {
+    const color = colours[i];
     // The same colour in another hex case is not a change.
-    if (color.toLowerCase() === t.color.toLowerCase()) return t;
+    if (t.color === undefined || color === undefined || sameColour(color, t.color)) return t;
     changed = true;
     return { ...t, color };
   });

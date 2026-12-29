@@ -590,6 +590,23 @@ describe('a query on the page', () => {
     expect(area().annotationsHiddenPlotIds!.size).toBe(1);
   });
 
+  it('with one more channel keeps the colours there, and gives it a new one', async () => {
+    const record = await logged();
+    await open(record, 'recorded');
+    const recorded = area()
+      .overlayByPlotId!.get(plots()[0].id)!
+      .curves.map(({ look }) => look.color);
+    act(() => captured.pvSearchModal!.onAdd(plots()[0].id, ['B']));
+    const { query } = reported();
+    expect(query).not.toContain('%22color%22');
+    const [{ color }] = plots()[0].traces;
+    // As the host's channel menu writes it.
+    await open(record, 'recorded', { query: `${String(query)}&pv=C` });
+    const colours = plots()[0].traces.map((t) => t.color);
+    expect(colours[0]).toBe(color);
+    expect(new Set([...recorded, ...colours]).size).toBe(recorded.length + 2);
+  });
+
   it('gives a zoomed plot a new range when it states one without `win`', async () => {
     page('pv=A&range=-1h', END);
     act(() => area().onViewWindowChange!('plot-1', ns(T0 + 10 * MIN, T0 + 40 * MIN)));

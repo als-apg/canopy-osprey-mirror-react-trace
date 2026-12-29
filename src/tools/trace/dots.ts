@@ -30,7 +30,7 @@
 // the plot whose id the target names, else the active plot.
 
 import {
-  freeColorForIndex,
+  curveColours,
   paletteOf,
   paletteSlot,
   storedPaletteId,
@@ -178,7 +178,9 @@ export function curveColourDot<
       const plot = plotHoldingCurve(ctx.state, ctx.target.id);
       if (!plot) return undefined;
       const index = plot.traces.findIndex((t) => t.id === ctx.target.id);
-      return freeColorForIndex(paletteOf(plot), index, ctx.model.recordedColors?.(plot.id) ?? []);
+      const own = plot.traces.map((t, i) => (i === index ? undefined : t.color));
+      const recorded = ctx.model.recordedColors?.(plot.id) ?? [];
+      return curveColours(own, paletteOf(plot), recorded)[index];
     },
     set: (state, target, colour) =>
       colour === undefined ? state : patchCurve(state, target.id, { color: colour }),

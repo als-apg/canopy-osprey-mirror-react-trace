@@ -18,7 +18,12 @@
 // Where the recorded curves are drawn is overlay.ts.
 
 import { isEmbedded } from '../../embed/embedded';
-import { openTraceRecordQuery, plotQuery, type TraceView } from '../../embed/initialPlots';
+import {
+  openTraceRecordQuery,
+  plotQuery,
+  type TraceRecordView,
+  type TraceView,
+} from '../../embed/initialPlots';
 import type { TraceRecordPage } from '../../embed/stateOut';
 import { readTraceSettings } from '../../io/recordSettings';
 import { withAutomaticColours } from '../../palettes';
@@ -26,12 +31,12 @@ import type { OpenRequest } from '../../record/messages';
 import { recordedCurves, type RecordedCurve } from '../../record/recordedCurves';
 import type { ToolRecord } from '../../record/types';
 import { plotMetrics, showsAll, type StoredStatistics } from '../../tools/trace/metrics';
-import { utcText, type TraceRecorded } from './overlay';
+import { recordedColours, utcText, type TraceRecorded } from './overlay';
 
 /** A page opened from a record; one object for its life. */
 export interface OpenedTrace {
   /** What the record holds, as the query is read and written against it. */
-  record: TraceView;
+  record: TraceRecordView;
   /** What the page opens with. */
   view: TraceView;
   /** The curves from the record, and the plots they are in. */
@@ -163,20 +168,22 @@ export function openTrace(
       plots.filter(({ id }) => plotViews.get(id)!.drawingsHidden).map(({ id }) => id)
     ),
   };
+  const recorded: TraceRecorded = {
+    show,
+    view: { ...recordedCurves(record, source, show), statistics: record.statistics },
+    plots: new Map(
+      plots.map(({ id }, index) => [
+        id,
+        { index, endMs: Math.round(plotViews.get(id)!.window.toNs / 1e6) },
+      ])
+    ),
+  };
+  const held = { ...view, recordedColors: plots.map(({ id }) => recordedColours(recorded, id)) };
   const query = plotQuery(search);
   return {
-    record: view,
-    view: query === '' ? view : openTraceRecordQuery(query, view),
-    recorded: {
-      show,
-      view: { ...recordedCurves(record, source, show), statistics: record.statistics },
-      plots: new Map(
-        plots.map(({ id }, index) => [
-          id,
-          { index, endMs: Math.round(plotViews.get(id)!.window.toNs / 1e6) },
-        ])
-      ),
-    },
+    record: held,
+    view: query === '' ? view : openTraceRecordQuery(query, held),
+    recorded,
     stored: {
       statistics: record.statistics.filter((s) => whole.has(s.curve)),
       metrics: new Map(record.curves.map(({ id, plot }) => [id, plotMetrics(plots[plot])])),

@@ -9,7 +9,9 @@ import {
   automaticWireColour,
   getPalette,
   colorForIndex,
-  freeColorForIndex,
+  automaticCurves,
+  curveColours,
+  newCurveColours,
   hostPalette,
   isPaletteId,
   paletteOf,
@@ -66,21 +68,60 @@ describe('colorForIndex', () => {
   });
 });
 
-describe('freeColorForIndex', () => {
-  const palette: Palette = { id: 'test', label: 'Test', colors: ['#aaa', '#bbb', '#ccc'] };
-  const colours = (taken: string[]) =>
-    [0, 1, 2, 3].map((index) => freeColorForIndex(palette, index, taken));
+describe('the colours of a plot that also draws recorded curves', () => {
+  const palette: Palette = { id: 'test', label: 'Test', colors: ['#aaa', '#bbb', '#ccc', '#ddd'] };
+  const none = undefined;
 
-  it('is the palette in order when nothing is taken', () => {
-    expect(colours([])).toEqual(['#aaa', '#bbb', '#ccc', '#aaa']);
+  it('are the palette in order without recorded curves, whatever is stated', () => {
+    const five = [none, none, none, none, none];
+    expect(curveColours(five, palette, [])).toEqual(['#aaa', '#bbb', '#ccc', '#ddd', '#aaa']);
+    expect(curveColours(['#bbb', none], palette, [])).toEqual(['#bbb', '#bbb']);
   });
 
-  it('passes over the taken colours, whatever their hex case', () => {
-    expect(colours(['#AAA', '#123456'])).toEqual(['#bbb', '#ccc', '#bbb', '#ccc']);
+  it('are the first ones no recorded and no other curve has, whatever their hex case', () => {
+    expect(curveColours([none, none], palette, ['#AAA', '#123456'])).toEqual(['#bbb', '#ccc']);
+    // Also one that is stated after it.
+    expect(curveColours([none, '#BBB', none], palette, ['#aaa'])).toEqual(['#ccc', '#BBB', '#ddd']);
   });
 
-  it('repeats the palette when every colour is taken', () => {
-    expect(colours(['#ccc', '#aaa', '#bbb'])).toEqual(['#aaa', '#bbb', '#ccc', '#aaa']);
+  it('are those of their places when none is left', () => {
+    expect(curveColours([none, none, none], palette, ['#aaa', '#bbb'])).toEqual([
+      '#ccc',
+      '#ddd',
+      '#ccc',
+    ]);
+  });
+
+  it('are free for a new curve after another one was added, removed or recoloured', () => {
+    const next = (...colours: string[]) =>
+      newCurveColours(
+        colours.map((color) => ({ color })),
+        1,
+        palette,
+        ['#aaa']
+      );
+    expect(next()).toEqual(['#bbb']);
+    expect(next('#bbb')).toEqual(['#ccc']);
+    expect(next('#ccc')).toEqual(['#bbb']);
+    expect(next('#ff0000')).toEqual(['#bbb']);
+    expect(newCurveColours([{ color: '#ccc' }], 2, palette, ['#aaa'])).toEqual(['#bbb', '#ddd']);
+  });
+
+  it('need stating only where they would come back different', () => {
+    const recorded = ['#aaa'];
+    const automatic = (colours: string[]) => automaticCurves(colours, palette, recorded);
+    expect(automatic(['#bbb', '#CCC'])).toEqual([true, true]);
+    expect(automatic(['#ccc', '#bbb'])).toEqual([false, true]);
+    expect(automatic(['#ff0000', '#bbb'])).toEqual([false, true]);
+    for (const colours of [
+      ['#ddd', '#bbb', '#ccc'],
+      ['#bbb', '#bbb'],
+      ['#aaa', '#ccc', '#bbb', '#ddd', '#bbb'],
+    ]) {
+      const left = automatic(colours);
+      const own = colours.map((colour, i) => (left[i] ? undefined : colour));
+      expect(curveColours(own, palette, recorded)).toEqual(colours);
+    }
   });
 });
 
@@ -212,6 +253,16 @@ describe('the automatic palette', () => {
       expect(withAutomaticColours(old, DEF, from).traces[0].color).toBe(DEF.colors[1]);
       // Without it the colour is in no automatic list: user-set.
       expect(withAutomaticColours(old, DEF)).toBe(old);
+    });
+
+    it('keeps the automatic curves beside recorded ones automatic, and off their colours', () => {
+      const [light, dark] = [automaticPalette(SERIES, 'light'), automaticPalette(SERIES, 'dark')];
+      // Recorded under the dark theme, and opened under the light one.
+      const recorded = [SERIES.dark[0]];
+      const plot = { traces: [{ color: SERIES.light[0] }, { color: '#123456' }] };
+      const flipped = withAutomaticColours(plot, dark, light, recorded);
+      expect(flipped.traces).toEqual([{ color: SERIES.dark[1] }, { color: '#123456' }]);
+      expect(withAutomaticColours(flipped, light, dark, recorded).traces).toEqual(plot.traces);
     });
 
     it('leaves a plot that states a palette alone, the default included', () => {

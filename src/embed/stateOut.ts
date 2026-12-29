@@ -36,6 +36,7 @@ import {
   buildInitialPlots,
   openTraceRecordQuery,
   type TracePageState,
+  type TraceRecordView,
   type TraceView,
 } from './initialPlots';
 import {
@@ -67,13 +68,20 @@ export interface StateOutPlot extends PlotConfigSource {
 /** What a page opened from a record shows beside its plots. */
 export interface TraceRecordPage extends TracePageState {
   /** What the record holds: one object for the life of the page. */
-  record: TraceView;
+  record: TraceRecordView;
   /** Whether the page has recorded curves, or the time axis of a recorded view. */
   recorded: boolean;
 }
 
-function queryPlot(plot: StateOutPlot, index: number): TraceQueryPlot {
-  const config = plotConfigAt(plot, index);
+// Per plot, in their order, the colours of the recorded curves drawn in it.
+type RecordedColours = TraceRecordView['recordedColors'];
+
+function queryPlot(
+  plot: StateOutPlot,
+  index: number,
+  recorded: RecordedColours = []
+): TraceQueryPlot {
+  const config = plotConfigAt(plot, index, recorded[index]);
   return {
     pvs: queryTraces(plot.traces).map((t) => t.pvName),
     xAxis: plot.xAxis,
@@ -81,10 +89,13 @@ function queryPlot(plot: StateOutPlot, index: number): TraceQueryPlot {
   };
 }
 
-function queryPlots(plots: readonly StateOutPlot[]): TraceQueryPlots {
+function queryPlots(
+  plots: readonly StateOutPlot[],
+  recorded: RecordedColours = []
+): TraceQueryPlots {
   return {
-    plots: plots.slice(1).map((plot, i) => queryPlot(plot, i + 1)),
-    formulas: plots.flatMap(formulaConfigs),
+    plots: plots.slice(1).map((plot, i) => queryPlot(plot, i + 1, recorded)),
+    formulas: plots.flatMap((plot, i) => formulaConfigs(plot, i, recorded[i])),
   };
 }
 
@@ -114,9 +125,14 @@ interface Shown {
   samples: unknown[];
 }
 
-function shownPlot(plot: Plot, index: number, windowed: boolean): Shown {
+function shownPlot(
+  plot: Plot,
+  index: number,
+  windowed: boolean,
+  recorded: readonly string[] | undefined
+): Shown {
   const { annotations = [], ...bare } = plot;
-  const { v: _v, traces = [], ...settings } = plotConfigAt(bare, index) ?? { v: 0 };
+  const { v: _v, traces = [], ...settings } = plotConfigAt(bare, index, recorded) ?? { v: 0 };
   void _v;
   const named = queryTraces(plot.traces);
   const ids = new Set(plot.traces.map((t) => t.id));
@@ -130,7 +146,7 @@ function shownPlot(plot: Plot, index: number, windowed: boolean): Shown {
   return {
     range: utcRange(plot.xAxis),
     pvs: named.map((t) => t.pvName),
-    formulas: formulaConfigs(plot, index),
+    formulas: formulaConfigs(plot, index, recorded),
     settings,
     looks: named.map((_, i) => traces[i] ?? {}),
     drawings,
@@ -140,8 +156,11 @@ function shownPlot(plot: Plot, index: number, windowed: boolean): Shown {
   };
 }
 
-function shownView({ plots, viewWindowByPlot }: Pick<TraceView, 'plots' | 'viewWindowByPlot'>) {
-  return plots.map((plot, i) => shownPlot(plot, i, viewWindowByPlot.has(plot.id)));
+function shownView(
+  { plots, viewWindowByPlot }: Pick<TraceView, 'plots' | 'viewWindowByPlot'>,
+  recorded: RecordedColours
+) {
+  return plots.map((p, i) => shownPlot(p, i, viewWindowByPlot.has(p.id), recorded[i]));
 }
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
@@ -230,8 +249,10 @@ export function traceRecordReport(
   warn?: QueryWarn
 ): RecordReport {
   const { viewMode, activePlotId, viewWindowByPlot, annotationsHidden } = page;
-  const view = shownView({ plots, viewWindowByPlot });
-  const from = shownView(record);
+  // By place: after a reload the recorded curves are in the plots of the record's places.
+  const { recordedColors } = record;
+  const view = shownView({ plots, viewWindowByPlot }, recordedColors);
+  const from = shownView(record, recordedColors);
   const unchanged = KEEP_KEYS.filter((key) => same(keyPart(key, view), keyPart(key, from)));
 
   const windows = new Map(
@@ -241,8 +262,8 @@ export function traceRecordReport(
     })
   );
   const state = {
-    ...queryPlot(plots[0], 0),
-    ...queryPlots(plots),
+    ...queryPlot(plots[0], 0, recordedColors),
+    ...queryPlots(plots, recordedColors),
     viewMode,
     activePlot: Math.max(
       0,
@@ -256,7 +277,7 @@ export function traceRecordReport(
     const all = { ...state, keep: new Set(keep) };
     const query = serializeTraceRecordQuery(all, new Set(unchanged), (text) => texts.push(text));
     const opened = openTraceRecordQuery(query, record);
-    return { query, texts, reopened: opened.plots, back: shownView(opened) };
+    return { query, texts, reopened: opened.plots, back: shownView(opened, recordedColors) };
   };
   let { query, texts, reopened, back } = written([]);
   // A value that fits and yet does not come back cannot be written.
@@ -269,7 +290,7 @@ export function traceRecordReport(
     lost.push('the place of the recorded curves');
   }
   const ordinary = new URLSearchParams(query).has('plot')
-    ? shownView({ plots: buildInitialPlots(query), viewWindowByPlot: new Map() })
+    ? shownView({ plots: buildInitialPlots(query), viewWindowByPlot: new Map() }, [])
     : null;
   return {
     query,

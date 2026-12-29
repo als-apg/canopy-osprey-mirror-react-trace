@@ -150,6 +150,14 @@ export interface PlotTimes {
   window: TimeWindowNs;
 }
 
+/** The colours of the recorded curves drawn in the plot `plotId`. */
+export function recordedColours(recorded: TraceRecorded | undefined, plotId: string): string[] {
+  const from = recorded?.plots.get(plotId);
+  if (recorded === undefined || from === undefined) return [];
+  const curves = recorded.view.curves.filter((c) => c.plot === from.index);
+  return curves.map((c) => lookOf(c).color);
+}
+
 /** What `plot` shows of the record; undefined when all it draws is live, at its own time. */
 export function plotOverlay(
   recorded: TraceRecorded | undefined,

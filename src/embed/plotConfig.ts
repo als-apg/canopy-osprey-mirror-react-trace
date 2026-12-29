@@ -15,7 +15,10 @@
 // takes the palette color of its index, as on any open. A plot whose palette
 // is not the default states it (`palette`) and writes every trace's color
 // explicitly, so an older reader, which drops `palette`, still draws the
-// right colors. Live-window state (auto-scroll, panning) is not part of it.
+// right colors. On a plot that also draws recorded curves a trace or formula
+// with no `color` takes the first palette color no other curve there has
+// (palettes.ts `curveColours`). Live-window state (auto-scroll, panning) is
+// not part of it.
 //
 // Formula curves are not in the config, whose traces line up with the PVs.
 // Each is a `FormulaConfig` in the query's `plots` key: the plot it is on, its
@@ -52,12 +55,14 @@ import { TRACE_DEFAULT_DRAG, withLegendPlacement } from '../tools/trace/plotView
 import type { Axis, LegendPlacement, Plot, PVTrace, RulerMode } from '../types';
 import {
   DEFAULT_PALETTE_ID,
+  automaticCurves,
   automaticWireColour,
   colorForIndex,
   getPalette,
   isPaletteId,
   paletteOf,
   storedPaletteId,
+  themelessColour,
   withAutomaticColours,
   type Palette,
 } from '../palettes';
@@ -371,11 +376,15 @@ function axisConfig(axis: Axis, index: number): AxisConfig {
   return out;
 }
 
+type SourceTrace = PlotConfigSource['traces'][number];
+/** The colour a curve writes, or undefined when it is read back without one. */
+type WireColour = (trace: SourceTrace, index: number) => string | undefined;
+
 function traceConfig(
-  trace: PlotConfigSource['traces'][number],
+  trace: SourceTrace,
   index: number,
   axes: readonly Axis[] | undefined,
-  wireColour: (colour: string, index: number) => string | undefined,
+  wireColour: WireColour,
   defaults: Pick<PVTrace, keyof typeof TRACE_DEFAULTS> = TRACE_DEFAULTS
 ): TraceConfig {
   const out: TraceConfig = {};
@@ -383,10 +392,8 @@ function traceConfig(
     const at = axes.findIndex((a) => a.id === trace.axisId);
     if (at > 0) out.axis = at;
   }
-  if (trace.color !== undefined) {
-    const color = wireColour(trace.color, index);
-    if (color !== undefined) out.color = color;
-  }
+  const color = wireColour(trace, index);
+  if (color !== undefined) out.color = color;
   for (const field of TRACE_FIELDS) {
     const value = trace[field];
     if (value !== undefined && value !== defaults[field]) {
@@ -402,8 +409,15 @@ function traceConfig(
   return out;
 }
 
+// The curves a query has, in their order: all but the unnamed PV curves.
+function writtenCurves({ traces }: PlotConfigSource): SourceTrace[] {
+  return traces.filter((t) => t.kind === 'formula' || t.pvName.trim() !== '');
+}
+
 /**
- * Which curve colours a plot of palette `paletteId` writes, and as what:
+ * Which curve colours `plot` writes, and as what. On a plot that also draws
+ * curves in the colours `recorded`: those that are not read back when they are
+ * left out, whatever the palette. On any other:
  *
  *   - no palette stated (automatic): `automaticWireColour`, so an automatic
  *     colour is left out at its own index and written theme-independent at
@@ -414,14 +428,25 @@ function traceConfig(
  *   - any other palette: every colour, so a reader without the palette key
  *     still draws them.
  */
-function wireColourOf(paletteId: string | undefined) {
-  if (paletteId === undefined) return automaticWireColour;
-  if (paletteId === DEFAULT_PALETTE_ID) {
-    const builtIn = getPalette(DEFAULT_PALETTE_ID);
-    return (colour: string, index: number) =>
-      colour === colorForIndex(builtIn, index) ? undefined : colour;
+function wireColourOf(plot: PlotConfigSource, recorded: readonly string[]): WireColour {
+  const paletteId = storedPaletteId(plot.palette);
+  if (recorded.length > 0) {
+    const curves = writtenCurves(plot);
+    const colours = curves.map(({ color }) => color);
+    const automatic = automaticCurves(colours, paletteOf(plot), recorded);
+    const leftOut = new Set(curves.filter((_, i) => automatic[i]));
+    return (trace) => {
+      if (trace.color === undefined || leftOut.has(trace)) return undefined;
+      return paletteId === undefined ? themelessColour(trace.color) : trace.color;
+    };
   }
-  return (colour: string) => colour;
+  const builtIn = getPalette(DEFAULT_PALETTE_ID);
+  return ({ color }, index) => {
+    if (color === undefined) return undefined;
+    if (paletteId === undefined) return automaticWireColour(color, index);
+    if (paletteId !== DEFAULT_PALETTE_ID) return color;
+    return color === colorForIndex(builtIn, index) ? undefined : color;
+  };
 }
 
 /**
@@ -438,10 +463,17 @@ export function plotConfigOf(
   return plotConfigAt(plot, 0);
 }
 
-/** `plotConfigOf` for the plot at `index`, whose title is left out when it is the one of that place. */
-export function plotConfigAt(plot: PlotConfigSource, index: number): PlotConfig | undefined {
+/**
+ * `plotConfigOf` for the plot at `index`, whose title is left out when it is
+ * the one of that place, and which also draws curves in the colours `recorded`.
+ */
+export function plotConfigAt(
+  plot: PlotConfigSource,
+  index: number,
+  recorded: readonly string[] = []
+): PlotConfig | undefined {
   const paletteId = storedPaletteId(plot.palette);
-  const wireColour = wireColourOf(paletteId);
+  const wireColour = wireColourOf(plot, recorded);
   const config: PlotConfig = { v: PLOT_CONFIG_VERSION };
   for (const field of PLOT_FIELDS) {
     const value = plot[field];
@@ -516,14 +548,18 @@ export function withDefaultsStated(config: PlotConfig): PlotConfig {
   };
 }
 
-/** The formula curves of the plot at `index`, as the query writes them. */
-export function formulaConfigs(plot: PlotConfigSource, index: number): FormulaConfig[] {
-  // Places are counted without the unnamed PV curves, which no query has.
-  const curves = plot.traces.filter((t) => t.kind === 'formula' || t.pvName.trim() !== '');
+/** The formula curves of the plot at `index`, as the query writes them (see `plotConfigAt`). */
+export function formulaConfigs(
+  plot: PlotConfigSource,
+  index: number,
+  recorded: readonly string[] = []
+): FormulaConfig[] {
+  // Places are counted as the query has them.
+  const curves = writtenCurves(plot);
   const named = queryTraces(plot.traces);
   const lastPv = named.length === 0 ? -1 : curves.lastIndexOf(named[named.length - 1]);
   const axes = isDefaultAxisList(plot.axes) ? undefined : plot.axes;
-  const wireColour = wireColourOf(storedPaletteId(plot.palette));
+  const wireColour = wireColourOf(plot, recorded);
   const opensWith = newFormula('', '', '');
   return curves.flatMap((t, at) => {
     if (t.kind !== 'formula') return [];

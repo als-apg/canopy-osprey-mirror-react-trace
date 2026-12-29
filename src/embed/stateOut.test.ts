@@ -8,7 +8,12 @@ import {
   type StateOutPlot,
   type TraceRecordPage,
 } from './stateOut';
-import { buildInitialPlots, openTraceRecordQuery, type TraceView } from './initialPlots';
+import {
+  buildInitialPlots,
+  openTraceRecordQuery,
+  type TraceRecordView,
+  type TraceView,
+} from './initialPlots';
 import { MAX_QUERY_BYTES, parseTraceRecordQuery } from './query';
 import { newFormula, newPlot } from './plotConfig';
 import { defaultAnnotationColor } from '../annotationTheme';
@@ -267,7 +272,7 @@ function note(i: number, over: Partial<Annotation> = {}): Annotation {
 }
 
 /** Two plots in a grid, a live curve and a formula on the second, as a record holds them. */
-function recordView(over: Partial<Plot> = {}): TraceView {
+function recordView(over: Partial<Plot> = {}): TraceRecordView {
   const first: Plot = { ...buildInitialPlots(`?pv=${A}&pv=${B}&range=-1h`)[0], ...over };
   const empty = newPlot('plot-9', 1);
   const axisId = empty.axes[0].id;
@@ -290,6 +295,7 @@ function recordView(over: Partial<Plot> = {}): TraceView {
     activePlotId: 'plot-9',
     viewWindowByPlot: new Map([['plot-9', zoom]]),
     annotationsHidden: new Set(['plot-9']),
+    recordedColors: [],
   };
 }
 
@@ -300,12 +306,12 @@ const DEFAULT_PAGE = {
   annotationsHidden: new Set<string>(),
 };
 
-function report(view: TraceView, record: TraceView, recorded = false) {
+function report(view: TraceView, record: TraceRecordView, recorded = false) {
   return traceRecordReport(view.plots, { ...view, record, recorded });
 }
 
 /** `view` with its second plot changed. */
-function withSecond(view: TraceView, over: Partial<Plot>): TraceView {
+function withSecond<V extends TraceView>(view: V, over: Partial<Plot>): V {
   return { ...view, plots: [view.plots[0], { ...view.plots[1], ...over }] };
 }
 
@@ -508,6 +514,111 @@ describe('the report of a page opened from a record', () => {
     ]);
   });
 
+  describe('a live curve beside recorded ones', () => {
+    const DEF = getPalette(DEFAULT_PALETTE_ID).colors;
+    /** A recorded view: the recorded curves have the first two colours of the first plot. */
+    const recordedView = (over: Partial<Plot> = {}): TraceRecordView => {
+      const base = recordView({ ...over, traces: [] });
+      const [first, second] = base.plots;
+      const plots = [first, { ...second, traces: [], annotations: undefined }];
+      return { ...base, plots, recordedColors: [[DEF[0], DEF[1]], [DEF[0]]] };
+    };
+    const [curve] = buildInitialPlots(`?pv=${A}&range=-1h`)[0].traces;
+    const live = (pvName: string, color: string, over = {}) => ({
+      ...curve,
+      id: `live-${pvName}`,
+      pvName,
+      color,
+      ...over,
+    });
+    const withFirst = (view: TraceRecordView, over: Partial<Plot>) => ({
+      ...view,
+      plots: [{ ...view.plots[0], ...over }, view.plots[1]],
+    });
+    const lookOf = (view: TraceView, index = 0) =>
+      view.plots[index].traces.map((t) => [t.pvName || t.expression, t.color]);
+
+    it('states no colour, so a view that needs the record still leaves its settings to it', () => {
+      const drawings = [
+        [note(1, { traceId: 'recorded-1' })],
+        Array.from({ length: 60 }, (_, i) => note(i, { text: 'x'.repeat(60) })),
+      ];
+      for (const annotations of drawings) {
+        const record = recordedView({ annotations });
+        const view = withFirst(record, { traces: [live(A, DEF[2]), live(B, DEF[3])] });
+        const { query, lost } = report(view, record, true);
+        expect(lost).toEqual([]);
+        expect(keepOf(query)).toEqual(['plot']);
+        const back = openTraceRecordQuery(query, record);
+        expect(lookOf(back)).toEqual(lookOf(view));
+        expect(back.plots[0].annotations).toEqual(annotations);
+      }
+    });
+
+    it('gets a colour of its own from a query with one more, on every plot', () => {
+      const record = recordedView();
+      const view = withSecond(withFirst(record, { traces: [live(A, DEF[2])] }), {
+        traces: [live(A, DEF[1])],
+      });
+      const { query } = report(view, record, true);
+      expect(query).not.toContain('%22color%22');
+      const more = query
+        .replace('&range=', `&pv=${B}&range=`)
+        .replace(`%22pvs%22:[%22${A}%22]`, `%22pvs%22:[%22${A}%22,%22${C}%22]`);
+      const back = openTraceRecordQuery(more, record);
+      expect(lookOf(back)).toEqual([
+        [A, DEF[2]],
+        [B, DEF[3]],
+      ]);
+      expect(lookOf(back, 1)).toEqual([
+        [A, DEF[1]],
+        [C, DEF[2]],
+      ]);
+    });
+
+    it('states its colour where it is not the one it would get', () => {
+      const record = recordedView();
+      const formula = { ...newFormula('f0', curve.axisId, DEF[2]), expression: '1' };
+      // Added after another one that is gone; picked; a recorded curve's; a formula; free.
+      const traces = [
+        live('X1', DEF[5]),
+        live('X2', '#123456'),
+        live('X3', DEF[0]),
+        live('X4', DEF[3]),
+        formula,
+      ];
+      const view = withFirst(record, { traces });
+      const { query, lost } = report(view, record, true);
+      expect(lost).toEqual([]);
+      const looks = parseTraceRecordQuery(query).plot?.traces?.map((t) => t.color);
+      expect(looks).toEqual([DEF[5], '#123456', DEF[0], DEF[3]]);
+      expect(lookOf(openTraceRecordQuery(query, record))).toEqual(lookOf(view));
+    });
+
+    it('comes back the same on a plot that states its palette', () => {
+      const { colors } = getPalette('viridis');
+      const record = recordedView({ palette: 'viridis' });
+      const view = withFirst(record, { traces: [live(A, colors[0]), live(B, colors[4])] });
+      const { query, lost } = report(view, record, true);
+      expect(lost).toEqual([]);
+      expect(parseTraceRecordQuery(query).plot?.traces).toEqual([{}, { color: colors[4] }]);
+      expect(lookOf(openTraceRecordQuery(query, record))).toEqual(lookOf(view));
+    });
+
+    it('comes back beside the live curves and formulas the record has', () => {
+      const base = recordedView();
+      const formula = { ...newFormula('f0', curve.axisId, DEF[3]), expression: '1' };
+      const annotations = [note(1, { traceId: 'recorded-1' })];
+      const record = withFirst(base, { traces: [live(A, DEF[2]), formula], annotations });
+      const [first] = record.plots;
+      const view = withFirst(record, { traces: [...first.traces, live(B, DEF[4])] });
+      const { query, lost } = report(view, record, true);
+      expect(lost).toEqual([]);
+      expect(keepOf(query)).toEqual(['plot']);
+      expect(lookOf(openTraceRecordQuery(query, record))).toEqual(lookOf(view));
+    });
+  });
+
   it('says what an edit over the limit loses', () => {
     const record = recordView();
     const annotations = Array.from({ length: 60 }, (_, i) => note(i, { text: 'x'.repeat(60) }));
@@ -590,7 +701,7 @@ describe('the report of a page opened from a record', () => {
   });
 
   it('is linkable only when an ordinary page shows the same view', () => {
-    const plain: TraceView = { ...recordView(), ...DEFAULT_PAGE };
+    const plain: TraceRecordView = { ...recordView(), ...DEFAULT_PAGE };
     const view = withSecond(plain, { autoScroll: true, annotations: undefined });
     const { linkable, query } = report(view, view);
     expect(linkable).toBe(true);

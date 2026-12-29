@@ -36,12 +36,14 @@
 //
 // On a page opened from a record (`openTraceRecordQuery`) the query is the
 // complete state, read at the baseline and never at the site's values. From the
-// record come the keys the query leaves to it, and what no key states.
+// record come the keys the query leaves to it, and what no key states. A curve
+// without a stated colour gets one that no recorded curve of its plot has.
 
 import type { Axis, Plot, PVTrace } from '../types';
 import { nsToMs, relativeRangeMs, resolveTimeWindow, type TimeWindowNs } from '../api/time';
 import {
   colorForIndex,
+  curveColours,
   getPalette,
   paletteOf,
   storedPaletteId,
@@ -250,6 +252,12 @@ export interface TraceView extends TracePageState {
   plots: readonly Plot[];
 }
 
+/** What a record holds, as the query of a page opened from it is written and read. */
+export interface TraceRecordView extends TraceView {
+  /** Per plot, in their order, the colours of the recorded curves the page draws in it. */
+  recordedColors: readonly (readonly string[])[];
+}
+
 function sameRange(a: TraceQueryXAxis, b: TraceQueryXAxis): boolean {
   return JSON.stringify(utcRange(a)) === JSON.stringify(utcRange(b));
 }
@@ -303,6 +311,26 @@ function withRecordConfig(plot: Plot, from: Plot): Plot {
   };
 }
 
+/** The ids of the `traces` that state a colour in `looks`, which go by their place. */
+function withColour(traces: readonly PVTrace[], looks: readonly { color?: string }[] = []) {
+  return traces.filter((_, i) => looks[i]?.color !== undefined).map((t) => t.id);
+}
+
+/**
+ * `plot`, which also draws curves in the colours `recorded`, with a free colour
+ * for each curve not in `stated`. Unchanged when it draws none.
+ */
+function withFreeColours(
+  plot: Plot,
+  stated: ReadonlySet<string>,
+  recorded: readonly string[]
+): Plot {
+  if (recorded.length === 0) return plot;
+  const own = plot.traces.map((t) => (stated.has(t.id) ? t.color : undefined));
+  const colours = curveColours(own, paletteOf(plot), recorded);
+  return { ...plot, traces: plot.traces.map((t, i) => ({ ...t, color: colours[i] })) };
+}
+
 const formulaText = ({ expression, inputs }: FormulaConfig) => JSON.stringify([expression, inputs]);
 
 /**
@@ -310,38 +338,49 @@ const formulaText = ({ expression, inputs }: FormulaConfig) => JSON.stringify([e
  * keys) and what the record holds. A page opened without any query shows the
  * record and does not call this.
  */
-export function openTraceRecordQuery(query: string, record: TraceView): TraceView {
+export function openTraceRecordQuery(query: string, record: TraceRecordView): TraceView {
   const { keep, ...q } = parseTraceRecordQuery(query);
   const { plots: recorded } = record;
   const first = recorded[0];
   // Not `trace-N`: a curve that only the record has may own that id.
   const newId = () => makeId('trace');
+  const colours = (index: number) => record.recordedColors[index] ?? [];
   const plotId = (index: number): string => recorded[index]?.id ?? makeId('plot');
 
   const pvs = keep.has('pv') ? queryTraces(first.traces).map((t) => t.pvName) : q.pvs;
+  const stated = new Set<string>();
+  // The formula curve `id`, noting whether it states a colour.
+  const idOf = (id: string, { color }: FormulaConfig): string => {
+    if (color !== undefined) stated.add(id);
+    return id;
+  };
   // A formula of the record's first plot keeps its id, which a drawing may name.
-  const known = first.traces.filter((t) => t.kind === 'formula').map((t) => t.id);
-  const ofRecord = formulaConfigs(first, 0).map((f, i) => ({ text: formulaText(f), id: known[i] }));
+  const known = first.traces.filter((t) => t.kind === 'formula');
+  // With their colours: which curves are beside them may be another matter now.
+  const formulas = formulaConfigs(first, 0).map((f, i) => ({ ...f, color: known[i].color }));
+  const ofRecord = formulas.map((f, i) => ({ text: formulaText(f), id: known[i].id }));
   const formulaId = (formula: FormulaConfig): string => {
     const at = ofRecord.findIndex((f) => f.text === formulaText(formula));
-    return at < 0 ? newId() : ofRecord.splice(at, 1)[0].id;
+    return idOf(at < 0 ? newId() : ofRecord.splice(at, 1)[0].id, formula);
   };
 
   let opening = statedPlot({ ...q, pvs }, plotId(0), 0, newId, first);
   if (keep.has('plot')) opening = withRecordConfig(opening, first);
+  const looks = keep.has('plot') ? queryTraces(first.traces) : q.plot?.traces;
+  withColour(opening.traces, looks).forEach((id) => stated.add(id));
   let plots: Plot[];
   if (keep.has('plots')) {
-    opening = withFormulas(opening, formulaConfigs(first, 0), formulaId);
-    plots = [opening, ...recorded.slice(1)];
+    opening = withFormulas(opening, formulas, formulaId);
+    plots = [withFreeColours(opening, stated, colours(0)), ...recorded.slice(1)];
   } else {
-    const others = (q.plots ?? []).map((stated, i) =>
-      withFormulas(
-        statedPlot(stated, plotId(i + 1), i + 1, newId, recorded[i + 1]),
-        formulasOf(q.formulas, i + 1),
-        newId
-      )
+    const others = (q.plots ?? []).map((of, i) => {
+      const plot = statedPlot(of, plotId(i + 1), i + 1, newId, recorded[i + 1]);
+      withColour(plot.traces, of.plot?.traces).forEach((id) => stated.add(id));
+      return withFormulas(plot, formulasOf(q.formulas, i + 1), (f) => idOf(newId(), f));
+    });
+    plots = [withFormulas(opening, formulasOf(q.formulas, 0), formulaId), ...others].map((p, i) =>
+      withFreeColours(p, stated, colours(i))
     );
-    plots = [withFormulas(opening, formulasOf(q.formulas, 0), formulaId), ...others];
   }
 
   const named = [q.activePlot, ...q.windows.keys(), ...q.drawingsHidden];
