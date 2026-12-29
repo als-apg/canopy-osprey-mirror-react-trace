@@ -349,6 +349,28 @@ describe('recolour by slot', () => {
     expect(pinned.traces).toEqual(plot.traces);
   });
 
+  it('withPalette never gives a curve the colour of a recorded one', () => {
+    const viridis = getPalette('viridis');
+    const colours = (from: Palette, own: string[], to: string | undefined, recorded: string[]) =>
+      withPalette(
+        { palette: from.id, traces: own.map((color) => ({ color })) },
+        to,
+        recorded
+      ).traces.map((t) => t.color);
+    // Automatic before, automatic after.
+    expect(
+      colours(viridis, viridis.colors.slice(0, 2), DEFAULT_PALETTE_ID, [DEF.colors[0]])
+    ).toEqual(DEF.colors.slice(1, 3));
+    // Not automatic: by slot, but not onto the recorded colour. A user's colour stays.
+    const recorded = [DEF.colors[3]];
+    const own = [viridis.colors[4], viridis.colors[3], '#123456'];
+    expect(colours(viridis, own, DEFAULT_PALETTE_ID, recorded)).toEqual([
+      DEF.colors[4],
+      DEF.colors[0],
+      '#123456',
+    ]);
+  });
+
   it('withPalette is the identity when the palette does not change', () => {
     const plot = { palette: MPL.id, traces: [{ color: MPL.colors[0] }] };
     expect(withPalette(plot, MPL.id)).toBe(plot);

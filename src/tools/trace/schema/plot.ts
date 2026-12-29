@@ -60,7 +60,7 @@ import {
 import {
   DEFAULT_PALETTE_ID,
   THEME_PALETTE_ID,
-  colorForIndex,
+  curveColours,
   hostPalette,
   paletteOf,
   withPalette,
@@ -102,16 +102,18 @@ function shownPaletteId(plot: Pick<Plot, 'palette'>): string {
 }
 
 /**
- * `plot` with every curve back at its own palette's colour by position (the
- * k-th curve at slot k), user-set colours included, as main's "Apply to all
+ * `plot` with every curve back at its automatic colour (palettes.ts
+ * `curveColours`: the k-th curve at slot k, or beside curves in the colours
+ * `recorded` a free one), user-set colours included, as main's "Apply to all
  * traces" did: what a re-pick of the current palette does. Unchanged (same
  * object) when every curve already is.
  */
-export function withPaletteColours(plot: Plot): Plot {
-  const palette = paletteOf(plot);
+export function withPaletteColours(plot: Plot, recorded: readonly string[] = []): Plot {
+  const none = plot.traces.map(() => undefined);
+  const colours = curveColours(none, paletteOf(plot), recorded);
   let changed = false;
   const traces = plot.traces.map((t, i) => {
-    const color = colorForIndex(palette, i);
+    const color = colours[i];
     if (t.color === color) return t;
     changed = true;
     return { ...t, color };
@@ -616,6 +618,7 @@ export function createPlotSchema<
       // still at a colour of the old palette; user-set colours stay. A
       // re-pick of the current palette (the control's swatch strip) puts
       // every curve back at its palette colour, user-set ones included.
+      // Neither gives a curve the colour of a recorded one on the plot.
       // A plot that states none follows the automatic palette: the host
       // theme's ("Theme") while the host supplies series colours, else the
       // default. Picking "Theme" states none; picking any other, the default
@@ -625,12 +628,16 @@ export function createPlotSchema<
       // automatic palette again.
       get: (ctx): string => read(ctx, shownPaletteId, DEFAULT_PALETTE_ID),
       set: (ctx, paletteId: string) => {
-        const target = ctx.target;
+        const { target } = ctx;
+        const { recordedColors } = ctx.model;
         const next = paletteId === THEME_PALETTE_ID ? undefined : paletteId;
         ctx.update((state) =>
-          updateBoundPlot(state, target, (p) =>
-            shownPaletteId(p) === paletteId ? withPaletteColours(p) : withPalette(p, next)
-          )
+          updateBoundPlot(state, target, (p) => {
+            const recorded = recordedColors?.(p.id);
+            return shownPaletteId(p) === paletteId
+              ? withPaletteColours(p, recorded)
+              : withPalette(p, next, recorded);
+          })
         );
         if (next === undefined) forgetPaletteId();
         else rememberPaletteId(next);

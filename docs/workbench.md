@@ -256,8 +256,10 @@ plot. Trace says so while it is the case.
 
 On a plot with recorded curves, a live curve without a `color` gets the first
 colour of the palette that no other curve of the plot has, recorded or live;
-Trace leaves that colour out of the query it reports. When every colour is
-taken, it gets the colour of its place, as on any other page.
+Trace leaves that colour out of the query it reports. A new palette, picked or
+from the host's theme, gives no live curve the colour of a recorded one either.
+When every colour is taken, a curve gets the colour of its place, as on any
+other page.
 
 Trace writes fixed ranges in UTC there and, while there is room, the switches
 and axis scales of every plot also at their defaults. These keys exist only

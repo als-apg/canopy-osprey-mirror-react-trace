@@ -286,20 +286,22 @@ export function plotSiteDot<
  * Plot Palette (tool-level target): pinned iff the palette the plot states is
  * not the site's (built in: none, the automatic palette; a plot that states
  * the default is pinned to the built-in colours); reset returns it to the
- * site's, recolouring by slot every curve still at a colour of the old
- * palette.
+ * site's, recolouring every curve still at a colour of the old palette
+ * (`withPalette`).
  */
-export function plotPaletteDot<S extends TraceDotState, M, Ui extends ToolUi = ToolUi>(): Dot<
-  S,
-  M,
-  Ui
-> {
+export function plotPaletteDot<
+  S extends TraceDotState,
+  M extends TraceDotModel,
+  Ui extends ToolUi = ToolUi,
+>(): Dot<S, M, Ui> {
   return siteValue<S, M, Ui, string | undefined>({
     get: (ctx) => storedPaletteId(plotForTarget(ctx.state, ctx.target)?.palette),
     site: () => storedPaletteId(siteDefaults().trace.plot.palette),
-    set: (state, target, palette) => {
+    set: (state, target, palette, model) => {
       const plot = plotForTarget(state, target);
-      return plot ? withPlot(state, plot.id, (p) => withPalette(p, palette)) : state;
+      if (!plot) return state;
+      const recorded = model.recordedColors?.(plot.id);
+      return withPlot(state, plot.id, (p) => withPalette(p, palette, recorded));
     },
   });
 }

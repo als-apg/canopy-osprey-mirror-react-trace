@@ -391,14 +391,37 @@ interface PalettedPlot {
 }
 
 /**
+ * The colours `own` of a plot's curves when its palette becomes `to` instead of
+ * `from`; `move` gives a colour its place in `to`. On a plot that also draws
+ * curves in the colours `recorded`, the automatic colours of `from` become those
+ * of `to` (see {@link curveColours}), and none moves onto a recorded colour.
+ */
+function movedColours(
+  own: readonly (string | undefined)[],
+  from: Palette,
+  to: Palette,
+  recorded: readonly string[],
+  move: (colour: string) => string
+): (string | undefined)[] {
+  const moved = own.map((colour) => (colour === undefined ? undefined : move(colour)));
+  if (recorded.length === 0) return moved;
+  const automatic = automaticCurves(own, from, recorded);
+  const stated = moved.map((colour, i) => {
+    if (colour === undefined || automatic[i]) return undefined;
+    const clashes = colour !== own[i] && recorded.some((other) => sameColour(colour, other));
+    return clashes ? undefined : colour;
+  });
+  return curveColours(stated, to, recorded);
+}
+
+/**
  * `plot` with the colours of its automatic curves brought to `to`, the
  * automatic palette in force: what follows a host theme that arrives or a
  * colour mode that flips. A curve's slot is its colour's in `from` (the
  * automatic palette until now) when given, else `automaticSlot`; a colour with
  * no slot is user-set and stays. On a plot that also draws curves in the
- * colours `recorded`, the automatic colours of `from` become those of `to`,
- * which may be other slots. A plot that states a palette is left alone.
- * Unchanged (same object) when no colour moves.
+ * colours `recorded`, the slots may be others (`movedColours`). A plot that
+ * states a palette is left alone. Unchanged (same object) when no colour moves.
  */
 export function withAutomaticColours<P extends PalettedPlot>(
   plot: P,
@@ -407,18 +430,12 @@ export function withAutomaticColours<P extends PalettedPlot>(
   recorded: readonly string[] = []
 ): P {
   if (isPaletteId(plot.palette)) return plot;
-  let colours = plot.traces.map(({ color }) => {
-    if (color === undefined) return undefined;
-    const known = from === undefined ? -1 : paletteSlot(color, from);
-    const slot = known >= 0 ? known : automaticSlot(color);
-    return slot < 0 ? color : colorForIndex(to, slot);
+  const own = plot.traces.map(({ color }) => color);
+  const colours = movedColours(own, from ?? to, to, recorded, (colour) => {
+    const known = from === undefined ? -1 : paletteSlot(colour, from);
+    const slot = known >= 0 ? known : automaticSlot(colour);
+    return slot < 0 ? colour : colorForIndex(to, slot);
   });
-  if (from !== undefined && recorded.length > 0) {
-    const before = plot.traces.map(({ color }) => color);
-    const automatic = automaticCurves(before, from, recorded);
-    const stated = colours.map((colour, i) => (automatic[i] ? undefined : colour));
-    colours = curveColours(stated, to, recorded);
-  }
   let changed = false;
   const traces = plot.traces.map((t, i) => {
     const color = colours[i];
@@ -433,18 +450,23 @@ export function withAutomaticColours<P extends PalettedPlot>(
 /**
  * `plot` switched to palette `id` (undefined = automatic): the stored id is
  * normalised and every curve still at a colour of the old palette is
- * recoloured by slot. Unchanged (same object) when the palette does not change.
+ * recoloured by slot, or beside curves in the colours `recorded` as
+ * `movedColours` says. Unchanged (same object) when the palette does not change.
  */
-export function withPalette<P extends PalettedPlot>(plot: P, id: string | undefined): P {
+export function withPalette<P extends PalettedPlot>(
+  plot: P,
+  id: string | undefined,
+  recorded: readonly string[] = []
+): P {
   const next = storedPaletteId(id);
   const from = paletteOf(plot);
   const to = paletteOf({ palette: next });
   if (from.id === to.id && plot.palette === next) return plot;
+  const own = plot.traces.map(({ color }) => color);
+  const colours = movedColours(own, from, to, recorded, (c) => recolourBySlot(c, from, to));
   const out: P = {
     ...plot,
-    traces: plot.traces.map((t) =>
-      t.color === undefined ? t : { ...t, color: recolourBySlot(t.color, from, to) }
-    ),
+    traces: plot.traces.map((t, i) => (t.color === undefined ? t : { ...t, color: colours[i] })),
   };
   if (next === undefined) delete out.palette;
   else out.palette = next;
