@@ -111,18 +111,19 @@ function layout(over: Partial<CorrelationAxisInput>): CorrelationAxisInput {
 }
 
 describe('the card of a drawing on a recorded set', () => {
-  const recordedSetOf = (id: string, y: (number | null)[]) =>
+  const recordedSetOf = (id: string, y: (number | null)[], x = PVS.x) =>
     ({
-      ...{ id, channel: 'Y1:PV', expression: null, xChannel: null, label: `Y1:PV, ${id}` },
+      ...{ id, channel: 'Y1:PV', expression: null, label: `Y1:PV, ${id}` },
+      xChannel: { name: x, units: null },
       columns: { x: [2, 3, 4], t: [0, 1, 2], y },
     }) as unknown as RecordedCurve;
   const one = { curves: [recordedSetOf('first', [6, 8, null])], fits: [] };
   const two = { curves: [...one.curves, recordedSetOf('second', [7, 99, 7])], fits: [] };
-  const card = (over: Partial<CorrelationAxisInput>) =>
-    createCorrelationMeasure(() => layout(over)).card(measure('Y1:PV', 2, 5, 6, 13), {
-      xAxis: VALUE_X_AXIS,
-      axis: { id: 'Y1:PV', name: 'Y1:PV', units: 'mm' },
-    });
+  const card = (over: Partial<CorrelationAxisInput>, xRef?: string) =>
+    createCorrelationMeasure(() => layout(over)).card(
+      { ...measure('Y1:PV', 2, 5, 6, 13), ...(xRef === undefined ? {} : { xRef }) },
+      { xAxis: VALUE_X_AXIS, axis: { id: 'Y1:PV', name: 'Y1:PV', units: 'mm' } }
+    );
   const DELTA = expect.stringMatching(/^Δx = 4/) as string;
   const LIVE = expect.stringMatching(/^n = 4.*mm$/) as string;
   const KEPT = 'n = 2\u2003ȳ = 7 mm\u2003σ = 1.414 mm, from kept points';
@@ -138,6 +139,13 @@ describe('the card of a drawing on a recorded set', () => {
       `${KEPT} of Y1:PV, first`,
       'n = 2\u2003ȳ = 7 mm\u2003σ = 0 mm, from kept points of Y1:PV, second',
     ]);
+  });
+
+  it('counts only the sets against the X it was placed on', () => {
+    const other = { curves: [recordedSetOf('first', [6, 8, null], 'X2:PV')], fits: [] };
+    expect(card({ frame: frame(), recorded: other }, 'X2:PV')).toEqual([DELTA, KEPT]);
+    expect(card({ frame: frame(), recorded: other }, PVS.x)).toEqual([DELTA, LIVE]);
+    expect(card({ frame: frame(), recorded: one }, PVS.x)).toEqual([DELTA, LIVE, KEPT]);
   });
 
   it('counts only what is drawn', () => {

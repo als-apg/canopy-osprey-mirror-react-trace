@@ -14,7 +14,8 @@
 
 import type { DrawingTextContext, MeasureProvider } from '../../annotations/catalog/types';
 import { axisUnit, READOUT_DASH, term, terms } from '../../annotations/catalog/format';
-import type { Annotation } from '../../annotations/model';
+import { CORRELATION_CATALOG } from '../../annotations/catalog';
+import { xSourceChangedIn, type Annotation } from '../../annotations/model';
 import type { RecordedCurve } from '../../record/recordedCurves';
 import { cellsOf, visibleYs, type CorrelationAxisInput } from './plotOption';
 import { columnStats, yColumns, type FrameLike } from './stats';
@@ -109,12 +110,18 @@ export function correlationMeasureLines(r: CorrelationMeasureReadout, unit?: str
   ];
 }
 
-/** The sets of `a`'s Y that are drawn: whether its live points are, and the recorded ones. */
+/**
+ * The sets `a` is drawn on: whether the live points of its Y are one, and the
+ * recorded ones. A set against another X than `a` was placed on is none.
+ */
 function drawnSetsOf(a: Annotation, layout: CorrelationAxisInput) {
   const { columns, pvs, recorded, channels, axisOf, densityIndex } = visibleYs(layout);
   const drawn = pvs.flatMap((_, i) => {
     const shown = layout.view !== 'density' || i === densityIndex;
-    return shown && channels[axisOf[i]] === a.axisId ? [i] : [];
+    const x =
+      i < columns.length ? layout.frame?.columnPvs.x : recorded[i - columns.length].xChannel?.name;
+    const sameX = x === undefined || !xSourceChangedIn(CORRELATION_CATALOG, a, x);
+    return shown && sameX && channels[axisOf[i]] === a.axisId ? [i] : [];
   });
   return {
     live: drawn.some((i) => i < columns.length),
