@@ -52,6 +52,7 @@ interface SeriesLike {
   itemStyle?: { opacity?: number };
 }
 interface AxisLike {
+  name?: string;
   type?: string;
   min?: number;
   max?: number;
@@ -117,6 +118,15 @@ describe('axis scale', () => {
     expect(y.min).toBeUndefined();
     expect(y.max).toBeUndefined();
     expect(asArray<AxisLike>(option().xAxis)[0].type).toBe('value');
+  });
+
+  it('the shared Y axis has the unit of the first Y, in the density view of its Y', () => {
+    const unitsOf = (pv: string) => ({ 'Y1:PV': 'mm', 'Y2:PV': 'mA' })[pv] ?? '';
+    const name = (extra: Partial<PlotOptionInput>) =>
+      asArray<AxisLike>(option({ unitsOf, ...extra }).yAxis)[0].name;
+    expect(name({})).toBe('mm');
+    expect(name({ view: 'density' })).toBe('mm');
+    expect(name({ view: 'density', densityPv: 'Y2:PV' })).toBe('mA');
   });
 
   it('split panels keep the linked X extent while X is automatic', () => {

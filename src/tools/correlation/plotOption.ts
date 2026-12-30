@@ -887,7 +887,7 @@ export function plotOption({
     grid: sharedGrid,
     xAxis: xAxisBase,
     yAxis: {
-      name: beside ? unitsText(drawnSets) : pvs.length > 0 ? unitsOf(pvs[0]) : '',
+      name: beside ? unitsText(drawnSets) : (drawnSets[0]?.units ?? ''),
       ...axisStyle,
       ...yAxisBase,
     },
