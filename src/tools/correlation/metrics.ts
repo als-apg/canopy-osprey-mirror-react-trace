@@ -8,8 +8,25 @@
 // evaluation sees the rows where X, its Y and every referenced Y are all
 // finite, because `x` and `y` are the joint set. Units: the row's Y unit, the
 // X unit, Y per X, or none.
+//
+// Of a set from a record the page has the kept rows only. Its numbers and its
+// line are the ones the record holds, which came from all rows, for as long as
+// they still say what is asked for. Any other is computed from the kept rows,
+// and its `basis` says so.
 
-import type { MetricCatalog, MetricPreset } from '../../statistics/model';
+import type { RecordedCurve } from '../../record/recordedCurves';
+import type { ToolRecordFit, ToolRecordStatistic } from '../../record/types';
+import { cellText, evaluateMetrics, formatSig } from '../../statistics/evaluate';
+import { rowReference } from '../../statistics/expr';
+import {
+  compileMetric,
+  type Metric,
+  type MetricCatalog,
+  type MetricPreset,
+} from '../../statistics/model';
+import { autoYColor } from '../shared/colors';
+import type { CorrelationLook } from './plotOption';
+import { pairStats, slopeUnits } from './stats';
 
 export type MetricUnit = '' | 'x' | 'y' | 'y/x';
 export const METRIC_UNITS: readonly MetricUnit[] = ['', 'x', 'y', 'y/x'];
@@ -57,3 +74,116 @@ export const CORRELATION_METRICS: MetricCatalog = {
   example:
     'Expressions over x and y (this row’s Y), e.g. std(y - mean(y)), max(abs(y)), slope(t, y).',
 };
+
+/** The statistics a record holds, and the metrics they were computed for. */
+export interface StoredStatistics {
+  statistics: readonly ToolRecordStatistic[];
+  metrics: readonly Metric[];
+}
+
+/** A recorded set's statistics: one per metric that is on, in their order. */
+export interface RecordedStatistics {
+  /** The curve's id in the record. */
+  curve: string;
+  label: string;
+  color: string;
+  cells: ToolRecordStatistic[];
+}
+
+/** What a metric computes, however it is called. */
+const computes = ({ expr, unit }: Metric): string => JSON.stringify([expr, unit]);
+
+/** The stored number of each metric of `curve`, by what the metric computes. */
+function storedOf(curve: string, { statistics, metrics }: StoredStatistics) {
+  const left = statistics.filter((s) => s.curve === curve);
+  const out = new Map<string, ToolRecordStatistic>();
+  for (const metric of metrics) {
+    const at = metric.on ? left.findIndex((s) => s.metric === metric.label) : -1;
+    if (at >= 0) out.set(computes(metric), left.splice(at, 1)[0]);
+  }
+  return out;
+}
+
+/** Whether a metric reads a Y by its position (`y<k>`). */
+function readsOthers({ expr }: Metric): boolean {
+  const result = compileMetric(CORRELATION_METRICS, expr);
+  return result.ok && result.compiled.vars.some((name) => rowReference(name) !== null);
+}
+
+/**
+ * The statistics of the recorded sets. A number the record holds is shown as
+ * it was, with its `basis`, for a metric with the same expression and unit. Any
+ * other is computed from the kept rows; one over a Y by its position is then
+ * "–", because a recorded set has none. A set with neither rows nor stored
+ * numbers is left out.
+ */
+export function recordedStatistics(
+  curves: readonly RecordedCurve[],
+  metrics: readonly Metric[],
+  stored: StoredStatistics
+): RecordedStatistics[] {
+  const on = metrics.filter((m) => m.on);
+  return curves.flatMap((curve, k): RecordedStatistics[] => {
+    const { id, label, columns, look, units, xChannel } = curve;
+    const known = storedOf(id, stored);
+    if (columns === null && known.size === 0) return [];
+
+    const { x = [], t = [], y = [] } = columns ?? {};
+    const newest = t[t.length - 1] ?? 0;
+    const row = {
+      id,
+      label,
+      columns: { x, y, t: Float64Array.from(t, (ms) => ((ms ?? NaN) - newest) / 1000) },
+    };
+    const [kept] = evaluateMetrics(CORRELATION_METRICS, { rows: [row] }, on).rows;
+    const unitOf: Record<string, string> = {
+      x: xChannel?.units ?? '',
+      y: units ?? '',
+      'y/x': slopeUnits(units ?? '', xChannel?.units ?? ''),
+    };
+    const cells = on.map((metric): ToolRecordStatistic => {
+      const before = known.get(computes(metric));
+      if (before !== undefined) return { ...before, metric: metric.label };
+      const computed = readsOthers(metric) ? null : kept.cells[metric.id].value;
+      const value = computed !== null && Number.isFinite(computed) ? computed : null;
+      const text = cellText(metric, value, unitOf[metric.unit] ?? '');
+      return { curve: id, metric: metric.label, text, value, basis: 'kept' };
+    });
+    const color = typeof look.color === 'string' ? look.color : autoYColor(k);
+    return [{ curve: id, label, color, cells }];
+  });
+}
+
+/** `y = 115.7 x − 79.49, R² = 0.998`, with `log10(…)` for the values of a log axis. */
+export function fitText(
+  { slope, intercept, r2 }: { slope: number; intercept: number; r2: number | null },
+  log?: CorrelationLook['fitLog']
+): string {
+  const [x, y] = [log?.x ? 'log10(x)' : 'x', log?.y ? 'log10(y)' : 'y'];
+  const number = (v: number) => formatSig(v).replace(/-/g, '−');
+  const offset = `${intercept < 0 ? '−' : '+'} ${number(Math.abs(intercept))}`;
+  const line = `${y} = ${number(slope)} ${x} ${offset}`;
+  return r2 === null ? line : `${line}, R² = ${number(r2)}`;
+}
+
+/**
+ * The lines of the recorded sets, none with `fit` off: the stored one of each
+ * set that has one; a set that was logged without a line gets that of its kept
+ * rows.
+ */
+export function recordedFits(
+  curves: readonly RecordedCurve[],
+  stored: readonly ToolRecordFit[],
+  fit: boolean
+): ToolRecordFit[] {
+  if (!fit) return [];
+  return curves.flatMap(({ id, columns }): ToolRecordFit[] => {
+    const before = stored.find((f) => f.curve === id);
+    if (before !== undefined) return [before];
+    if (columns?.x === undefined) return [];
+    const { slope, intercept, r2 } = pairStats(Array.from(columns.x), Array.from(columns.y));
+    if (slope === null || intercept === null) return [];
+    const text = fitText({ slope, intercept, r2 });
+    return [{ curve: id, text, slope, intercept, r2, basis: 'kept' }];
+  });
+}
