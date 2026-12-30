@@ -75,7 +75,7 @@ import { apply } from './edit';
 import { downloadCsv } from './export';
 import { HealthBar } from './HealthBar';
 import { logAxisNote, withHealthSuffix, type HealthLine, type HealthPVSource } from './health';
-import { recordedFits, recordedStatistics } from './metrics';
+import { fitLogOf, recordedStatistics, withFits } from './metrics';
 import { logAxisOmitted, type CorrelationRecorded } from './plotOption';
 import {
   CorrelationCanvas,
@@ -89,6 +89,7 @@ import { initialCorrelationState } from './defaults';
 import { correlationPart, correlationPicture, type CorrelationOnScreen } from './record/build';
 import {
   engineOnUse,
+  isDrawn,
   isFromRecord,
   newestRecorded,
   openCorrelation,
@@ -315,13 +316,18 @@ function CorrelationPage({
     ...(opened === null ? {} : { opened: recordPage(opened, onScreen.cut, ui.drawingsHidden) }),
   });
 
-  // The recorded sets, with their lines and statistics.
-  const recorded = useMemo<CorrelationRecorded | undefined>(
+  // Every recorded set, and those drawn, with their lines and statistics.
+  const { fit, xScale, yScale } = state;
+  const fitted = useMemo(
     () =>
       opened === null
         ? undefined
-        : { curves: opened.drawn, fits: recordedFits(opened.curves, opened.fits, state.fit) },
-    [opened, state.fit]
+        : withFits(opened.curves, opened.fits, fit, fitLogOf({ xScale, yScale })),
+    [opened, fit, xScale, yScale]
+  );
+  const recorded = useMemo<CorrelationRecorded | undefined>(
+    () => fitted && { ...fitted, curves: fitted.curves.filter(isDrawn) },
+    [fitted]
   );
   const recordedReadout = useMemo(
     () =>
@@ -408,12 +414,11 @@ function CorrelationPage({
         connected: hare.getSnapshot(pv)?.connected ?? null,
         units: hare.getMeta(pv)?.units || null,
       }),
-      ...(opened === null || recorded === undefined
+      ...(fitted === undefined
         ? {}
         : {
             recorded: {
-              curves: opened.curves,
-              fits: recorded.fits,
+              ...fitted,
               statistics: recordedReadout.flatMap(({ cells }) => cells),
             },
           }),

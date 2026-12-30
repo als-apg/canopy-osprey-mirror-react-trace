@@ -391,6 +391,66 @@ describe('Show recorded', () => {
     expect((await off.log()).fits).toEqual([]);
   });
 
+  it('draws the line it names after a log axis was logged without its line', async () => {
+    const record = await logged('ylog=1');
+    expect(curveOf(record, A).look.fitLog).toEqual({ y: true });
+    const { query } = await open(record, 'recorded');
+    const off = await open(record, 'recorded', { query: changed(query, { fit: '0' }) });
+    const second = await off.log();
+    expect(second.fits).toEqual([]);
+    expect(curveOf(second, A).look).not.toHaveProperty('fitLog');
+
+    // Also of a record that still says on what axes the missing line was made.
+    const old = structuredClone(second);
+    curveOf(old, A).look.fitLog = { y: true };
+    const PLAIN = {
+      ylog: '0',
+      fitLog: undefined,
+      says: 'y = 2.300 x + 0.8000, ',
+      ends: [0.8, 7.7],
+    };
+    const LOG = { ylog: '1', fitLog: { y: true }, says: 'log10(y) = ', ends: [1.2, 9.11] };
+    for (const sent of [second, old]) {
+      for (const { ylog, fitLog, says, ends } of [PLAIN, LOG]) {
+        const p = await open(sent, 'recorded', {
+          query: changed(query, { fit: '1', ylog }),
+          source: SECOND,
+        });
+        const [line] = series('line');
+        expect(line.name).toContain(`Fit from kept points: ${says}`);
+        expect(line.data).toHaveLength(2);
+        line.data.forEach(([, y], k) => expect(y).toBeCloseTo(ends[k], 2));
+
+        const third = await p.log();
+        expect(third.fits).toHaveLength(1);
+        expect(curveOf(third, A).look.fitLog).toEqual(fitLog);
+        await open(third, 'recorded', { source: '3-20261223-0001' });
+        expect(series('line')[0].data).toEqual(line.data);
+      }
+    }
+  });
+
+  it('computes a line on the axes of the plot, as that of a live Y', async () => {
+    const record = await logged('fit=0');
+    const { query } = await open(record, 'recorded');
+    const p = await open(record, 'recorded', { query: changed(query, { fit: '1', ylog: '1' }) });
+    await p.add(A);
+    await p.send(XS, YS);
+    const [live, recorded] = series('line');
+    expect(recorded.name).toMatch(/^Fit from kept points: log10\(y\) = /);
+    expect(recorded.data).toHaveLength(2);
+    recorded.data.forEach(([x, y], k) => {
+      expect(x).toBe(live.data[k][0]);
+      expect(y).toBeCloseTo(live.data[k][1], 9);
+    });
+    // Logged and opened again, it is the same line.
+    const again = await p.log();
+    expect(again.fits.find((f) => f.curve === A)?.basis).toBe('kept');
+    expect(curveOf(again, A).look.fitLog).toEqual({ y: true });
+    await open(again, 'recorded', { source: SECOND });
+    expect(series('line')[0].data).toEqual(recorded.data);
+  });
+
   it('collects against the X that was drawn, not one chosen while paused', async () => {
     const p = page(`x=${X}&y=${A}`);
     await p.send(XS, YS);

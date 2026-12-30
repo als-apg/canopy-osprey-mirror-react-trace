@@ -33,7 +33,7 @@ import type {
 } from '../../../record/types';
 import { cellText, evaluateMetrics, shownRows } from '../../../statistics/evaluate';
 import { yColorMap } from '../colors';
-import { CORRELATION_METRICS, fitText } from '../metrics';
+import { CORRELATION_METRICS, fitLogOf, fitOf } from '../metrics';
 import { visibleYs, type CorrelationLook, type CorrelationRecorded } from '../plotOption';
 import {
   DEFAULT_MARKER,
@@ -42,7 +42,7 @@ import {
   type CorrelationAxisScale,
   type CorrelationState,
 } from '../query';
-import { correlationStatFrame, pairStats, slopeUnits, yColumns, type FrameLike } from '../stats';
+import { correlationStatFrame, slopeUnits, yColumns, type FrameLike } from '../stats';
 import { CORRELATION_SETTINGS_VERSION, correlationSettings } from './settings';
 
 /** The fields of a record the tool gives; the host adds the others. */
@@ -156,33 +156,6 @@ function channelsOf(onScreen: CorrelationOnScreen): ToolRecordChannel[] {
   return out;
 }
 
-/** The log axes of the plot, as `look.fitLog` states them; undefined for none. */
-function fitLogOf({ xScale, yScale }: CorrelationState): CorrelationLook['fitLog'] {
-  const [x, y] = [xScale?.log === true, yScale?.log === true];
-  return x || y ? { ...(x ? { x } : {}), ...(y ? { y } : {}) } : undefined;
-}
-
-/** The line drawn through the points of `curve`, or null where the plot has none. */
-function fitOf(
-  curve: string,
-  x: Cells,
-  y: Cells,
-  log: CorrelationLook['fitLog']
-): ToolRecordFit | null {
-  const scaled = (cells: Cells, on: boolean | undefined) =>
-    cells.map((v) => (on === true ? (v !== null && v > 0 ? Math.log10(v) : null) : v));
-  const { slope, intercept, r2 } = pairStats(scaled(x, log?.x), scaled(y, log?.y));
-  if (slope === null || intercept === null) return null;
-  return {
-    curve,
-    text: fitText({ slope, intercept, r2 }, log),
-    slope,
-    intercept,
-    r2,
-    basis: 'capture',
-  };
-}
-
 interface Curves {
   /** The recorded curves, then one for each Y. */
   curves: WritableCurve[];
@@ -217,7 +190,7 @@ function curvesOf(onScreen: CorrelationOnScreen): Curves {
       column !== null &&
       visible.includes(column) &&
       y.some((v, k) => isFiniteCell(v) && isFiniteCell(x[k]));
-    const fit = drawn && state.fit ? fitOf(id, x, y, fitLog) : null;
+    const fit = drawn && state.fit ? fitOf(id, x, y, fitLog, 'capture') : null;
     if (fit !== null) fits.push(fit);
     const look: CorrelationLook = {
       color: colors.get(pv) ?? autoYColor(index),

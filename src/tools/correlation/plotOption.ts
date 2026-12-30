@@ -35,7 +35,7 @@ import {
   type MarkerShape,
 } from './query';
 import { densitySeries, hexBin, keptPointsNote } from './Density';
-import { fitStats, pairStats, yColumns, type FrameLike, type PairStats } from './stats';
+import { fitStats, inScale, pairStats, yColumns, type FrameLike, type PairStats } from './stats';
 import type { AxisPlacement } from '../../plot/geometry';
 import { LEGEND_MENU_OPTION, quietLegendHover } from '../contextMenu';
 import { autoYColor } from '../shared/colors';
@@ -206,11 +206,6 @@ function xExtent(
     }
   }
   return min <= max ? { min, max } : null;
-}
-
-/** The cells in an axis's scale: log10 on a log axis, null where it cannot draw. */
-function inScale(cells: (number | null)[], log: boolean): (number | null)[] {
-  return log ? cells.map((v) => (v !== null && v > 0 ? Math.log10(v) : null)) : cells;
 }
 
 /** A value of an axis's scale back in data units. */

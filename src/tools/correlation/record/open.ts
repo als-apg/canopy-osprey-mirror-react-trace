@@ -56,7 +56,7 @@ export interface OpenedCorrelation {
   view: CorrelationShown;
   /** Every set from the record. */
   curves: readonly RecordedCurve[];
-  /** Those of `curves` the plot draws: all but the sets of Ys that were hidden when logged. */
+  /** Those of `curves` the plot draws (`isDrawn`). */
   drawn: readonly RecordedCurve[];
   /** The lines the record holds of `curves`. */
   fits: readonly ToolRecordFit[];
@@ -64,6 +64,10 @@ export interface OpenedCorrelation {
   /** The Clear cut of the settings, in a live view. */
   cut: number | null;
 }
+
+/** Whether the plot draws a recorded set: not when its Y was hidden when logged. */
+export const isDrawn = ({ look }: RecordedCurve): boolean =>
+  (look as CorrelationLook).hidden !== true;
 
 const NOT_A_CORRELATION = 'This record does not hold a Correlation view.';
 
@@ -188,7 +192,7 @@ export function openCorrelation(
   const curves = recordedCurves(record, source, show).curves.map((curve) =>
     hidden.has(curve.id) ? { ...curve, look: { ...curve.look, hidden: true } } : curve
   );
-  const drawn = curves.filter(({ id }) => !hidden.has(id));
+  const drawn = curves.filter(isDrawn);
 
   let shown = state;
   if (show === 'recorded') {

@@ -25,8 +25,9 @@ import {
   type MetricPreset,
 } from '../../statistics/model';
 import { autoYColor } from '../shared/colors';
-import type { CorrelationLook } from './plotOption';
-import { pairStats, slopeUnits } from './stats';
+import type { CorrelationLook, CorrelationRecorded } from './plotOption';
+import type { CorrelationState } from './query';
+import { inScale, pairStats, slopeUnits } from './stats';
 
 export type MetricUnit = '' | 'x' | 'y' | 'y/x';
 export const METRIC_UNITS: readonly MetricUnit[] = ['', 'x', 'y', 'y/x'];
@@ -166,24 +167,54 @@ export function fitText(
   return r2 === null ? line : `${line}, R² = ${number(r2)}`;
 }
 
+/** The log axes of the plot, as `look.fitLog` states them; undefined for none. */
+export function fitLogOf({
+  xScale,
+  yScale,
+}: Pick<CorrelationState, 'xScale' | 'yScale'>): CorrelationLook['fitLog'] {
+  const [x, y] = [xScale?.log === true, yScale?.log === true];
+  return x || y ? { ...(x ? { x } : {}), ...(y ? { y } : {}) } : undefined;
+}
+
+/** The line through the points of `curve` on axes with `log`, or null where there is none. */
+export function fitOf(
+  curve: string,
+  x: ArrayLike<number | null>,
+  y: ArrayLike<number | null>,
+  log: CorrelationLook['fitLog'],
+  basis: ToolRecordFit['basis']
+): ToolRecordFit | null {
+  const { slope, intercept, r2 } = pairStats(
+    inScale(x, log?.x === true),
+    inScale(y, log?.y === true)
+  );
+  if (slope === null || intercept === null) return null;
+  return { curve, text: fitText({ slope, intercept, r2 }, log), slope, intercept, r2, basis };
+}
+
 /**
- * The lines of the recorded sets, none with `fit` off: the stored one of each
- * set that has one; a set that was logged without a line gets that of its kept
- * rows.
+ * The recorded sets with their lines, none with `fit` off: the stored one of
+ * each set that has one; a set that was logged without a line gets that of its
+ * kept rows, on the axes of the plot as a live one. `look.fitLog` of each set
+ * is that of the line given here, and absent without one.
  */
-export function recordedFits(
+export function withFits(
   curves: readonly RecordedCurve[],
   stored: readonly ToolRecordFit[],
-  fit: boolean
-): ToolRecordFit[] {
-  if (!fit) return [];
-  return curves.flatMap(({ id, columns }): ToolRecordFit[] => {
+  fit: boolean,
+  log: CorrelationLook['fitLog']
+): CorrelationRecorded {
+  const fits: ToolRecordFit[] = [];
+  const fitted = curves.map((curve): RecordedCurve => {
+    const { id, columns } = curve;
+    const { fitLog: storedLog, ...look } = curve.look as CorrelationLook;
     const before = stored.find((f) => f.curve === id);
-    if (before !== undefined) return [before];
-    if (columns?.x === undefined) return [];
-    const { slope, intercept, r2 } = pairStats(Array.from(columns.x), Array.from(columns.y));
-    if (slope === null || intercept === null) return [];
-    const text = fitText({ slope, intercept, r2 });
-    return [{ curve: id, text, slope, intercept, r2, basis: 'kept' }];
+    const line = !fit
+      ? null
+      : (before ?? (columns?.x ? fitOf(id, columns.x, columns.y, log, 'kept') : null));
+    if (line !== null) fits.push(line);
+    const fitLog = line === null ? undefined : line === before ? storedLog : log;
+    return { ...curve, look: { ...look, ...(fitLog === undefined ? {} : { fitLog }) } };
   });
+  return { curves: fitted, fits };
 }
