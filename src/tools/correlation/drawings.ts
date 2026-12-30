@@ -1,16 +1,19 @@
 // Correlation's drawing host rules: which Y a new drawing
-// belongs to, and why a stored drawing is not drawn right now. Both read the
-// same visible-Y list and density fallback `plotOption` draws from, so the
-// canvas, the owner rule and the Layers reasons cannot disagree. Pure; tool
-// behaviour keys on `DrawingTool.axes`, never on a kind string.
+// belongs to, and why a stored drawing is not drawn right now. A new one belongs
+// to a live Y; a stored one is drawn on a live Y or a recorded set of its
+// channel. Both read the same visible-Y list and density fallback `plotOption`
+// draws from, so the canvas, the owner rule and the Layers reasons cannot
+// disagree. Pure; tool behaviour keys on `DrawingTool.axes`, never on a kind
+// string.
 
 import { xSourceChangedIn, type Annotation } from '../../annotations/model';
 import type { Catalog, SamplePoint, SnapHit } from '../../annotations/catalog/types';
 import { CORRELATION_CATALOG } from '../../annotations/catalog';
 import type { Projection } from '../../plot/geometry';
 import { nearestPoint, type NearestSeries } from '../../plot/nearestPoint';
-import { densityYOf, visibleYs, type CorrelationAxisInput } from './plotOption';
-import { densityY, type CorrelationState } from './query';
+import type { RecordedCurve } from '../../record/recordedCurves';
+import { channelOf, densityYOf, visibleYs, type CorrelationAxisInput } from './plotOption';
+import { densityY, recordedSet, type CorrelationState } from './query';
 
 /** What `correlationOwnerAxisAt` reads besides the pointer. */
 export interface CorrelationOwnerContext {
@@ -51,6 +54,8 @@ export function correlationSnapSeries(
  * - split: the Y of the grid under the pointer
  * - shared and overlay: the magnet hit's Y; else the Y of the series with the
  *   nearest visible point within 24 px (`nearestPoint`); else the first visible Y
+ *
+ * Never a recorded set: where only one is drawn, nothing is placed.
  */
 export function correlationOwnerAxisAt(
   px: number,
@@ -59,39 +64,59 @@ export function correlationOwnerAxisAt(
   { layout, projection }: CorrelationOwnerContext
 ): string | null {
   const { columns, pvs } = visibleYs(layout);
-  if (pvs.length === 0) return null;
-  if (layout.view === 'density') return densityYOf(pvs, layout.densityPv) ?? null;
+  const live = pvs.slice(0, columns.length);
+  if (live.length === 0) return null;
+  if (layout.view === 'density') {
+    const shown = densityYOf(pvs, layout.densityPv);
+    return live.find((pv) => pv === shown) ?? null;
+  }
   if (layout.axes === 'split') {
     if (projection === null) return null;
     const grid = projection.gridAt(px, py);
-    return grid?.axisIds.find((id) => pvs.includes(id)) ?? null;
+    return grid?.axisIds.find((id) => live.includes(id)) ?? null;
   }
-  if (snapHit !== null && pvs.includes(snapHit.axisId)) return snapHit.axisId;
+  if (snapHit !== null && live.includes(snapHit.axisId)) return snapHit.axisId;
   if (projection !== null) {
     const hit = nearestPoint(correlationSnapSeries(layout, columns), projection, px, py);
     if (hit !== null) return hit.axisId;
   }
-  return pvs[0];
+  return live[0];
 }
 
 /**
  * Why `drawing` is not drawn over `state`'s chart, or null when it is.
  * Computed at render time, never stored. `drawnX` is the X the canvas
  * plots (the frame's X PV); a tool whose `axes` is `'y'` ignores it.
+ * `recorded` are the recorded sets drawn, each against its own X.
  */
 export function correlationHiddenReason(
   drawing: Annotation,
   state: CorrelationState,
   drawnX: string,
-  catalog: Catalog = CORRELATION_CATALOG
+  catalog: Catalog = CORRELATION_CATALOG,
+  recorded: readonly RecordedCurve[] = []
 ): string | null {
   const pv = drawing.axisId;
-  if (!state.ys.includes(pv)) return 'series removed';
-  if (Object.prototype.hasOwnProperty.call(state.hidden, pv)) return 'series hidden';
+  const drawn = [
+    ...state.ys
+      .filter((y) => !Object.prototype.hasOwnProperty.call(state.hidden, y))
+      .map((y) => ({ set: y, channel: y, x: drawnX })),
+    ...recorded.map((curve) => ({
+      set: recordedSet(curve.id),
+      channel: channelOf(curve),
+      x: curve.xChannel?.name ?? drawnX,
+    })),
+  ];
+  let own = drawn.filter(({ channel }) => channel === pv);
+  if (own.length === 0) return state.ys.includes(pv) ? 'series hidden' : 'series removed';
   if (state.view === 'density') {
-    const visible = state.ys.filter((y) => !Object.prototype.hasOwnProperty.call(state.hidden, y));
-    if (densityYOf(visible, densityY(state)) !== pv) return 'not the density Y';
+    const shown = densityYOf(
+      drawn.map(({ set }) => set),
+      densityY(state)
+    );
+    own = own.filter(({ set }) => set === shown);
+    if (own.length === 0) return 'not the density Y';
   }
-  if (xSourceChangedIn(catalog, drawing, drawnX)) return 'x source changed';
+  if (own.every(({ x }) => xSourceChangedIn(catalog, drawing, x))) return 'x source changed';
   return null;
 }

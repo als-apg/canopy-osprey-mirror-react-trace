@@ -210,8 +210,8 @@ export function correlationOutline(
     sections.push(
       drawingsSection(
         state.drawings,
-        correlationDrawingAxes(state),
-        (a) => correlationHiddenReason(a, state, drawnX, CORRELATION_CATALOG),
+        correlationDrawingAxes(state, model.recorded),
+        (a) => correlationHiddenReason(a, state, drawnX, CORRELATION_CATALOG, model.recorded),
         { catalog: CORRELATION_CATALOG, xAxis: VALUE_X_AXIS }
       )
     );

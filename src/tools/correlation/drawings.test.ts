@@ -6,7 +6,8 @@ import { projectionOf } from '../../plot/testUtils';
 import type { Annotation } from '../../annotations/model';
 import { correlationHiddenReason, correlationOwnerAxisAt } from './drawings';
 import type { CorrelationAxisInput } from './plotOption';
-import { defaultCorrelationState, type CorrelationState } from './query';
+import type { RecordedCurve } from '../../record/recordedCurves';
+import { defaultCorrelationState, recordedSet, type CorrelationState } from './query';
 import type { FrameLike } from './stats';
 
 const X = 'X:PV';
@@ -116,6 +117,22 @@ describe('correlationOwnerAxisAt', () => {
   });
 });
 
+describe('correlationOwnerAxisAt beside recorded sets', () => {
+  const set = { id: Y1, channel: Y1, expression: null, xChannel: null } as RecordedCurve;
+  const recorded = { curves: [set], fits: [] };
+  const far = { projection: SHARED };
+  const at = (over: Partial<CorrelationAxisInput>) =>
+    correlationOwnerAxisAt(10, 100, null, { ...far, layout: layout({ recorded, ...over }) });
+
+  it('is a live Y, never a recorded set', () => {
+    expect(at({})).toBe(Y1);
+    expect(at({ frame: null })).toBeNull();
+    expect(at({ view: 'density', densityPv: Y2 })).toBe(Y2);
+    expect(at({ view: 'density', densityPv: recordedSet(Y1) })).toBeNull();
+    expect(at({ axes: 'split', frame: null })).toBeNull();
+  });
+});
+
 const Y_TOOL = CORRELATION_CATALOG.tools.find((t) => t.axes === 'y');
 const X_TOOLS = CORRELATION_CATALOG.tools.filter((t) => t.axes !== 'y');
 
@@ -178,6 +195,41 @@ describe('correlationHiddenReason', () => {
     }
     const h = drawing((Y_TOOL as { kind: string }).kind, { xRef: X });
     expect(correlationHiddenReason(h, state(), 'OTHER:PV')).toBeNull();
+  });
+
+  describe('beside recorded sets', () => {
+    const recordedOf = (channel: string, x = X) =>
+      ({
+        id: channel,
+        channel,
+        expression: null,
+        xChannel: { name: x, units: '' },
+      }) as RecordedCurve;
+    const reason = (over: Partial<CorrelationState>, ...recorded: RecordedCurve[]) =>
+      correlationHiddenReason(
+        drawing(X_TOOLS[0].kind, { xRef: X }),
+        state(over),
+        'DRAWN:PV',
+        CORRELATION_CATALOG,
+        recorded
+      );
+
+    it('is drawn on the set of its channel, without a live Y or beside another X', () => {
+      expect(reason({ ys: [] }, recordedOf(Y2))).toBeNull();
+      expect(reason({}, recordedOf(Y2))).toBeNull();
+      expect(reason({ hidden: { [Y2]: true } }, recordedOf(Y2))).toBeNull();
+      expect(reason({ ys: [] }, recordedOf(Y1))).toBe('series removed');
+      expect(reason({ ys: [] }, recordedOf(Y2, 'OTHER:PV'))).toBe('x source changed');
+    });
+
+    it('is drawn in a density view of that set only', () => {
+      const sets = [recordedOf(Y1), recordedOf(Y2)];
+      const density = (dy: string, ys: string[] = []) =>
+        reason({ view: 'density', dy, ys }, ...sets);
+      expect(density(recordedSet(Y2))).toBeNull();
+      expect(density(recordedSet(Y1))).toBe('not the density Y');
+      expect(density(recordedSet(Y1), [Y2])).toBe('not the density Y');
+    });
   });
 
   it('a drawing without xRef is not bound to an X', () => {

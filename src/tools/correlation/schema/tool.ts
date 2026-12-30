@@ -7,7 +7,7 @@ import { createElement } from 'react';
 import { toolCodeFragment } from '../codeFragments';
 import { apply, setMetrics } from '../edit';
 import { CORRELATION_METRICS } from '../metrics';
-import { CORRELATION_AXES, MAX_N, densityY } from '../query';
+import { CORRELATION_AXES, MAX_N, densityY, recordedSet } from '../query';
 import { optionalPath } from '../../dotHelpers';
 import { AXES, LABELS, PLOT_SECTIONS, onFlags, summary } from '../../vocabulary';
 import type { FieldDef, ObjectSchema, ToolContext } from '../../../workbench/types';
@@ -24,6 +24,17 @@ import {
   type CorrelationUi,
   type S,
 } from './common';
+
+/** The sets the density view can show: the live Ys, then the recorded sets drawn. */
+function densityOptions<M extends CorrelationSchemaModel, U extends CorrelationUi>({
+  state,
+  model,
+}: ToolContext<S, M, U>): { value: string; label: string }[] {
+  return [
+    ...state.ys.map((pv) => ({ value: pv, label: state.labels[pv] ?? pv })),
+    ...(model.recorded ?? []).map(({ id, label }) => ({ value: recordedSet(id), label })),
+  ];
+}
 
 export function toolSchema<
   M extends CorrelationSchemaModel,
@@ -113,12 +124,12 @@ export function toolSchema<
       tab: displayTab,
       level: 'L1',
       when: (ctx) => ctx.state.view === 'density',
-      disabled: (ctx) => (ctx.state.ys.length === 0 ? 'Add a Y PV first.' : false),
-      options: (ctx) =>
-        ctx.state.ys.length === 0
-          ? [{ value: '', label: 'No Y PV' }]
-          : ctx.state.ys.map((pv) => ({ value: pv, label: ctx.state.labels[pv] ?? pv })),
-      get: (ctx) => densityY(ctx.state),
+      disabled: (ctx) => (densityOptions(ctx).length === 0 ? 'Add a Y PV first.' : false),
+      options: (ctx) => {
+        const options = densityOptions(ctx);
+        return options.length === 0 ? [{ value: '', label: 'No Y PV' }] : options;
+      },
+      get: (ctx) => densityY(ctx.state) || (densityOptions(ctx)[0]?.value ?? ''),
       set: (ctx, pv) => ctx.update((state) => apply(state, (s) => ({ ...s, dy: pv }))),
       ...optionalPath<S, M, U>({
         get: (ctx) => (ctx.state.dy === '' ? undefined : ctx.state.dy),

@@ -10,6 +10,8 @@ import {
   correlationMeasureReadout,
   createCorrelationMeasure,
 } from './measure';
+import type { RecordedCurve } from '../../record/recordedCurves';
+import type { CorrelationAxisInput } from './plotOption';
 import type { FrameLike } from './stats';
 
 const PVS = { x: 'X:PV', y1: 'Y1:PV', y2: 'Y2:PV' };
@@ -97,10 +99,60 @@ describe('correlationMeasureLines', () => {
   });
 });
 
+function layout(over: Partial<CorrelationAxisInput>): CorrelationAxisInput {
+  return {
+    frame: null,
+    view: 'scatter',
+    axes: 'shared',
+    densityPv: '',
+    hidden: new Set(),
+    ...over,
+  };
+}
+
+describe('the card of a drawing on a recorded set', () => {
+  const recordedSetOf = (id: string, y: (number | null)[]) =>
+    ({
+      ...{ id, channel: 'Y1:PV', expression: null, xChannel: null, label: `Y1:PV, ${id}` },
+      columns: { x: [2, 3, 4], t: [0, 1, 2], y },
+    }) as unknown as RecordedCurve;
+  const one = { curves: [recordedSetOf('first', [6, 8, null])], fits: [] };
+  const two = { curves: [...one.curves, recordedSetOf('second', [7, 99, 7])], fits: [] };
+  const card = (over: Partial<CorrelationAxisInput>) =>
+    createCorrelationMeasure(() => layout(over)).card(measure('Y1:PV', 2, 5, 6, 13), {
+      xAxis: VALUE_X_AXIS,
+      axis: { id: 'Y1:PV', name: 'Y1:PV', units: 'mm' },
+    });
+  const DELTA = expect.stringMatching(/^Δx = 4/) as string;
+  const LIVE = expect.stringMatching(/^n = 4.*mm$/) as string;
+  const KEPT = 'n = 2\u2003ȳ = 7 mm\u2003σ = 1.414 mm, from kept points';
+
+  it('counts the kept points, and says so', () => {
+    expect(card({ recorded: one })).toEqual([DELTA, KEPT]);
+  });
+
+  it('has a line for each set, beside the live points', () => {
+    expect(card({ frame: frame(), recorded: one })).toEqual([DELTA, LIVE, KEPT]);
+    expect(card({ recorded: two })).toEqual([
+      DELTA,
+      `${KEPT} of Y1:PV, first`,
+      'n = 2\u2003ȳ = 7 mm\u2003σ = 0 mm, from kept points of Y1:PV, second',
+    ]);
+  });
+
+  it('counts only what is drawn', () => {
+    const hidden = new Set(['Y1:PV']);
+    expect(card({ frame: frame(), recorded: one, hidden })).toEqual([DELTA, KEPT]);
+    const density = { frame: frame(), recorded: one, view: 'density' as const };
+    expect(card({ ...density, densityPv: 'Y1:PV' })).toEqual([DELTA, LIVE]);
+    expect(card({ ...density, densityPv: 'recorded:first' })).toEqual([DELTA, KEPT]);
+  });
+});
+
 describe('createCorrelationMeasure', () => {
   it('reads the frame through the getter at call time', () => {
     let current: FrameLike | null = null;
-    const provider = createCorrelationMeasure(() => current);
+    const provider = createCorrelationMeasure(() => layout({ frame: current }));
     const a = measure('Y1:PV', 2, 5, 6, 13);
     const ctx = { xAxis: VALUE_X_AXIS, axis: { id: 'Y1:PV', name: 'Y1:PV', units: 'mm' } };
     expect(provider.card(a, ctx)[1]).toMatch(/^n = —/);

@@ -22,6 +22,7 @@ import type {
   ToolContext,
   ToolUi,
 } from '../../../workbench/types';
+import type { RecordedCurve } from '../../../record/recordedCurves';
 import { patchFields } from '../../shared/recordEdit';
 import type { PvRole } from '../../shared/pvTracker';
 import { DRAWING_STAYS_REASON, isListedDrawing } from '../../shared/drawingOutline';
@@ -35,6 +36,8 @@ export interface CorrelationSchemaModel {
   fragmentInput(state: CorrelationState): CorrelationFragmentInput;
   /** A PV's engineering units; '' while unknown. */
   unitsOf(pv: string): string;
+  /** The recorded sets drawn, on a page opened from a record. */
+  recorded?: readonly RecordedCurve[];
 }
 
 /** Correlation's transient UI record (held in App.tsx). */

@@ -45,6 +45,10 @@
 // frame for the measure card. The projection is rebuilt only through a
 // `projectionGate` on ECharts `finished` and on resize, so a new frame with
 // unchanged extents commits nothing in the overlay.
+//
+// Recorded sets (`recorded`, of a page opened from a record) go to the option
+// beside the frame. They are no part of the frame: Clear, the statistics, the
+// CSV and new drawings keep to the live Ys.
 
 import {
   attachReadoutDrag,
@@ -114,15 +118,19 @@ import {
 } from './query';
 import {
   correlationAxisPlacement,
-  densityYOf,
+  drawnChannels,
+  legendInsetOf,
+  liveYOfLegend,
   PLOT_MIN_HEIGHT,
   plotOption,
   splitGeometry,
   visibleYs,
   type CorrelationAxisInput,
+  type CorrelationRecorded,
   type PlotOptionInput,
 } from './plotOption';
-import { StatisticsPanel } from '../../statistics/StatisticsPanel';
+import type { RecordedCurve } from '../../record/recordedCurves';
+import { StatisticsPanel, type RecordedRow } from '../../statistics/StatisticsPanel';
 import type { StatFrame } from '../../statistics/evaluate';
 import type { StripHistory } from '../../statistics/history';
 import { useStatistics } from '../../statistics/useStatistics';
@@ -159,11 +167,14 @@ export type CorrelationPlotSettings = Pick<
   hidden?: ReadonlySet<string>;
 };
 
-/** The chart settings `state` draws. Pure. */
+/** The chart settings `state` draws, beside the sets `recorded`. Pure. */
 // eslint-disable-next-line react-refresh/only-export-components -- shared with the Code tabs through App.tsx
-export function plotSettingsOf(state: CorrelationState): CorrelationPlotSettings {
+export function plotSettingsOf(
+  state: CorrelationState,
+  recorded?: readonly RecordedCurve[]
+): CorrelationPlotSettings {
   return {
-    colors: yColorMap(state),
+    colors: yColorMap(state, recorded),
     markers: state.markers,
     fit: state.fit,
     legend: state.legend,
@@ -194,9 +205,15 @@ export function correlationPlotInput(
     unitsOf,
     theme,
     width,
-  }: { unitsOf: (pv: string) => string; theme: ChartDrawingTheme; width: number }
+    recorded,
+  }: {
+    unitsOf: (pv: string) => string;
+    theme: ChartDrawingTheme;
+    width: number;
+    recorded?: CorrelationRecorded;
+  }
 ): PlotOptionInput {
-  const { hidden = new Set<string>(), ...settings } = plotSettingsOf(state);
+  const { hidden = new Set<string>(), ...settings } = plotSettingsOf(state, recorded?.curves);
   return {
     ...settings,
     frame,
@@ -206,6 +223,7 @@ export function correlationPlotInput(
     unitsOf,
     theme,
     hidden,
+    recorded,
     width: layoutWidthOf(state.view, state.axes, width),
   };
 }
@@ -216,8 +234,10 @@ export interface CorrelationPlotProps {
   view: CorrelationView;
   /** The scatter's Y layout; `shared` by default. */
   axes?: CorrelationAxes;
-  /** The density view's Y PV (`densityY(state)`). */
+  /** The set the density view shows (`densityY(state)`). */
   densityPv: string;
+  /** The recorded sets drawn beside the frame; keep its identity across renders. */
+  recorded?: CorrelationRecorded;
   unitsOf: (pv: string) => string;
   /** Chart colours; Trace's dark chart theme by default. */
   chartTheme?: ChartDrawingTheme;
@@ -248,6 +268,7 @@ export function CorrelationPlot({
   view,
   axes = DEFAULT_AXES,
   densityPv,
+  recorded,
   unitsOf,
   chartTheme = drawingThemeFor('dark'),
   chartRef,
@@ -281,11 +302,6 @@ export function CorrelationPlot({
   const fontFamily = chartFont.ready ? chartFont.fontFamily : undefined;
 
   const layout = view === 'density' ? 'shared' : axes;
-  const ys = frame === null ? 0 : yColumns(frame.columnPvs).length;
-  // The chart fills its box; only the split layout, whose panels
-  // stack, asks for its own height and lets the box scroll.
-  const height: number | string =
-    layout === 'split' && ys > 0 ? splitGeometry(ys, width).height : '100%';
   // Width only places split panels; other layouts ignore it, so a resize
   // does not rebuild their option.
   const layoutWidth = layoutWidthOf(view, axes, width);
@@ -303,6 +319,7 @@ export function CorrelationPlot({
         unitsOf,
         theme: chartTheme,
         hidden,
+        recorded,
         width: layoutWidth,
         readoutDock: dock,
       }),
@@ -317,25 +334,36 @@ export function CorrelationPlot({
       unitsOf,
       chartTheme,
       hidden,
+      recorded,
       layoutWidth,
       fontFamily,
       dock,
     ]
   );
+  // The chart fills its box; only the split layout, whose panels
+  // stack, asks for its own height and lets the box scroll.
+  const { columns, channels } = visibleYs({ frame, view, axes, densityPv, hidden, recorded });
+  const ys = frame === null ? 0 : yColumns(frame.columnPvs).length;
+  const panels = ys + channels.length - columns.length;
+  const height: number | string =
+    layout === 'split' && panels > 0
+      ? splitGeometry(panels, width).height + legendInsetOf(option)
+      : '100%';
   // The read-out's grip, on the chart's own element.
   useEffect(() => {
     const dom = drawing?.boxRef.current?.querySelector<HTMLElement>('.correlation-plot__chart');
     return dock && dom ? attachReadoutDrag(dom, dock) : undefined;
   }, [dock, drawing?.boxRef]);
-  // A right-click on a legend entry: that Y's menu.
+  // A right-click on a legend entry: that Y's menu. A recorded set has none.
   const menus = useContextMenu();
   const onLegend = useCallback(
     (name: string, e: MouseEvent): boolean => {
-      if (menus === null) return false;
+      const pv = liveYOfLegend({ frame, view, axes, densityPv, hidden, recorded }, name);
+      if (menus === null || pv === null) return false;
       const at = { x: e.clientX, y: e.clientY, target: e.view?.document.body };
-      return menus.openSignals([correlationItemId('y', name)], at);
+      return menus.openSignals([correlationItemId('y', pv)], at);
     },
-    [menus]
+    [menus, frame, view, axes, densityPv, hidden, recorded]
   );
   const legendMenu = useLatest(onLegend);
   // A left-click on a legend entry toggles nothing (`LegendMenu`).
@@ -420,8 +448,8 @@ type ChartInstance = ProjectionInstance & GateInstance;
 
 /** The grid and axis counts the option lays out for `layout`. */
 function projectionCounts(layout: CorrelationAxisInput) {
-  const { pvs, layout: drawn } = visibleYs(layout);
-  const n = Math.max(1, pvs.length);
+  const { channels, layout: drawn } = visibleYs(layout);
+  const n = Math.max(1, channels.length);
   if (drawn === 'split') return { grids: n, xAxes: n, yAxes: n };
   if (drawn === 'overlay') return { grids: 1, xAxes: 1, yAxes: n };
   return { grids: 1, xAxes: 1, yAxes: 1 };
@@ -429,8 +457,8 @@ function projectionCounts(layout: CorrelationAxisInput) {
 
 /**
  * The projection of the chart `getInstance` returns, over the axis inputs
- * `getLayout` returns at bump time: each visible Y on the grid and axes
- * `correlationAxisPlacement` names.
+ * `getLayout` returns at bump time: each drawn set, and each of their channels,
+ * on the grid and axes `correlationAxisPlacement` names.
  */
 // eslint-disable-next-line react-refresh/only-export-components -- the projection is shared with its unit test
 export function createCorrelationProjection(
@@ -447,7 +475,8 @@ export function createCorrelationProjection(
     const inst = live();
     if (!inst) return null;
     const layout = getLayout();
-    const axes = visibleYs(layout).pvs.map((id) => ({ id }));
+    const { pvs, channels } = visibleYs(layout);
+    const axes = [...new Set([...pvs, ...channels])].map((id) => ({ id }));
     return buildProjection(inst, PROJECTION_LAYOUT, axes, (pv) =>
       correlationAxisPlacement(layout, pv)
     );
@@ -509,6 +538,7 @@ interface DrawingHostInputs {
   shown: FrameLike | null;
   drawnX: string;
   hidden: ReadonlySet<string>;
+  recorded: CorrelationRecorded | undefined;
   unitsOf: (pv: string) => string;
   chartTheme: ChartDrawingTheme;
   chart: RefObject<ReactECharts | null>;
@@ -521,6 +551,7 @@ function useCorrelationDrawingHost({
   shown,
   drawnX,
   hidden,
+  recorded,
   unitsOf,
   chartTheme,
   chart,
@@ -528,8 +559,8 @@ function useCorrelationDrawingHost({
 }: DrawingHostInputs) {
   const densityPv = densityY(state);
   const axisInput = useMemo<CorrelationAxisInput>(
-    () => ({ frame: shown, view: state.view, axes: state.axes, densityPv, hidden }),
-    [shown, state.view, state.axes, densityPv, hidden]
+    () => ({ frame: shown, view: state.view, axes: state.axes, densityPv, hidden, recorded }),
+    [shown, state.view, state.axes, densityPv, hidden, recorded]
   );
   // The live inputs the getters read, mirrored after each commit.
   const [live] = useState(() => createLatest(axisInput));
@@ -539,10 +570,10 @@ function useCorrelationDrawingHost({
   // The drawn Ys' colours and names, read by the style panel when it renders.
   const swatchList = useMemo(
     () =>
-      [...yColorMap(state)]
+      [...yColorMap(state, recorded?.curves)]
         .filter(([pv]) => !hidden.has(pv))
         .map(([pv, color]) => ({ color, name: pv })),
-    [state, hidden]
+    [state, hidden, recorded]
   );
   const [swatches] = useState(() => createLatest(swatchList));
   useLayoutEffect(() => {
@@ -561,7 +592,7 @@ function useCorrelationDrawingHost({
     )
   );
   const [frames] = useState(createFrameStore);
-  const [measure] = useState(() => createCorrelationMeasure(() => live.get().frame));
+  const [measure] = useState(() => createCorrelationMeasure(() => live.get()));
 
   // After the mirror above (effects run in order): the card re-reads the new frame.
   const seenFrame = useRef(shown);
@@ -595,7 +626,8 @@ function useCorrelationDrawingHost({
           layout: live.get(),
           projection: projection.store.get(),
         }),
-      hiddenReason: (a) => correlationHiddenReason(a, state, drawnX),
+      hiddenReason: (a) =>
+        correlationHiddenReason(a, state, drawnX, CORRELATION_CATALOG, recorded?.curves),
       swatches: () => swatches.get(),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `state` is read only through the fields listed
@@ -605,6 +637,7 @@ function useCorrelationDrawingHost({
       shed,
       projection,
       drawnX,
+      recorded,
       state.x,
       state.ys,
       state.hidden,
@@ -614,10 +647,8 @@ function useCorrelationDrawingHost({
     ]
   );
 
-  // The host's axes: the drawn Ys (the density Y alone in the density view).
-  const shownPvs =
-    state.view === 'density' ? [densityYOf(pvs, densityPv)].filter((p) => p !== undefined) : pvs;
-  const axesKey = shownPvs.join('\n');
+  // The host's axes: the channels drawn (the density set's alone in the density view).
+  const axesKey = drawnChannels(axisInput).join('\n');
   const axes = useMemo(
     () =>
       axesKey === ''
@@ -665,13 +696,22 @@ export function useCorrelationFrame(
   frame: (FrameLike & { cutKey?: string }) | null,
   metrics: readonly Metric[],
   /** Show statistics: off, nothing is evaluated or recorded. */
-  enabled = true
+  enabled = true,
+  /** The Clear cut the page opens with; it holds for the first frame, as if made on it. */
+  openCut: number | null = null
 ): CorrelationFrame {
-  const [cutAt, setCutAt] = useState<{ ns: number; key: string | undefined } | null>(null);
+  // `key` is null until the first frame.
+  const [cutAt, setCutAt] = useState<{ ns: number; key: string | null | undefined } | null>(() =>
+    openCut === null ? null : { ns: openCut, key: null }
+  );
   // A frame of other role PVs or another lookback ends the cut.
   const frameKey = frame?.cutKey;
-  if (cutAt !== null && frame !== null && frameKey !== cutAt.key) setCutAt(null);
-  const cut = cutAt !== null && (frame === null || frameKey === cutAt.key) ? cutAt.ns : null;
+  const first = cutAt?.key === null;
+  if (cutAt !== null && frame !== null && frameKey !== cutAt.key) {
+    setCutAt(first ? { ns: cutAt.ns, key: frameKey } : null);
+  }
+  const holds = frame === null || first || frameKey === cutAt?.key;
+  const cut = cutAt !== null && holds ? cutAt.ns : null;
   const shown = useMemo(() => applyCut(frame, cut), [frame, cut]);
   const statFrame = useMemo(() => (enabled ? correlationStatFrame(shown) : null), [shown, enabled]);
   // The strips' clock is the data clock: the newest row on screen, in ms.
@@ -724,6 +764,10 @@ export interface CorrelationCanvasProps {
   unitsOf: (pv: string) => string;
   chartTheme: ChartDrawingTheme;
   chartRef?: Ref<ReactECharts>;
+  /** The recorded sets of a page opened from a record; keep its identity across renders. */
+  recorded?: CorrelationRecorded;
+  /** The statistics of the recorded sets; they are shown with the others. */
+  recordedStatistics?: readonly RecordedRow[];
   /** The drawing document and shed store; no drawing parts without it. */
   drawing?: CorrelationDrawingInputs;
   /** The tool's writer (App's `update`): the strip's view toggles and the zoom write through it. */
@@ -749,7 +793,10 @@ export function CorrelationCanvas(props: CorrelationCanvasProps) {
  * The plot settings of `state`, rebuilt only when a plot-relevant field's
  * reference changes: a drawing commit keeps the option.
  */
-function useCorrelationPlotSettings(state: CorrelationState): CorrelationPlotSettings {
+function useCorrelationPlotSettings(
+  state: CorrelationState,
+  recorded: CorrelationRecorded | undefined
+): CorrelationPlotSettings {
   const {
     ys,
     colors,
@@ -766,23 +813,40 @@ function useCorrelationPlotSettings(state: CorrelationState): CorrelationPlotSet
   } = state;
   return useMemo(
     () =>
-      plotSettingsOf({
-        ...state,
-        ys,
-        colors,
-        markers,
-        fit,
-        legend,
-        grid,
-        crosshair,
-        tooltip,
-        xScale,
-        yScale,
-        fade,
-        hidden,
-      }),
+      plotSettingsOf(
+        {
+          ...state,
+          ys,
+          colors,
+          markers,
+          fit,
+          legend,
+          grid,
+          crosshair,
+          tooltip,
+          xScale,
+          yScale,
+          fade,
+          hidden,
+        },
+        recorded?.curves
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- plotSettingsOf reads only the fields listed
-    [ys, colors, markers, fit, legend, grid, crosshair, tooltip, xScale, yScale, fade, hidden]
+    [
+      ys,
+      colors,
+      markers,
+      fit,
+      legend,
+      grid,
+      crosshair,
+      tooltip,
+      xScale,
+      yScale,
+      fade,
+      hidden,
+      recorded,
+    ]
   );
 }
 
@@ -790,8 +854,8 @@ function useCorrelationPlotSettings(state: CorrelationState): CorrelationPlotSet
 function CorrelationDrawingCanvas(
   props: CorrelationCanvasProps & { drawing: CorrelationDrawingInputs }
 ) {
-  const { state, frame, unitsOf, chartTheme, chartRef, drawing, update } = props;
-  const settings = useCorrelationPlotSettings(state);
+  const { state, frame, recorded, unitsOf, chartTheme, chartRef, drawing, update } = props;
+  const settings = useCorrelationPlotSettings(state, recorded);
   const view = useMemo<PlotView>(
     () => ({ tooltip: state.tooltip, drag: state.drag }),
     [state.tooltip, state.drag]
@@ -837,6 +901,7 @@ function CorrelationDrawingCanvas(
     shown: frame.shown,
     drawnX,
     hidden: settings.hidden ?? EMPTY_HIDDEN,
+    recorded,
     unitsOf,
     chartTheme,
     chart,
@@ -857,9 +922,10 @@ function CorrelationDrawingCanvas(
       axes: state.axes,
       densityPv: densityY(state),
       hidden,
+      recorded,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- densityY reads state.dy and state.ys
-    [frame.shown, state.view, state.axes, state.dy, state.ys, hidden]
+    [frame.shown, state.view, state.axes, state.dy, state.ys, hidden, recorded]
   );
   useCorrelationGestures({
     boxRef,
@@ -887,6 +953,8 @@ const EMPTY_HIDDEN: ReadonlySet<string> = new Set();
 function CanvasBody({
   state,
   frame,
+  recorded,
+  recordedStatistics,
   unitsOf,
   chartTheme,
   chartRef,
@@ -900,7 +968,7 @@ function CanvasBody({
   rail?: ReactNode;
   statusLine?: ReactNode;
 }) {
-  const own = useCorrelationPlotSettings(state);
+  const own = useCorrelationPlotSettings(state, recorded);
   const settings = given ?? own;
   const xPv = frame.shown?.columnPvs.x ?? state.x;
   const panel = useStatisticsPanelInputs(frame.table, settings.colors, unitsOf, xPv);
@@ -911,6 +979,7 @@ function CanvasBody({
         view={state.view}
         axes={state.axes}
         densityPv={densityY(state)}
+        recorded={recorded}
         unitsOf={unitsOf}
         chartTheme={chartTheme}
         chartRef={chartRef}
@@ -940,6 +1009,7 @@ function CanvasBody({
         chartTheme={chartTheme}
         distribution={state.dist}
         frame={frame.statFrame}
+        recorded={recordedStatistics}
       />
     </section>
   );
