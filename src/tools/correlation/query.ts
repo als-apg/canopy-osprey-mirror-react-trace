@@ -68,7 +68,22 @@
 // the parser drops them before it measures, so the 4 KB is the query's own on
 // the way in as on the way out.
 //
-// This module is the only parser of the grammar. Both functions are pure apart
+// A page opened from a record states every setting in its query, also at its
+// default (`m=` alone: no metric). A key that is missing has its default there
+// as well, never the record's value; `x`, `y` and `trig` name live channels.
+// Such a page has more to say, which every other page ignores:
+//
+//   dy=recorded:<id>     the density view shows the recorded set with this curve
+//                        id. `dy=<id>` reads the same while no Y has that name,
+//                        so a set and the live Y of its channel are told apart
+//   dhide=0              the drawings are hidden (`dhide=` alone: shown); a list
+//                        of plots counted from 0, and this page has one
+//   keep=<key>,<key>...  the keys whose value is the record's (KEEP_KEYS): the
+//                        ones over 4 KB, written only while the page still shows
+//                        what the record holds. Edited values over 4 KB are shed
+//                        in the order above.
+//
+// This module is the only parser of the grammar. Its functions are pure apart
 // from the warnings.
 //
 // It also owns the state's shape and its defaults. Per-PV settings live
@@ -101,7 +116,7 @@ import { CORRELATION_METRICS } from './metrics';
 import {
   decodeMetricToken,
   defaultMetrics,
-  encodeMetricToken,
+  encodeMetricTokens,
   metricsAreDefault,
   nextCustomId,
   normalizeMetrics,
@@ -201,7 +216,7 @@ export interface CorrelationState {
   view: CorrelationView;
   /** The scatter's Y layout. */
   axes: CorrelationAxes;
-  /** The Y PV the density view shows; '' means the first Y. */
+  /** The Y PV the density view shows, or a {@link recordedSet}; '' means the first Y. */
   dy: string;
   /** Pinned labels by PV: a Y's legend name, the X's axis title. X and Ys only. */
   labels: Record<string, string>;
@@ -245,6 +260,29 @@ export interface CorrelationState {
    * PVs. A drawing of a Y no longer in `ys` is kept.
    */
   drawings: Annotation[];
+}
+
+/** What a page shows apart from its recorded sets, on a page opened from a record. */
+export interface CorrelationShown {
+  state: CorrelationState;
+  drawingsHidden: boolean;
+}
+
+/** What the record of such a page holds: its view and the curve ids of its recorded sets. */
+export interface CorrelationRecord extends CorrelationShown {
+  sets: readonly string[];
+}
+
+const RECORDED_SET = 'recorded:';
+
+/** The recorded set with curve id `id` as a `dy`, apart from the live Y of the same name. */
+export function recordedSet(id: string): string {
+  return `${RECORDED_SET}${id}`;
+}
+
+/** The curve id of the recorded set a `dy` names, or null when it names a Y or nothing. */
+export function recordedSetId(dy: string): string | null {
+  return dy.startsWith(RECORDED_SET) && dy !== RECORDED_SET ? dy.slice(RECORDED_SET.length) : null;
 }
 
 export function defaultCorrelationState(): CorrelationState {
@@ -388,7 +426,8 @@ function normalizeDrawings(
 /**
  * The canonical form of a state, applied at the end of every parse and
  * every edit; pure and idempotent. Ys are trimmed, deduplicated and capped at
- * `MAX_Y`; `dy` not among them falls back to ''. Each per-PV record is pruned
+ * `MAX_Y`; `dy` not among them falls back to '', except one that names a
+ * recorded set, which only its record can check. Each per-PV record is pruned
  * to the roles that show its field — labels to the X and the Ys, colours,
  * `hidden` and markers to the Ys, nothing for the Trigger — labels are
  * capped at 80 characters, an empty marker or axis scale is dropped,
@@ -422,7 +461,7 @@ export function normalizeCorrelationState(
     lookback: state.lookback,
     view: state.view,
     axes: state.axes,
-    dy: ys.includes(state.dy) ? state.dy : '',
+    dy: ys.includes(state.dy) || recordedSetId(state.dy) !== null ? state.dy : '',
     labels: pruned(state.labels, labelled, normalizeLabel),
     colors: pruned(state.colors, ys, normalizeColor),
     hidden: pruned(state.hidden, ys, (v) => (v === true ? (true as const) : undefined)),
@@ -483,7 +522,8 @@ export function lookbackMs(state: CorrelationState): number {
   return parseSpanMs(state.lookback) ?? (parseSpanMs(DEFAULT_LOOKBACK) as number);
 }
 
-// The PV the density view shows: `dy`, else the first Y; '' with no Y.
+// What the density view shows: `dy` (a Y PV or a recorded set), else the first
+// Y; '' with neither.
 export function densityY(state: CorrelationState): string {
   return state.dy !== '' ? state.dy : (state.ys[0] ?? '');
 }
@@ -651,9 +691,11 @@ function parseSettings(params: URLSearchParams, state: CorrelationState, invalid
   }
 
   // Any `m` key: the list is exactly the decoded tokens, customs numbered c1,
-  // c2... in token order; a bad token is skipped (and `m` reported once).
+  // c2... in token order, a lone empty `m=` no metric; a bad token is skipped
+  // (and `m` reported once).
   const tokens = params.getAll('m');
-  if (tokens.length > 0) {
+  if (tokens.length === 1 && tokens[0] === '') state.metrics = [];
+  else if (tokens.length > 0) {
     const metrics: Metric[] = [];
     let bad = false;
     for (const token of tokens) {
@@ -732,6 +774,102 @@ export interface CorrelationQueryOptions {
 // identity default).
 const CODEC: ContextCodecOptions = { xAxis: VALUE_X_AXIS, warnPrefix: 'Correlation query' };
 
+/** The key and Y position of a per-Y key (`l2`, `c2`, `m2`), or null. */
+function perYKey(key: string): { prefix: 'l' | 'c' | 'm'; i: number } | null {
+  const m = /^([lcm])([1-8])$/.exec(key);
+  return m === null ? null : { prefix: m[1] as 'l' | 'c' | 'm', i: Number(m[2]) - 1 };
+}
+
+/** The sparse record of a per-Y key. */
+const PER_Y_FIELD = { l: 'labels', c: 'colors', m: 'markers' } as const;
+
+/**
+ * The keys whose value may be left to the record (`keep=`): the ones that can
+ * be long, the channels last.
+ */
+export const KEEP_KEYS: readonly string[] = [
+  'ann',
+  'm',
+  'xl',
+  'hide',
+  ...(['l', 'c', 'm'] as const).flatMap((prefix) =>
+    Array.from({ length: MAX_Y }, (_, i) => `${prefix}${i + 1}`)
+  ),
+  'y',
+  'x',
+  'trig',
+];
+const CHANNEL_KEYS: readonly string[] = ['y', 'x', 'trig'];
+
+/** The keys left to the record. One that is also written has the written value. */
+function keptKeys(params: URLSearchParams, invalid: string[]): Set<string> {
+  const keep = new Set<string>();
+  let bad = false;
+  // Either of the two keys states the trigger.
+  const written = (key: string) => params.has(key) || (key === 'trig' && params.has('dt'));
+  for (const key of params.getAll('keep').flatMap((list) => list.split(','))) {
+    if (KEEP_KEYS.includes(key) && !written(key)) keep.add(key);
+    else if (key !== '') bad = true;
+  }
+  if (bad) invalid.push('keep');
+  return keep;
+}
+
+/** Set what `key` states of `state`, whose Ys are settled, to the value of `from`. */
+function takeKept(
+  key: string,
+  state: CorrelationState,
+  from: CorrelationState,
+  invalid: string[]
+): void {
+  const take = <T>(to: Record<string, T>, source: Record<string, T>, pv: string) => {
+    const value = own(source, pv);
+    if (value !== undefined) to[pv] = value;
+  };
+  const perY = perYKey(key);
+  if (perY !== null) {
+    const y = state.ys[perY.i];
+    const field = PER_Y_FIELD[perY.prefix];
+    if (y === undefined) invalid.push(`keep ${key}`);
+    else take<unknown>(state[field], from[field], y);
+  } else if (key === 'xl') take(state.labels, from.labels, state.x);
+  else if (key === 'hide') for (const y of state.ys) take(state.hidden, from.hidden, y);
+  else if (key === 'm') state.metrics = from.metrics;
+  else if (key === 'ann') state.drawings = from.drawings;
+}
+
+/** Whether `from` has the value `state` has for `key`. */
+function sameInRecord(key: string, state: CorrelationState, from: CorrelationState): boolean {
+  const same = (field: 'labels' | 'colors' | 'markers' | 'hidden', pv: string) =>
+    sameValue(own<unknown>(state[field], pv), own<unknown>(from[field], pv));
+  const perY = perYKey(key);
+  if (perY !== null) {
+    const y = state.ys[perY.i];
+    return y !== undefined && same(PER_Y_FIELD[perY.prefix], y);
+  }
+  // A custom metric and a drawing read from a query have a new id.
+  const tokens = (s: CorrelationState) => encodeMetricTokens(CORRELATION_METRICS, s.metrics);
+  const drawings = (s: CorrelationState) => s.drawings.map((a) => ({ ...a, id: undefined }));
+  switch (key) {
+    case 'x':
+      return state.x === from.x;
+    case 'y':
+      return sameValue(state.ys, from.ys);
+    case 'trig':
+      return state.trigger.mode === 'pv' && sameValue(state.trigger, from.trigger);
+    case 'xl':
+      return same('labels', state.x);
+    case 'hide':
+      return state.ys.every((y) => same('hidden', y));
+    case 'm':
+      return sameValue(tokens(state), tokens(from));
+    case 'ann':
+      return sameValue(drawings(state), drawings(from));
+    default:
+      return false;
+  }
+}
+
 // Parse a query string (with or without a leading "?"), page keys left out.
 // Over 4 KB the drawings (`ann`) are dropped first; if it is still over, the
 // whole query is rejected and the defaults open.
@@ -739,6 +877,27 @@ export function parseCorrelationQuery(
   s: string,
   opts: CorrelationQueryOptions = {}
 ): CorrelationState {
+  return readQuery(s, opts, null).state;
+}
+
+/**
+ * The view a query names on a page opened from `record`. Only what `keep`
+ * names comes from the record. A page opened without any query shows the record
+ * and does not call this.
+ */
+export function parseCorrelationRecordQuery(
+  s: string,
+  record: CorrelationRecord,
+  opts: CorrelationQueryOptions = {}
+): CorrelationShown {
+  return readQuery(s, opts, record);
+}
+
+function readQuery(
+  s: string,
+  opts: CorrelationQueryOptions,
+  record: CorrelationRecord | null
+): CorrelationShown {
   const catalog = opts.catalog ?? CORRELATION_CATALOG;
   let raw = withoutPageKeys(s.startsWith('?') ? s.slice(1) : s);
   const state = defaultCorrelationState();
@@ -748,7 +907,7 @@ export function parseCorrelationQuery(
       console.warn(
         `Correlation query is ${byteLength(raw)} bytes, over the ${MAX_QUERY_BYTES}-byte limit; ignoring it.`
       );
-      return state;
+      return { state, drawingsHidden: false };
     }
     console.warn(
       `Correlation query is ${byteLength(raw)} bytes, over the ${MAX_QUERY_BYTES}-byte limit; ignoring its drawings.`
@@ -758,6 +917,13 @@ export function parseCorrelationQuery(
 
   const params = new URLSearchParams(raw);
   const invalid: string[] = [];
+
+  const keep = record === null ? new Set<string>() : keptKeys(params, invalid);
+  if (record !== null) {
+    if (keep.has('x')) state.x = record.state.x;
+    if (keep.has('y')) state.ys = [...record.state.ys];
+    if (keep.has('trig')) state.trigger = record.state.trigger;
+  }
 
   const xs = params.getAll('x');
   if (xs.length > 0) {
@@ -824,7 +990,9 @@ export function parseCorrelationQuery(
   const dy = params.get('dy');
   if (dy !== null) {
     const name = pvName(dy);
+    const set = name === null ? null : (recordedSetId(name) ?? name);
     if (name !== null && state.ys.includes(name)) state.dy = name;
+    else if (set !== null && record?.sets.includes(set)) state.dy = recordedSet(set);
     else invalid.push('dy');
   }
 
@@ -833,8 +1001,17 @@ export function parseCorrelationQuery(
   const ann = params.get('ann');
   if (ann !== null) state.drawings = decodeContextDrawings(ann, catalog, CODEC);
 
+  let drawingsHidden = false;
+  if (record !== null) {
+    for (const key of keep) takeKept(key, state, record.state, invalid);
+    for (const plot of params.get('dhide')?.split(',') ?? []) {
+      if (plot === '0') drawingsHidden = true;
+      else if (plot !== '') invalid.push('dhide');
+    }
+  }
+
   warnInvalid(invalid, 'query');
-  return normalizeCorrelationState(state, catalog);
+  return { state: normalizeCorrelationState(state, catalog), drawingsHidden };
 }
 
 // Percent-encode a component, leaving ":" readable (it is legal in a query and
@@ -854,14 +1031,19 @@ function markerText(marker: CorrelationMarker): string {
   return parts.map(encodeComponent).join(',');
 }
 
-function scaleParts(axis: 'x' | 'y', scale: CorrelationAxisScale | undefined): string[] {
-  const s = normalizeScale(scale);
-  if (s === undefined) return [];
+function scaleParts(
+  axis: 'x' | 'y',
+  scale: CorrelationAxisScale | undefined,
+  complete: boolean
+): string[] {
+  const s = normalizeScale(scale) ?? {};
   const out: string[] = [];
   if (s.auto === false) out.push(`${axis}auto=0`);
+  else if (complete) out.push(`${axis}auto=1`);
   if (s.min !== undefined) out.push(`${axis}min=${encodeComponent(String(s.min))}`);
   if (s.max !== undefined) out.push(`${axis}max=${encodeComponent(String(s.max))}`);
   if (s.log === true) out.push(`${axis}log=1`);
+  else if (complete) out.push(`${axis}log=0`);
   return out;
 }
 
@@ -883,6 +1065,169 @@ export interface CorrelationSerializeOptions extends CorrelationQueryOptions {
 export interface CorrelationSerialized {
   query: string;
   shed: ShedSnapshot;
+}
+
+/** The complete query of a page opened from a record. */
+export interface CorrelationRecordQuery extends CorrelationSerialized {
+  /** What the page shows and a reload of it would not, in words. */
+  lost: string[];
+  /** Whether an ordinary page with `query` shows the same view. */
+  linkable: boolean;
+}
+
+/** A state as the text of its query. */
+interface QueryText {
+  /** The Ys as written. */
+  ys: string[];
+  /** The shedding steps before the drawings; each is the keys it drops. */
+  steps: string[][];
+  /** The query with the first `kept` Ys, without the `shed` keys, with `ann` as its drawings. */
+  encode(kept: number, shed: ReadonlySet<string>, ann: string | undefined): string;
+}
+
+// The text of a state. A value outside its domain is written as its default,
+// with one warning naming every such field. With a `record` the query is
+// complete: a setting at its default is written too.
+function queryText(state: CorrelationState, record: CorrelationRecord | null): QueryText {
+  const complete = record !== null;
+  const invalid: string[] = [];
+  const tail: string[] = [];
+
+  const x = pvName(state.x);
+
+  const ys: string[] = [];
+  for (const value of state.ys) {
+    const y = pvName(value);
+    if (y === null || ys.includes(y)) continue;
+    if (ys.length === MAX_Y) {
+      if (!invalid.includes('y')) invalid.push('y');
+      continue;
+    }
+    ys.push(y);
+  }
+
+  const { trigger } = state;
+  let trigPart = `dt=${DEFAULT_DT_S}`;
+  if (trigger.mode === 'pv') {
+    const pv = pvName(trigger.pv);
+    if (pv !== null) trigPart = `trig=${encodeComponent(pv)}`;
+    else invalid.push('trig');
+  } else if (Number.isFinite(trigger.dtS) && trigger.dtS >= MIN_DT_S) {
+    trigPart = `dt=${trigger.dtS}`;
+  } else invalid.push('dt');
+
+  const nOk = Number.isInteger(state.n) && state.n >= 1 && state.n <= MAX_N;
+  if (!nOk) invalid.push('n');
+  tail.push(`n=${nOk ? state.n : DEFAULT_N}`);
+
+  let lookback = normalizeLookback(state.lookback);
+  if (lookback === null) {
+    invalid.push('lookback');
+    lookback = DEFAULT_LOOKBACK;
+  }
+  tail.push(`lookback=${encodeComponent(lookback)}`);
+
+  const viewOk = state.view === 'scatter' || state.view === 'density';
+  if (!viewOk) invalid.push('view');
+  tail.push(`view=${viewOk ? state.view : 'scatter'}`);
+
+  const axes = isAxes(state.axes) ? state.axes : DEFAULT_AXES;
+  if (axes !== state.axes) invalid.push('axes');
+  if (complete || axes !== DEFAULT_AXES) tail.push(`axes=${axes}`);
+
+  const dy = pvName(state.dy);
+  const dySet = dy !== null && record?.sets.includes(recordedSetId(dy) ?? '') === true;
+  if (dy !== null && !ys.includes(dy) && !dySet) invalid.push('dy');
+  warnInvalid(invalid, 'state');
+
+  // The record projections, each present iff its record is.
+  const xLabel = x === null ? undefined : normalizeLabel(own(state.labels, x));
+  const perY = ys.map((y) => {
+    const marker = own(state.markers, y);
+    const kept = marker === undefined ? undefined : normalizeMarker(marker);
+    return {
+      label: normalizeLabel(own(state.labels, y)),
+      colour: normalizeColor(own(state.colors, y)),
+      marker: kept === undefined ? undefined : markerText(kept),
+      hidden: own(state.hidden, y) === true,
+    };
+  });
+
+  // Settings that are never shed: they are a few bytes each.
+  const settings: string[] = [];
+  if (trigger.mode === 'pv' && state.fire !== undefined && CORRELATION_FIRE.includes(state.fire)) {
+    settings.push(`fire=${state.fire}`);
+  }
+  const defaults = defaultCorrelationState();
+  for (const [key, field] of TOGGLE_KEYS) {
+    const value = state[field];
+    if (typeof value === 'boolean' && (complete || value !== defaults[field])) {
+      settings.push(`${key}=${value ? 1 : 0}`);
+    }
+  }
+  if (isDragMode(state.drag) && (complete || state.drag !== defaults.drag)) {
+    settings.push(`drag=${state.drag}`);
+  }
+  if (state.drawingTools === false) settings.push('rail=0');
+  else if (complete) settings.push('rail=1');
+  // The metric tokens, all or none: an ordinary query has the list only off the default.
+  const metrics = normalizeMetrics(CORRELATION_METRICS, state.metrics);
+  const metricParts =
+    !complete && metricsAreDefault(CORRELATION_METRICS, metrics)
+      ? []
+      : encodeMetricTokens(CORRELATION_METRICS, metrics).map((t) => `m=${encodeComponent(t)}`);
+  if (complete && metrics.length === 0) metricParts.push('m=');
+  const scales = [
+    ...scaleParts('x', state.xScale, complete),
+    ...scaleParts('y', state.yScale, complete),
+  ];
+
+  const encode = (kept: number, shed: ReadonlySet<string>, ann: string | undefined): string => {
+    const keptYs = ys.slice(0, kept);
+    const parts: string[] = [];
+    if (x !== null && !shed.has('x')) parts.push(`x=${encodeComponent(x)}`);
+    if (!shed.has('y')) parts.push(...keptYs.map((y) => `y=${encodeComponent(y)}`));
+    if (!shed.has('trig')) parts.push(trigPart);
+    parts.push(...tail);
+    if (dy !== null && (dySet || keptYs.includes(dy))) parts.push(`dy=${encodeComponent(dy)}`);
+    if (xLabel !== undefined && !shed.has('xl')) parts.push(`xl=${encodeComponent(xLabel)}`);
+    const per = perY.slice(0, kept);
+    per.forEach((p, i) => {
+      if (p.label !== undefined && !shed.has(`l${i + 1}`)) {
+        parts.push(`l${i + 1}=${encodeComponent(p.label)}`);
+      }
+    });
+    per.forEach((p, i) => {
+      if (p.colour !== undefined && !shed.has(`c${i + 1}`)) {
+        parts.push(`c${i + 1}=${encodeComponent(p.colour)}`);
+      }
+    });
+    per.forEach((p, i) => {
+      if (p.marker !== undefined && !shed.has(`m${i + 1}`)) parts.push(`m${i + 1}=${p.marker}`);
+    });
+    const hidden = per.flatMap((p, i) => (p.hidden ? [String(i + 1)] : []));
+    if (hidden.length > 0 && !shed.has('hide')) parts.push(`hide=${hidden.join(',')}`);
+    parts.push(...settings);
+    if (!shed.has('m')) parts.push(...metricParts);
+    parts.push(...scales);
+    if (ann !== undefined) parts.push(`ann=${ann}`);
+    return parts.join('&');
+  };
+
+  // The shedding order; each step drops the keys of one Y (or `xl`,
+  // `hide`, every `m`).
+  const last = [...ys.keys()].reverse();
+  const steps: string[][] = [
+    ...last.filter((i) => perY[i].label !== undefined).map((i) => [`l${i + 1}`]),
+    ...(xLabel !== undefined ? [['xl']] : []),
+    ...last.map((i) => [
+      ...(perY[i].colour !== undefined ? [`c${i + 1}`] : []),
+      ...(perY[i].marker !== undefined ? [`m${i + 1}`] : []),
+    ]),
+    ...(perY.some((p) => p.hidden) ? [['hide']] : []),
+    ...(metricParts.length > 0 ? [['m']] : []),
+  ].filter((step) => step.length > 0);
+  return { ys, steps, encode };
 }
 
 // Serialize a state into the grammar. Blank and duplicate Y are skipped and Y
@@ -910,126 +1255,12 @@ export function serializeCorrelationQueryWithShed(
 ): CorrelationSerialized {
   const catalog = opts.catalog ?? CORRELATION_CATALOG;
   const reserve = Math.max(PAGE_KEY_RESERVE, opts.reserve ?? 0);
-  const invalid: string[] = [];
-  const head: string[] = [];
-  const tail: string[] = [];
-
-  const x = pvName(state.x);
-  if (x !== null) head.push(`x=${encodeComponent(x)}`);
-
-  const ys: string[] = [];
-  for (const value of state.ys) {
-    const y = pvName(value);
-    if (y === null || ys.includes(y)) continue;
-    if (ys.length === MAX_Y) {
-      if (!invalid.includes('y')) invalid.push('y');
-      continue;
-    }
-    ys.push(y);
-  }
-
-  const { trigger } = state;
-  if (trigger.mode === 'pv') {
-    const pv = pvName(trigger.pv);
-    if (pv !== null) tail.push(`trig=${encodeComponent(pv)}`);
-    else {
-      invalid.push('trig');
-      tail.push(`dt=${DEFAULT_DT_S}`);
-    }
-  } else {
-    const ok = Number.isFinite(trigger.dtS) && trigger.dtS >= MIN_DT_S;
-    if (!ok) invalid.push('dt');
-    tail.push(`dt=${ok ? trigger.dtS : DEFAULT_DT_S}`);
-  }
-
-  const nOk = Number.isInteger(state.n) && state.n >= 1 && state.n <= MAX_N;
-  if (!nOk) invalid.push('n');
-  tail.push(`n=${nOk ? state.n : DEFAULT_N}`);
-
-  let lookback = normalizeLookback(state.lookback);
-  if (lookback === null) {
-    invalid.push('lookback');
-    lookback = DEFAULT_LOOKBACK;
-  }
-  tail.push(`lookback=${encodeComponent(lookback)}`);
-
-  const viewOk = state.view === 'scatter' || state.view === 'density';
-  if (!viewOk) invalid.push('view');
-  tail.push(`view=${viewOk ? state.view : 'scatter'}`);
-
-  if (!isAxes(state.axes)) invalid.push('axes');
-  else if (state.axes !== DEFAULT_AXES) tail.push(`axes=${state.axes}`);
-
-  const dy = pvName(state.dy);
-  if (dy !== null && !ys.includes(dy)) invalid.push('dy');
-  warnInvalid(invalid, 'state');
-
-  // The record projections, each present iff its record is.
-  const xLabel = x === null ? undefined : normalizeLabel(own(state.labels, x));
-  const perY = ys.map((y) => {
-    const marker = own(state.markers, y);
-    const kept = marker === undefined ? undefined : normalizeMarker(marker);
-    return {
-      label: normalizeLabel(own(state.labels, y)),
-      colour: normalizeColor(own(state.colors, y)),
-      marker: kept === undefined ? undefined : markerText(kept),
-      hidden: own(state.hidden, y) === true,
-    };
-  });
-
-  // Settings that are never shed: they are a few bytes each.
-  const settings: string[] = [];
-  if (trigger.mode === 'pv' && state.fire !== undefined && CORRELATION_FIRE.includes(state.fire)) {
-    settings.push(`fire=${state.fire}`);
-  }
-  const defaults = defaultCorrelationState();
-  for (const [key, field] of TOGGLE_KEYS) {
-    const value = state[field];
-    if (typeof value === 'boolean' && value !== defaults[field]) {
-      settings.push(`${key}=${value ? 1 : 0}`);
-    }
-  }
-  if (isDragMode(state.drag) && state.drag !== defaults.drag) settings.push(`drag=${state.drag}`);
-  if (state.drawingTools === false) settings.push('rail=0');
-  // The metric tokens, all or none: the list is written only off the default.
-  const metrics = normalizeMetrics(CORRELATION_METRICS, state.metrics);
-  const metricParts = metricsAreDefault(CORRELATION_METRICS, metrics)
-    ? []
-    : metrics.map((m) => `m=${encodeComponent(encodeMetricToken(CORRELATION_METRICS, m))}`);
-  const scales = [...scaleParts('x', state.xScale), ...scaleParts('y', state.yScale)];
+  const { ys, steps, encode } = queryText(state, null);
 
   // The drawings as written in full: the shedding steps measure the query with them.
   const drawings: readonly Annotation[] = Array.isArray(state.drawings) ? state.drawings : [];
   const full = encodeContextDrawings(drawings, catalog, CODEC);
   const fullAnn = full.value === undefined ? undefined : encodeJsonParam(full.value);
-
-  const encode = (kept: number, shed: ReadonlySet<string>, ann: string | undefined): string => {
-    const keptYs = ys.slice(0, kept);
-    const parts = [...head, ...keptYs.map((y) => `y=${encodeComponent(y)}`), ...tail];
-    if (dy !== null && keptYs.includes(dy)) parts.push(`dy=${encodeComponent(dy)}`);
-    if (xLabel !== undefined && !shed.has('xl')) parts.push(`xl=${encodeComponent(xLabel)}`);
-    const per = perY.slice(0, kept);
-    per.forEach((p, i) => {
-      if (p.label !== undefined && !shed.has(`l${i + 1}`)) {
-        parts.push(`l${i + 1}=${encodeComponent(p.label)}`);
-      }
-    });
-    per.forEach((p, i) => {
-      if (p.colour !== undefined && !shed.has(`c${i + 1}`)) {
-        parts.push(`c${i + 1}=${encodeComponent(p.colour)}`);
-      }
-    });
-    per.forEach((p, i) => {
-      if (p.marker !== undefined && !shed.has(`m${i + 1}`)) parts.push(`m${i + 1}=${p.marker}`);
-    });
-    const hidden = per.flatMap((p, i) => (p.hidden ? [String(i + 1)] : []));
-    if (hidden.length > 0 && !shed.has('hide')) parts.push(`hide=${hidden.join(',')}`);
-    parts.push(...settings);
-    if (!shed.has('m')) parts.push(...metricParts);
-    parts.push(...scales);
-    if (ann !== undefined) parts.push(`ann=${ann}`);
-    return parts.join('&');
-  };
 
   const shed = new Set<string>();
   let out = encode(ys.length, shed, fullAnn);
@@ -1039,19 +1270,6 @@ export function serializeCorrelationQueryWithShed(
     return { query: out, shed: { dropped: full.dropped, trimmed: 0 } };
   }
 
-  // The shedding order; each step drops the keys of one Y (or `xl`,
-  // `hide`, every `m`).
-  const last = [...ys.keys()].reverse();
-  const steps: string[][] = [
-    ...last.filter((i) => perY[i].label !== undefined).map((i) => [`l${i + 1}`]),
-    ...(xLabel !== undefined ? [['xl']] : []),
-    ...last.map((i) => [
-      ...(perY[i].colour !== undefined ? [`c${i + 1}`] : []),
-      ...(perY[i].marker !== undefined ? [`m${i + 1}`] : []),
-    ]),
-    ...(perY.some((p) => p.hidden) ? [['hide']] : []),
-    ...(metricParts.length > 0 ? [['m']] : []),
-  ].filter((step) => step.length > 0);
   const dropped: string[] = [];
   for (const step of steps) {
     if (byteLength(out) <= MAX_QUERY_BYTES) break;
@@ -1088,4 +1306,106 @@ export function serializeCorrelationQueryWithShed(
     } and kept ${kept} of ${ys.length} Y PVs${drawingNote}.`
   );
   return { query: out, shed: drawingShed };
+}
+
+function counted(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? '' : 's'}`;
+}
+
+/**
+ * The complete query of `shown` on a page opened from `record`, which is the
+ * object {@link parseCorrelationRecordQuery} reads it with. The query plus the
+ * page keys is within the limit: values that equal the record's go into `keep`
+ * first, the longest first and the channels last; then edited values are shed
+ * in the order of {@link serializeCorrelationQueryWithShed} and told in `lost`.
+ * The names of the X, the trigger and the density set are never shed. A query that
+ * is over the limit with them alone is not read again, and `lost` says so.
+ */
+export function serializeCorrelationRecordQuery(
+  shown: CorrelationShown,
+  record: CorrelationRecord,
+  opts: CorrelationSerializeOptions = {}
+): CorrelationRecordQuery {
+  const catalog = opts.catalog ?? CORRELATION_CATALOG;
+  const reserve = Math.max(PAGE_KEY_RESERVE, opts.reserve ?? 0);
+  const state = normalizeCorrelationState(shown.state, catalog);
+  const from = normalizeCorrelationState(record.state, catalog);
+  const { ys, steps, encode } = queryText(state, record);
+  const whole = encodeContextDrawings(state.drawings, catalog, CODEC);
+
+  let ann = whole.value === undefined ? undefined : encodeJsonParam(whole.value);
+  let kept = ys.length;
+  const keep = new Set<string>();
+  const shed = new Set<string>();
+  const query = (): string => {
+    const named = KEEP_KEYS.filter((key) => keep.has(key) && (perYKey(key)?.i ?? -1) < kept);
+    return [
+      encode(kept, new Set([...keep, ...shed]), keep.has('ann') ? undefined : ann),
+      `dhide=${shown.drawingsHidden ? '0' : ''}`,
+      ...(named.length > 0 ? [`keep=${named.join(',')}`] : []),
+    ].join('&');
+  };
+  const fits = () => byteLength(query()) + reserve <= MAX_QUERY_BYTES;
+
+  // Drawings the link cannot write come from the record too.
+  if (whole.dropped > 0 && sameInRecord('ann', state, from)) keep.add('ann');
+  if (!fits()) {
+    const none: ReadonlySet<string> = new Set();
+    const all = byteLength(encode(kept, none, undefined));
+    const size = (key: string) =>
+      key === 'ann'
+        ? byteLength(ann ?? '')
+        : all - byteLength(encode(kept, new Set([key]), undefined));
+    const candidates = KEEP_KEYS.filter((key) => size(key) > 0 && sameInRecord(key, state, from));
+    const rank = (key: string) => (CHANNEL_KEYS.includes(key) ? 0 : size(key));
+    for (const key of candidates.sort((a, b) => rank(b) - rank(a))) {
+      if (fits()) break;
+      keep.add(key);
+    }
+  }
+
+  // Edited values over the limit: the shedding steps, drawings, live Ys.
+  let labels = 0;
+  let styles = 0;
+  const lost: string[] = [];
+  for (const step of steps) {
+    if (fits()) break;
+    const edited = step.filter((key) => !keep.has(key));
+    if (edited.length === 0) continue;
+    for (const key of edited) shed.add(key);
+    if (edited[0] === 'xl' || edited[0].startsWith('l')) labels += 1;
+    else if (perYKey(edited[0]) !== null) styles += 1;
+    else if (edited[0] === 'hide') lost.push('which curves are hidden');
+    else if (!metricsAreDefault(CORRELATION_METRICS, state.metrics)) {
+      lost.push('the statistics metrics');
+    }
+  }
+  let drawings: ShedSnapshot = { dropped: keep.has('ann') ? 0 : whole.dropped, trimmed: 0 };
+  if (!fits() && !keep.has('ann') && ann !== undefined) {
+    const fit = fitContextDrawings(state.drawings, catalog, {
+      ...CODEC,
+      queryWith: (value) => {
+        ann = value;
+        return query();
+      },
+      reserve,
+    });
+    ann = fit.ann;
+    drawings = fit.shed;
+  }
+  while (!fits() && !keep.has('y') && kept > 0) kept -= 1;
+
+  if (styles > 0) lost.unshift(counted(styles, 'curve style'));
+  if (labels > 0) lost.unshift(counted(labels, 'label'));
+  if (drawings.trimmed > 0) lost.push(`the full text of ${counted(drawings.trimmed, 'note')}`);
+  if (drawings.dropped > 0) lost.push(counted(drawings.dropped, 'drawing'));
+  if (kept < ys.length) lost.push(counted(ys.length - kept, 'live curve'));
+  if (!fits()) lost.splice(0, lost.length, 'every setting and live curve');
+
+  const linkable =
+    keep.size === 0 &&
+    lost.length === 0 &&
+    !shown.drawingsHidden &&
+    recordedSetId(state.dy) === null;
+  return { query: query(), shed: drawings, lost, linkable };
 }
