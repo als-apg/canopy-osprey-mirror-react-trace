@@ -291,6 +291,18 @@ describe('the fit', () => {
     expect(column(part, A, 'x')).toEqual(x);
   });
 
+  it('keeps the row farthest from it on log axes', () => {
+    const x = Array.from({ length: 5000 }, (_, k) => 10 ** ((k % 500) / 250));
+    const y = x.map((v, k) => 10 * v ** 2 * (1 + 0.1 * Math.cos(k * 1.7)));
+    // Far from the line on the plot; in the values themselves others are farther.
+    const row = x.findIndex((v) => v > 10) + 500;
+    y[row] = 30;
+    const log = { xScale: { log: true }, yScale: { log: true } };
+    const part = correlationPart(onScreen(frameOf(x, { [A]: y }), log), 6_000);
+    expect(curve(part, A).counts.kept).toBeLessThan(500);
+    expect(column(part, A, 't')).toContain(T0 + row * 1000);
+  });
+
   it('is there only while a line is drawn', () => {
     const frame = frameOf([1, 2, 3], { [A]: [1, 2, 3] });
     expect(correlationPart(onScreen(frame, { fit: false }), ROOM).fits).toEqual([]);

@@ -6,7 +6,8 @@
 //   - its first and last row,
 //   - the rows with the smallest and the largest X, and Y of every curve, both
 //     of all rows and of those where the curve has a point,
-//   - for every fitted line the row farthest above and farthest below it,
+//   - for every fitted line the row farthest above and farthest below it, in the
+//     scales the line was fitted in,
 //   - then rows evenly spaced in time until the budget is used: the first row
 //     of each of a number of equal spans of time, as many spans as fit.
 // The first three groups of all tables are taken off the budget first. The
@@ -24,8 +25,11 @@ export interface PairedCurve {
    * or null, is missing. Curves of one table pass the same `x` and `t` arrays.
    */
   columns: { x: Cells; t: Cells; y: Cells };
-  /** The fitted line `y = slope * x + intercept`, or null without one. */
-  fit: { slope: number; intercept: number } | null;
+  /**
+   * The fitted line `y = slope * x + intercept`, or null without one. For an
+   * axis in `log` the line is in the log10 of its values.
+   */
+  fit: { slope: number; intercept: number; log?: { x?: boolean; y?: boolean } } | null;
 }
 
 interface Table {
@@ -42,6 +46,12 @@ interface Table {
 const MAX_SPANS = 2 ** 40;
 
 const finite = (v: number | null): number | null => (v !== null && Number.isFinite(v) ? v : null);
+
+/** `v` in the scale of an axis: log10 on a log one, null where the axis cannot draw it. */
+function inScale(v: number | null, log: boolean | undefined): number | null {
+  const known = finite(v);
+  return known === null || log !== true ? known : known > 0 ? Math.log10(known) : null;
+}
 
 /** Mark the rows with the smallest and the largest value. */
 function markExtremes(keep: Uint8Array, at: (k: number) => number | null): void {
@@ -87,7 +97,11 @@ function tablesOf(curves: readonly PairedCurve[]): Table[] {
       markExtremes(keep, (k) => (paired(k) ? x[k] : null));
       markExtremes(keep, (k) => (paired(k) ? y[k] : null));
       if (fit !== null) {
-        markExtremes(keep, (k) => (paired(k) ? y[k]! - (fit.intercept + fit.slope * x[k]!) : null));
+        const { slope, intercept, log } = fit;
+        markExtremes(keep, (k) => {
+          const [u, v] = [inScale(x[k], log?.x), inScale(y[k], log?.y)];
+          return u === null || v === null ? null : v - (intercept + slope * u);
+        });
       }
     }
   }

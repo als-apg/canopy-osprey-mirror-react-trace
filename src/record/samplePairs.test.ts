@@ -156,6 +156,20 @@ describe('the kept rows', () => {
     expect([t[0], t[t.length - 1]]).toEqual([START, START + 4_999_000]);
   });
 
+  it('have the one farthest from a line on log axes, measured there', () => {
+    const next = noise(3);
+    const x = Array.from({ length: 5000 }, (_, k) => 10 ** ((k % 500) / 250));
+    const y = x.map((v) => 10 * v ** 2 * (1 + 0.05 * next()));
+    // Far below the line on the axes, near it in the values themselves.
+    const row = x.findIndex((v) => v > 10) + 500;
+    y[row] = 30;
+    const t = x.map((_, k) => START + 1000 * k);
+    const log = { x: true, y: true };
+    const out = sample([{ columns: { x, t, y }, fit: { slope: 2, intercept: 1, log } }], 2000);
+    expect(out.curves[0].kept).toBeLessThan(100);
+    expect(values(out, 0, 't')).toContain(t[row]);
+  });
+
   it('leave the ranges of X and of every Y unchanged', () => {
     const curves = table(10_000, 8);
     const out = sample(curves, 12_000);

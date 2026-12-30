@@ -6,7 +6,7 @@
 // not in it. The curves of a table share its X and its time. A Y the scatter
 // does not draw (hidden, refused, without a row that has both X and Y) has no
 // data. The density view counts and colours the same rows, so it keeps them
-// as the scatter does, for every Y it can be switched to.
+// and their fits as the scatter does, for every Y it can be switched to.
 //
 // Every row on screen counts as drawn: an axis range hides some of them, and
 // widening the range shows them again. A row without a value is a gap.
@@ -340,14 +340,11 @@ function pairOf(
   const { x, t, y } = columns;
   if (x === undefined || t === undefined) throw new Error(`The curve ${id} has no X or no time`);
   const fit = fits.find(({ curve }) => curve === id);
-  // The rows are measured against a line through the values themselves.
-  const { slope, intercept } =
-    fit === undefined || (look as CorrelationLook).fitLog === undefined
-      ? (fit ?? { slope: null, intercept: null })
-      : pairStats(Array.from(x), Array.from(y));
+  const { slope, intercept } = fit ?? { slope: null, intercept: null };
+  const { fitLog: log } = look as CorrelationLook;
   return {
     columns: { x, t, y },
-    fit: slope === null || intercept === null ? null : { slope, intercept },
+    fit: slope === null || intercept === null ? null : { slope, intercept, log },
   };
 }
 
