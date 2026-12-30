@@ -86,6 +86,7 @@ type PlotAreaProps = ComponentProps<typeof PlotArea>;
 /** What the harness reads from WorkbenchLayout's props. */
 export interface LayoutProps {
   state: TraceState;
+  model: TraceModel;
   selection: SelectionStore;
   update(fn: (state: TraceState) => TraceState): void;
   definition: ToolDefinition<TraceState, TraceModel, TraceUi>;

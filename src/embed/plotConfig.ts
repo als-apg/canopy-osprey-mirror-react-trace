@@ -1,5 +1,6 @@
-// The display configuration of the first plot, carried in the embed query's
-// `plot` key (see query.ts) so a host keeps what an operator set up: the
+// The display configuration of one plot, carried in the embed query (see
+// query.ts: the first plot's in the `plot` key, the others' in their entries of
+// `plots`) so a host keeps what an operator set up: the
 // y-axes (ranges or auto, log scale, side, units, visibility), each trace's
 // axis and look, and the plot's own display options.
 //
@@ -14,8 +15,14 @@
 // takes the palette color of its index, as on any open. A plot whose palette
 // is not the default states it (`palette`) and writes every trace's color
 // explicitly, so an older reader, which drops `palette`, still draws the
-// right colors. Live-window state (auto-scroll, panning) and formula curves
-// are not part of it.
+// right colors. On a plot that also draws recorded curves a trace or formula
+// with no `color` takes the first palette color no other curve there has
+// (palettes.ts `curveColours`). Live-window state (auto-scroll, panning) is
+// not part of it.
+//
+// Formula curves are not in the config, whose traces line up with the PVs.
+// Each is a `FormulaConfig` in the query's `plots` key: the plot it is on, its
+// expression, its inputs by PV name, and a look written like a trace's.
 //
 // The legend's place is `legend` ("side", "bottom" or "off"; absent is the
 // bottom). `showLegend` is the key older readers know: "off" is written with
@@ -48,11 +55,14 @@ import { TRACE_DEFAULT_DRAG, withLegendPlacement } from '../tools/trace/plotView
 import type { Axis, LegendPlacement, Plot, PVTrace, RulerMode } from '../types';
 import {
   DEFAULT_PALETTE_ID,
+  automaticCurves,
   automaticWireColour,
   colorForIndex,
   getPalette,
   isPaletteId,
+  paletteOf,
   storedPaletteId,
+  themelessColour,
   withAutomaticColours,
   type Palette,
 } from '../palettes';
@@ -96,6 +106,17 @@ export interface TraceConfig {
   showSymbol?: boolean;
   symbolShape?: PVTrace['symbolShape'];
   symbolSize?: number;
+}
+
+/** A formula curve, on any plot of the query. */
+export interface FormulaConfig extends TraceConfig {
+  /** Its plot, counted from 0. */
+  plot: number;
+  /** Its place among the plot's curves, counted from 0; absent means after them. */
+  at?: number;
+  expression: string;
+  /** Variable name to the PV of a curve on the same plot. */
+  inputs: Record<string, string>;
 }
 
 export interface PlotConfig {
@@ -176,6 +197,11 @@ export const TRACE_DEFAULTS = {
   symbolSize: 10,
 } as const;
 
+/** The title a plot opens with, by its position. */
+function plotTitle(index: number): string {
+  return `Plot ${index + 1}`;
+}
+
 export function axisDefaults(
   index: number
 ): Required<Omit<AxisConfig, 'min' | 'max' | 'units' | 'unitLabel' | 'showRuler'>> {
@@ -239,7 +265,7 @@ export function newPlot(id: string, index: number): Plot {
   return {
     ...PLOT_DEFAULTS,
     id,
-    title: `Plot ${index + 1}`,
+    title: plotTitle(index),
     xAxis: { timeRange: '-1h' },
     autoScroll: true,
     axes: [newAxis(`${id}-axis-1`, 0)],
@@ -350,24 +376,27 @@ function axisConfig(axis: Axis, index: number): AxisConfig {
   return out;
 }
 
+type SourceTrace = PlotConfigSource['traces'][number];
+/** The colour a curve writes, or undefined when it is read back without one. */
+type WireColour = (trace: SourceTrace, index: number) => string | undefined;
+
 function traceConfig(
-  trace: PlotConfigSource['traces'][number],
+  trace: SourceTrace,
   index: number,
   axes: readonly Axis[] | undefined,
-  wireColour: (colour: string, index: number) => string | undefined
+  wireColour: WireColour,
+  defaults: Pick<PVTrace, keyof typeof TRACE_DEFAULTS> = TRACE_DEFAULTS
 ): TraceConfig {
   const out: TraceConfig = {};
   if (axes && axes.length > 0 && trace.axisId !== undefined) {
     const at = axes.findIndex((a) => a.id === trace.axisId);
     if (at > 0) out.axis = at;
   }
-  if (trace.color !== undefined) {
-    const color = wireColour(trace.color, index);
-    if (color !== undefined) out.color = color;
-  }
+  const color = wireColour(trace, index);
+  if (color !== undefined) out.color = color;
   for (const field of TRACE_FIELDS) {
     const value = trace[field];
-    if (value !== undefined && value !== TRACE_DEFAULTS[field]) {
+    if (value !== undefined && value !== defaults[field]) {
       (out as Record<string, unknown>)[field] = value;
     }
   }
@@ -380,8 +409,15 @@ function traceConfig(
   return out;
 }
 
+// The curves a query has, in their order: all but the unnamed PV curves.
+function writtenCurves({ traces }: PlotConfigSource): SourceTrace[] {
+  return traces.filter((t) => t.kind === 'formula' || t.pvName.trim() !== '');
+}
+
 /**
- * Which curve colours a plot of palette `paletteId` writes, and as what:
+ * Which curve colours `plot` writes, and as what. On a plot that also draws
+ * curves in the colours `recorded`: those that are not read back when they are
+ * left out, whatever the palette. On any other:
  *
  *   - no palette stated (automatic): `automaticWireColour`, so an automatic
  *     colour is left out at its own index and written theme-independent at
@@ -392,14 +428,25 @@ function traceConfig(
  *   - any other palette: every colour, so a reader without the palette key
  *     still draws them.
  */
-function wireColourOf(paletteId: string | undefined) {
-  if (paletteId === undefined) return automaticWireColour;
-  if (paletteId === DEFAULT_PALETTE_ID) {
-    const builtIn = getPalette(DEFAULT_PALETTE_ID);
-    return (colour: string, index: number) =>
-      colour === colorForIndex(builtIn, index) ? undefined : colour;
+function wireColourOf(plot: PlotConfigSource, recorded: readonly string[]): WireColour {
+  const paletteId = storedPaletteId(plot.palette);
+  if (recorded.length > 0) {
+    const curves = writtenCurves(plot);
+    const colours = curves.map(({ color }) => color);
+    const automatic = automaticCurves(colours, paletteOf(plot), recorded);
+    const leftOut = new Set(curves.filter((_, i) => automatic[i]));
+    return (trace) => {
+      if (trace.color === undefined || leftOut.has(trace)) return undefined;
+      return paletteId === undefined ? themelessColour(trace.color) : trace.color;
+    };
   }
-  return (colour: string) => colour;
+  const builtIn = getPalette(DEFAULT_PALETTE_ID);
+  return ({ color }, index) => {
+    if (color === undefined) return undefined;
+    if (paletteId === undefined) return automaticWireColour(color, index);
+    if (paletteId !== DEFAULT_PALETTE_ID) return color;
+    return color === colorForIndex(builtIn, index) ? undefined : color;
+  };
 }
 
 /**
@@ -413,12 +460,25 @@ export function plotConfigOf(
   _legacyPalette?: Palette
 ): PlotConfig | undefined {
   void _legacyPalette;
+  return plotConfigAt(plot, 0);
+}
+
+/**
+ * `plotConfigOf` for the plot at `index`, whose title is left out when it is
+ * the one of that place, and which also draws curves in the colours `recorded`.
+ */
+export function plotConfigAt(
+  plot: PlotConfigSource,
+  index: number,
+  recorded: readonly string[] = []
+): PlotConfig | undefined {
   const paletteId = storedPaletteId(plot.palette);
-  const wireColour = wireColourOf(paletteId);
+  const wireColour = wireColourOf(plot, recorded);
   const config: PlotConfig = { v: PLOT_CONFIG_VERSION };
   for (const field of PLOT_FIELDS) {
     const value = plot[field];
-    if (value !== undefined && value !== PLOT_DEFAULTS[field]) {
+    const opensWith = field === 'title' ? plotTitle(index) : PLOT_DEFAULTS[field];
+    if (value !== undefined && value !== opensWith) {
       (config as unknown as Record<string, unknown>)[field] = value;
     }
   }
@@ -457,8 +517,78 @@ export function plotConfigOf(
   return Object.keys(config).length === 1 ? undefined : config;
 }
 
+/** The switches of a plot and what each is when a config leaves it out. */
+const PLOT_SWITCHES = {
+  showLegend: true,
+  colorRulers: false,
+  tidyRulers: false,
+  showLegendValue: false,
+  pinDataWindow: false,
+  dockReadout: false,
+  showStatusLine: true,
+  showTooltip: true,
+  showDrawingTools: true,
+  showXGridlines: true,
+  showYGridlines: true,
+  showCrosshair: true,
+  showStats: false,
+  showDist: false,
+} satisfies Partial<PlotConfig>;
+
+/**
+ * The same config with the plot's switches and the scale of every axis written
+ * also where they are at their defaults. It opens the same plot.
+ */
+export function withDefaultsStated(config: PlotConfig): PlotConfig {
+  const axes = config.axes ?? [{}];
+  return {
+    ...PLOT_SWITCHES,
+    ...config,
+    axes: axes.map((axis) => ({ autoScale: true, logScale: false, ...axis })),
+  };
+}
+
+/** The formula curves of the plot at `index`, as the query writes them (see `plotConfigAt`). */
+export function formulaConfigs(
+  plot: PlotConfigSource,
+  index: number,
+  recorded: readonly string[] = []
+): FormulaConfig[] {
+  // Places are counted as the query has them.
+  const curves = writtenCurves(plot);
+  const named = queryTraces(plot.traces);
+  const lastPv = named.length === 0 ? -1 : curves.lastIndexOf(named[named.length - 1]);
+  const axes = isDefaultAxisList(plot.axes) ? undefined : plot.axes;
+  const wireColour = wireColourOf(plot, recorded);
+  const opensWith = newFormula('', '', '');
+  return curves.flatMap((t, at) => {
+    if (t.kind !== 'formula') return [];
+    const inputs: Record<string, string> = {};
+    for (const [variable, id] of Object.entries(t.bindings ?? {})) {
+      const input = named.find((c) => c.id === id);
+      if (input !== undefined) inputs[variable] = input.pvName;
+    }
+    return [
+      {
+        plot: index,
+        ...(at < lastPv ? { at } : {}),
+        expression: t.expression ?? '',
+        inputs,
+        ...traceConfig(t, at, axes, wireColour, opensWith),
+      },
+    ];
+  });
+}
+
 /** The plot keys the shrunk config keeps beside the axes: a few bytes that decide how the axes read. */
 const LAYOUT_KEYS = ['rulers', 'legend', 'colorRulers', 'tidyRulers'] as const;
+
+/** `curve` without its description. */
+export function withoutDescription<T extends TraceConfig>(curve: T): T {
+  const rest = { ...curve };
+  delete rest.description;
+  return rest;
+}
 
 /**
  * The same config without the curve descriptions, the first thing a query
@@ -466,11 +596,7 @@ const LAYOUT_KEYS = ['rulers', 'legend', 'colorRulers', 'tidyRulers'] as const;
  */
 export function withoutDescriptions(config: PlotConfig): PlotConfig | undefined {
   if (!config.traces?.some((t) => t.description !== undefined)) return undefined;
-  const traces = config.traces.map((t) => {
-    const rest = { ...t };
-    delete rest.description;
-    return rest;
-  });
+  const traces = config.traces.map(withoutDescription);
   while (traces.length > 0 && Object.keys(traces[traces.length - 1]).length === 0) traces.pop();
   const out = { ...config, traces };
   if (traces.length === 0) delete (out as PlotConfig).traces;
@@ -662,9 +788,14 @@ export function parsePlotConfig(raw: string): PlotConfig | null {
     console.warn('Trace query has an unreadable plot config; ignoring it.');
     return null;
   }
+  return readPlotConfig(data, 'plot config');
+}
+
+/** Read a plot config, already parsed from JSON; `what` names it in the warnings. */
+export function readPlotConfig(data: unknown, what: string): PlotConfig | null {
   if (!isRecord(data) || data.v !== PLOT_CONFIG_VERSION) {
     console.warn(
-      `Trace query has a plot config Trace does not understand (version ${JSON.stringify(
+      `Trace query has a ${what} Trace does not understand (version ${JSON.stringify(
         isRecord(data) ? data.v : undefined
       )}); ignoring it.`
     );
@@ -702,9 +833,44 @@ export function parsePlotConfig(raw: string): PlotConfig | null {
     }
   }
   if (dropped.length > 0) {
-    console.warn(`Trace query plot config: ignoring invalid ${dropped.join(', ')}.`);
+    console.warn(`Trace query ${what}: ignoring invalid ${dropped.join(', ')}.`);
   }
   return config;
+}
+
+const FORMULA_CHECKS: Record<string, Check> = {
+  plot: (v) => Number.isInteger(v) && (v as number) >= 0,
+  at: (v) => Number.isInteger(v) && (v as number) >= 0,
+  expression: (v) => typeof v === 'string',
+  inputs: (v) => isRecord(v) && Object.values(v).every((pv) => typeof pv === 'string'),
+  ...TRACE_CHECKS,
+};
+
+/**
+ * Read the `formulas` list of a query with `plotCount` plots. A formula
+ * without an expression, or on a plot the query does not have, is dropped; one
+ * warning names everything that was.
+ */
+export function readFormulaConfigs(data: unknown, plotCount: number): FormulaConfig[] {
+  const dropped: string[] = [];
+  const out: FormulaConfig[] = [];
+  if (!Array.isArray(data)) dropped.push('formulas');
+  else {
+    data.forEach((raw, i) => {
+      const read = isRecord(raw)
+        ? pick<Partial<FormulaConfig>>(raw, FORMULA_CHECKS, `formulas[${i}].`, dropped)
+        : {};
+      const { plot = 0, expression, inputs = {} } = read;
+      const misplaced = isRecord(raw) && 'plot' in raw && read.plot === undefined;
+      if (expression === undefined || misplaced || plot >= plotCount)
+        dropped.push(`formulas[${i}]`);
+      else out.push({ ...read, plot, expression, inputs });
+    });
+  }
+  if (dropped.length > 0) {
+    console.warn(`Trace query plots: ignoring invalid ${dropped.join(', ')}.`);
+  }
+  return out;
 }
 
 // ── Applying a config ────────────────────────────────────────────────────────
@@ -713,11 +879,12 @@ export function parsePlotConfig(raw: string): PlotConfig | null {
  * `plot` (as Trace opens it: one default axis, palette colors) with `config`
  * applied. The config's drawing tuples are decoded here, against the rebuilt
  * axes and traces and the catalog in `options` (Trace's built-ins by default).
+ * `options.axisId` names the axes the config states.
  */
 export function applyPlotConfig(
   plot: Plot,
   config: PlotConfig,
-  options: { catalog?: Catalog } = {}
+  options: { catalog?: Catalog; axisId?: (index: number) => string } = {}
 ): Plot {
   const {
     v: _v,
@@ -735,7 +902,7 @@ export function applyPlotConfig(
     axisConfigs === undefined
       ? plot.axes
       : axisConfigs.map((a, i) => {
-          const axis: Axis = { id: axisId(i), ...axisDefaults(i), ...a };
+          const axis: Axis = { id: (options.axisId ?? axisId)(i), ...axisDefaults(i), ...a };
           return axis;
         });
   const traces = plot.traces.map((trace, i) => {
@@ -785,4 +952,47 @@ export function applyPlotConfig(
   // Under the automatic palette a colour the config states may be an automatic
   // one at another slot: it follows the automatic palette in force.
   return withAutomaticColours(out);
+}
+
+/**
+ * `plot`, with its PV curves, with the formula curves of `formulas` in their
+ * places; `idOf` names each. An input that is no PV of the plot stays unbound,
+ * with one warning.
+ */
+export function withFormulas(
+  plot: Plot,
+  formulas: readonly FormulaConfig[],
+  idOf: (formula: FormulaConfig) => string
+): Plot {
+  if (formulas.length === 0) return plot;
+  const traces = [...plot.traces];
+  const named = queryTraces(plot.traces);
+  const unbound: string[] = [];
+  const last = Number.MAX_SAFE_INTEGER;
+  // In the order of their places, so each lands at its own.
+  for (const formula of [...formulas].sort((a, b) => (a.at ?? last) - (b.at ?? last))) {
+    const { plot: _plot, at: place, expression, inputs, axis, ...look } = formula;
+    void _plot;
+    const at = Math.min(place ?? last, traces.length);
+    const bindings: Record<string, string> = {};
+    for (const [variable, pv] of Object.entries(inputs)) {
+      const input = named.find((t) => t.pvName === pv);
+      if (input === undefined) unbound.push(`${variable}=${pv}`);
+      else bindings[variable] = input.id;
+    }
+    traces.splice(at, 0, {
+      ...newFormula(
+        idOf(formula),
+        (plot.axes[axis ?? 0] ?? plot.axes[0]).id,
+        colorForIndex(paletteOf(plot), at)
+      ),
+      ...look,
+      expression,
+      bindings,
+    });
+  }
+  if (unbound.length > 0) {
+    console.warn(`Trace query plots: no curve on the plot for ${unbound.join(', ')}.`);
+  }
+  return withAutomaticColours({ ...plot, traces });
 }

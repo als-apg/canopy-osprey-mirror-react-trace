@@ -113,6 +113,9 @@ export interface ArchiveEntry {
   // refetches, so the displayed series never blanks out mid-request.
   mean: ArchivePlotPoint[];
   band: ArchiveBandPoint[];
+  // Binned mode: how many archived samples each point of `mean` stands for, by
+  // index, as the archiver reports it; 1 for a value held at the window start.
+  counts?: number[];
   // Raw mode: times of the samples with no numeric value (a disconnect, say),
   // which `mean` leaves out. A tail splice checks them, so a window start after
   // one holds nothing, as with a full fetch.
@@ -431,15 +434,18 @@ function dtoToData(
   }
   const mean: ArchivePlotPoint[] = [];
   const band: ArchiveBandPoint[] = [];
+  const counts: number[] = [];
   for (const p of dto.points as BinnedPointDTO[]) {
     const t = nsToMs(p.tsNs);
     mean.push({ time: t, value: p.mean, severity: p.severity });
     band.push({ time: t, min: p.min, max: p.max, severity: p.severity });
+    counts.push(p.count);
   }
   return {
     status: 'ready',
     mean,
     band,
+    counts,
     blanks: [],
     coverFromNs: window.fromNs,
     coverToNs: window.toNs,
@@ -518,6 +524,7 @@ function holdBinnedEdge(
     ...data,
     mean: [{ time, value, severity, ...held }, ...data.mean],
     band: [{ time, min: value, max: value, severity, ...held }, ...data.band],
+    ...(data.counts === undefined ? {} : { counts: [1, ...data.counts] }),
   };
 }
 
@@ -904,6 +911,7 @@ export class ArchiveStore {
             // identity. Identity changes (pv / archiver) wipe to empty.
             mean: prevData?.mean ?? [],
             band: prevData?.band ?? [],
+            counts: prevData?.counts,
             blanks: prevData?.blanks ?? [],
             coverFromNs: prevData?.coverFromNs ?? opts.window.fromNs,
             coverToNs: prevData?.coverToNs ?? opts.window.toNs,

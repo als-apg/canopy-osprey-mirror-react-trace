@@ -125,6 +125,12 @@ describe('moveCurveToPlot: colour', () => {
     expect(curveIn(next, 'p2', 'fast')?.color).toBe(colorForIndex(VIRIDIS, 1));
   });
 
+  it('is one no recorded and no other curve of the target plot has', () => {
+    const recorded = [colorForIndex(VIRIDIS, 1), colorForIndex(VIRIDIS, 0)];
+    const next = moveCurveToPlot(state({ palette: 'viridis' }), 'fast', 'p2', 'x', recorded);
+    expect(curveIn(next, 'p2', 'fast')?.color).toBe(colorForIndex(VIRIDIS, 2));
+  });
+
   it('a user-set colour travels', () => {
     const s = state(
       { palette: 'viridis' },

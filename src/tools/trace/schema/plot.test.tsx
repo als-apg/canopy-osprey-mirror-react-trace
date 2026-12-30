@@ -618,6 +618,32 @@ describe('plot schema — Display', () => {
     expect(dot('Palette')).toBeNull();
   });
 
+  it('Palette gives no curve the colour of a recorded one: a pick, a re-pick and a reset', () => {
+    const def = getPalette(DEFAULT_PALETTE_ID);
+    const other = getPalette('viridis');
+    // Recorded under the default palette.
+    model.recordedColors = (id) => (id === 'p1' ? [def.colors[0]] : []);
+    try {
+      const traces = [trace('a', def.colors[1]), trace('b', def.colors[2])];
+      const store = mount([plot('p1', 0, { traces })]);
+      const colours = () => plotOf(store, 'p1').traces.map((t) => t.color);
+      openMore('display');
+      const pick = (id: string) =>
+        fireEvent.change(byId('plot-palette') as HTMLSelectElement, { target: { value: id } });
+      pick(other.id);
+      expect(colours()).toEqual(other.colors.slice(0, 2));
+      pick(def.id);
+      expect(colours()).toEqual(def.colors.slice(1, 3));
+      pick(other.id);
+      fireEvent.click(screen.getByRole('button', { name: 'Reset Palette' }));
+      expect(colours()).toEqual(def.colors.slice(1, 3));
+      fireEvent.click(screen.getByTestId('palette-swatches'));
+      expect(colours()).toEqual(def.colors.slice(1, 3));
+    } finally {
+      delete model.recordedColors;
+    }
+  });
+
   it('Palette lists no "Theme" entry without a host theme', () => {
     mount([plot('p1', 0)]);
     openMore('display');

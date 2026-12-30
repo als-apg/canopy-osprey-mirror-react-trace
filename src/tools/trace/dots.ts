@@ -5,7 +5,8 @@
 // state cannot say "automatic" by absence):
 //   - curve Colour — pinned iff the colour is not a member of the palette of
 //     the plot holding the curve (`plot.palette`, else the automatic one);
-//     reset writes that palette's colour at the curve's position.
+//     reset writes that palette's colour at the curve's position, past the
+//     colours of the recorded curves on that plot.
 //   - axis Label   — pinned iff it is neither `Y-Axis <n>` nor the stamped
 //     `axis.units`; reset writes `axis.units`, else `Y-Axis <n>` at the axis's
 //     position.
@@ -29,7 +30,7 @@
 // the plot whose id the target names, else the active plot.
 
 import {
-  colorForIndex,
+  curveColours,
   paletteOf,
   paletteSlot,
   storedPaletteId,
@@ -54,6 +55,11 @@ export interface TraceDotState {
  */
 export interface TraceDotModel {
   palette: Palette;
+  /**
+   * The colours of the recorded curves drawn on a plot, which a new curve there
+   * does not take; absent, the page has none.
+   */
+  recordedColors?(plotId: string): readonly string[];
 }
 
 type Ctx<S, M, Ui extends ToolUi> = ToolContext<S, M, Ui>;
@@ -172,7 +178,9 @@ export function curveColourDot<
       const plot = plotHoldingCurve(ctx.state, ctx.target.id);
       if (!plot) return undefined;
       const index = plot.traces.findIndex((t) => t.id === ctx.target.id);
-      return colorForIndex(paletteOf(plot), index);
+      const own = plot.traces.map((t, i) => (i === index ? undefined : t.color));
+      const recorded = ctx.model.recordedColors?.(plot.id) ?? [];
+      return curveColours(own, paletteOf(plot), recorded)[index];
     },
     set: (state, target, colour) =>
       colour === undefined ? state : patchCurve(state, target.id, { color: colour }),
@@ -278,20 +286,22 @@ export function plotSiteDot<
  * Plot Palette (tool-level target): pinned iff the palette the plot states is
  * not the site's (built in: none, the automatic palette; a plot that states
  * the default is pinned to the built-in colours); reset returns it to the
- * site's, recolouring by slot every curve still at a colour of the old
- * palette.
+ * site's, recolouring every curve still at a colour of the old palette
+ * (`withPalette`).
  */
-export function plotPaletteDot<S extends TraceDotState, M, Ui extends ToolUi = ToolUi>(): Dot<
-  S,
-  M,
-  Ui
-> {
+export function plotPaletteDot<
+  S extends TraceDotState,
+  M extends TraceDotModel,
+  Ui extends ToolUi = ToolUi,
+>(): Dot<S, M, Ui> {
   return siteValue<S, M, Ui, string | undefined>({
     get: (ctx) => storedPaletteId(plotForTarget(ctx.state, ctx.target)?.palette),
     site: () => storedPaletteId(siteDefaults().trace.plot.palette),
-    set: (state, target, palette) => {
+    set: (state, target, palette, model) => {
       const plot = plotForTarget(state, target);
-      return plot ? withPlot(state, plot.id, (p) => withPalette(p, palette)) : state;
+      if (!plot) return state;
+      const recorded = model.recordedColors?.(plot.id);
+      return withPlot(state, plot.id, (p) => withPalette(p, palette, recorded));
     },
   });
 }

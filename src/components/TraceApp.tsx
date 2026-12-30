@@ -40,6 +40,25 @@ import {
   type AnnotationChannel,
 } from './PlotArea';
 import { capturePlotPng } from '../capturePlot';
+import { drawingThemeFor } from '../annotationTheme';
+import { registerRecordTool, type Captured, type CaptureRequest } from '../record/messages';
+import { supportedTool } from '../record/supported';
+import { traceRecordReport, useTraceStateOut } from '../embed/stateOut';
+import { reloadLoss, type RecordReport } from '../tools/shared/publishQuery';
+import { recordedStatistics } from '../tools/trace/metrics';
+import { isFromRecord, openTrace, recordMark, recordPage, type OpenedTrace } from './record/open';
+import { tracePart, tracePicture, type TraceShown } from './record/build';
+import {
+  clockPlot,
+  loadedCurves,
+  plotOverlay,
+  recordedColours,
+  recordedEndMs,
+  shownRecorded,
+  unshifted,
+  type PlotOverlay,
+  type TraceRecorded,
+} from './record/overlay';
 import { useArchiveSeries, type ArchiveSeriesResult } from '../hooks/useArchiveSeries';
 import { useLiveSeries, type LiveSeriesResult } from '../hooks/useLiveSeries';
 import { archiveStore } from '../state/archiveStore';
@@ -53,7 +72,7 @@ import { useFormulaSeries, type FormulaSeriesResult } from '../hooks/useFormulaS
 import type { TimeWindowNs } from '../api/time';
 import { relativeRangeMs, resolveTimeWindow } from '../api/time';
 import { useHostSeries, useHostThemeId } from '../state/colorMode';
-import { automaticPalette, colorForIndex, paletteOf, withAutomaticColours } from '../palettes';
+import { automaticPalette, newCurveColours, paletteOf, withAutomaticColours } from '../palettes';
 import { withFilePalette } from '../io/paletteInference';
 import { downloadBlob, downloadDataUrl, pickFile } from '../io/download';
 import {
@@ -87,7 +106,6 @@ import {
 import { isEmbedded } from '../embed/embedded';
 import { initialTracePlots, newSitePlot, traceCreation } from '../tools/trace/defaults';
 import { withCurveCreation } from '../tools/trace/creation';
-import { useTraceStateOut } from '../embed/stateOut';
 import { WorkbenchLayout, type WorkbenchPaneWrapper } from '../workbench/WorkbenchLayout';
 import { useContextMenuWriters } from '../workbench/contextMenu/context';
 import { TraceCursorContext, traceMenuWriters, type TraceMenuInput } from '../tools/trace/menu';
@@ -259,30 +277,138 @@ function DataInsightFallback({
   );
 }
 
-export function TraceApp() {
+/** What the page gives its record tool. */
+export interface TraceTool {
+  /** The record's part and its picture, of the frame on screen. */
+  capture(request: CaptureRequest): Promise<Captured>;
+}
+
+/** A line above the plots of a page opened from a record. */
+function RecordNote(props: { testId: string; role: 'note' | 'status'; children: string }) {
+  const { testId, role, children } = props;
+  return (
+    <p
+      role={role}
+      data-testid={testId}
+      style={{
+        flexShrink: 0,
+        margin: '0 8px 8px',
+        padding: '6px 8px',
+        borderLeft: `3px solid var(--cds-support-${role === 'note' ? 'info' : 'warning'})`,
+        backgroundColor: 'var(--cds-layer-01)',
+        color: 'var(--cds-text-primary)',
+      }}
+    >
+      {children}
+    </p>
+  );
+}
+
+/** What a reload loses; when a workspace took the place of the recorded curves, also that. */
+function lossOf(report: RecordReport, replaced: boolean): string | null {
+  const back = replaced ? ['the workspace in place of the recorded curves'] : [];
+  return reloadLoss({ ...report, lost: [...report.lost, ...back] });
+}
+
+const NOT_DRAWN = 'The plots are not drawn yet.';
+const NOT_FROM_RECORD = 'This tab was not opened from a record.';
+
+export interface TraceAppProps {
+  /** Receives the page's tool once it is mounted; the same object for as long as it stays. */
+  onTool?: (tool: TraceTool) => void;
+  /** What the page has of the record it was opened from, until a workspace is loaded over it. */
+  recorded?: TraceRecorded;
+}
+
+/**
+ * Trace on its page. It answers the host's two requests about records, and
+ * waits for the record on a page the host opens with one.
+ */
+export function TraceApp({ onTool, ...props }: TraceAppProps) {
+  const [fromRecord] = useState(isFromRecord);
+  const [page, setPage] = useState<{ opened: OpenedTrace; n: number } | null>(null);
+  const drawn = useRef<TraceTool | null>(null);
+  const takeTool = useCallback(
+    (tool: TraceTool) => {
+      drawn.current = tool;
+      onTool?.(tool);
+    },
+    [onTool]
+  );
+  useEffect(
+    () =>
+      registerRecordTool(
+        supportedTool('trace', {
+          capture: (request) => {
+            if (drawn.current === null) throw new Error(NOT_DRAWN);
+            return drawn.current.capture(request);
+          },
+          open: (request) => {
+            if (!fromRecord) throw new Error(NOT_FROM_RECORD);
+            const opened = openTrace(request, window.location.search);
+            // Before the page is drawn: a request that fails opens nothing.
+            const report = traceRecordReport(opened.view.plots, recordPage(opened, opened.view));
+            setPage((prev) => ({ opened, n: (prev?.n ?? 0) + 1 }));
+            return report;
+          },
+        })
+      ),
+    [fromRecord]
+  );
+  if (!fromRecord) return <TracePage {...props} onTool={takeTool} />;
+  if (page === null) return null;
+  const { opened, n } = page;
+  return <TracePage key={n} onTool={takeTool} recorded={opened.recorded} opened={opened} />;
+}
+
+function TracePage({
+  onTool,
+  recorded: openedWith,
+  opened,
+}: TraceAppProps & {
+  /** What the page opens with and writes its query against, when that is a record. */
+  opened?: OpenedTrace;
+}) {
   // Opening state comes from the page query (the CANOPY workspace names PVs
-  // and a range); without one Trace opens a single empty plot.
+  // and a range); without one Trace opens a single empty plot. A page the host
+  // opens with a record gets it from there (record/open.ts).
   const [initial] = useState(() => {
+    if (opened !== undefined) {
+      const { view } = opened;
+      const front = view.plots.filter((p) => p.id === view.activePlotId);
+      return { ...view, plots: [...view.plots], selection: openingSelection(front) };
+    }
     // A fresh tab or link (no `plot=`) opens with the site defaults, in the
     // user's remembered palette when it names a valid one (`rememberPaletteId`
     // writes it on a pick), else the site's.
     const seeded = initialTracePlots(window.location.search);
-    return { plots: seeded, selection: openingSelection(seeded) };
+    return {
+      plots: seeded,
+      activePlotId: INITIAL_PLOT_ID,
+      viewMode: 'tabs' as const,
+      viewWindowByPlot: new Map<string, TimeWindowNs>(),
+      annotationsHidden: new Set<string>(),
+      selection: openingSelection(seeded),
+    };
   });
   // A config-store link (`?config=<slug>`): the stored workspace the effect
   // below loads at startup, and the link's plot keys it ignores. Read once.
   // In a build without a config store such a link is no link: its plot keys
   // open, and `unstored` names the slug ignored.
-  const [configLink] = useState(() => ({
-    slug: configLinkSlug(window.location.search),
-    ignores: configLinkIgnores(window.location.search),
-    unstored: configLinkWithoutStore(window.location.search),
-  }));
+  // A page opened from a record opens nothing else.
+  const [configLink] = useState(() => {
+    const search = opened === undefined ? window.location.search : '';
+    return {
+      slug: configLinkSlug(search),
+      ignores: configLinkIgnores(search),
+      unstored: configLinkWithoutStore(search),
+    };
+  });
   // The plots and the active plot are one record: the workbench's single
   // writer (`update`) transforms both at once.
   const [tool, setTool] = useState<TraceAppState>(() => ({
     plots: initial.plots,
-    activePlotId: INITIAL_PLOT_ID,
+    activePlotId: initial.activePlotId,
     history: new Map(),
   }));
   const { plots, activePlotId } = tool;
@@ -329,7 +455,7 @@ export function TraceApp() {
   // on the set and a stable setter, so the panes re-render only when a plot's
   // hide state flips, never per live sample.
   const [annotationsHidden, setAnnotationsHiddenSet] = useState<ReadonlySet<string>>(
-    () => new Set()
+    initial.annotationsHidden
   );
   const setAnnotationsHidden = useCallback((plotId: string, on: boolean) => {
     setAnnotationsHiddenSet((prev) => {
@@ -408,7 +534,7 @@ export function TraceApp() {
       selectOnPlot(plotId, id === null ? null : { kind: DRAWING_ITEM_KIND, id }),
     [selectOnPlot]
   );
-  const [viewMode, setViewMode] = useState<'tabs' | 'grid'>('tabs');
+  const [viewMode, setViewMode] = useState<'tabs' | 'grid'>(initial.viewMode);
   const [poppedOutPlot, setPoppedOutPlot] = useState<string | null>(null);
   // Plots detached into their own browser windows. Their charts render there
   // via a portal; the main window shows a reattach placeholder in their place.
@@ -424,6 +550,12 @@ export function TraceApp() {
     detached: boolean;
     pv?: string;
   }>({ open: false, minimized: false, detached: false });
+  // Bumped on every workspace load. It keys the plot subtree (and the error
+  // boundaries' resets), so a loaded workspace that reuses a plot id remounts
+  // its charts instead of inheriting the outgoing workspace's chart state.
+  const [workspaceGeneration, setWorkspaceGeneration] = useState(0);
+  // A loaded workspace may reuse the plot ids of the record.
+  const recorded = workspaceGeneration === 0 ? openedWith : undefined;
   const { colorMode } = useColorMode();
   // The automatic palette: the host theme's series colours in the current
   // mode, else the built-in default. When it changes (the host's colours
@@ -440,10 +572,12 @@ export function TraceApp() {
     if (from === automatic) return;
     automaticRef.current = automatic;
     setTool((s) => {
-      const next = s.plots.map((p) => withAutomaticColours(p, automatic, from));
+      const next = s.plots.map((p) =>
+        withAutomaticColours(p, automatic, from, recordedColours(recorded, p.id))
+      );
       return next.every((p, i) => p === s.plots[i]) ? s : { ...s, plots: next };
     });
-  }, [automatic]);
+  }, [automatic, recorded]);
   const elogConfig = useElogConfig();
   const capabilities = useTraceCapabilities();
   // E-Log post dialog. `captured` holds the plot PNGs snapshotted at open time
@@ -490,13 +624,13 @@ export function TraceApp() {
   // visible range). The chart shows it at once; a plot absent from
   // it shows its relative range against "now".
   const [viewWindowByPlot, setViewWindowByPlot] = useState<Map<string, TimeWindowNs>>(
-    () => new Map()
+    () => new Map(initial.viewWindowByPlot)
   );
   // `viewWindowByPlot` after a purely trailing 400 ms debounce:
   // the archive requests, the statistics and the Data Insight Tool follow it,
   // so a burst of pan/zoom frames costs one fetch, not one per frame.
   const [fetchWindowByPlot, setFetchWindowByPlot] = useState<Map<string, TimeWindowNs>>(
-    () => new Map()
+    () => new Map(initial.viewWindowByPlot)
   );
   const fetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
@@ -512,20 +646,26 @@ export function TraceApp() {
       fetchTimerRef.current = null;
     };
   }, [viewWindowByPlot]);
-  // Bumped on every workspace load. It keys the plot subtree (and the error
-  // boundaries' resets), so a loaded workspace that reuses a plot id remounts
-  // its charts instead of inheriting the outgoing workspace's chart state.
-  const [workspaceGeneration, setWorkspaceGeneration] = useState(0);
-
   // Per-plot "now". A following plot's anchor advances once per its refresh
   // interval; any other plot's anchor holds, which freezes its window. While
   // the embedding host hides Trace (and nothing is detached) every anchor
   // holds, so live re-renders neither slide a window nor refetch.
   const anyDetached = detachedPlotIds.length > 0 || (insight.open && insight.detached);
-  const clock = useAutoScrollTimers(plots, viewWindowByPlot, anyDetached);
+  // In a recorded view the axis holds, and the anchor is the present its live
+  // curves are shifted to (record/overlay.ts): it goes on also when panned.
+  const clockPlots = recorded === undefined ? plots : plots.map((p) => clockPlot(p, recorded));
+  const clockWindows =
+    recorded === undefined
+      ? viewWindowByPlot
+      : new Map([...viewWindowByPlot].filter(([id]) => recordedEndMs(recorded, id) === undefined));
+  const clock = useAutoScrollTimers(clockPlots, clockWindows, anyDetached);
 
-  // Embedded: report plot 0's PVs and range to the host so a reload keeps them.
-  useTraceStateOut(plots);
+  // Embedded: report the plots to the host so a reload keeps them; on a page
+  // opened from a record with the rest of its state, and with what a reload loses.
+  const report = useTraceStateOut(
+    plots,
+    opened && recordPage(opened, { viewMode, activePlotId, viewWindowByPlot, annotationsHidden })
+  );
 
   const activePlot = plots.find((p) => p.id === activePlotId) ?? plots[0];
 
@@ -535,11 +675,16 @@ export function TraceApp() {
   // range at the plot's anchor. The archive and formula requests,
   // `statsWindowNs` and the Data Insight Tool read it. What the chart shows
   // (`displayWindowByPlotId`, below) also follows live samples past the anchor.
+  // It is at the curves' own time: where they are drawn shifted, not the axis's.
   const statsWindowByPlotId = new Map<string, TimeWindowNs>();
   for (const p of plots) {
+    const nowMs = clock.nowFor(p.id);
+    const recordEnd = recordedEndMs(recorded, p.id);
+    const onAxis =
+      fetchWindowByPlot.get(p.id) ?? resolveTimeWindow(p.xAxis, recordEnd ?? nowMs).window;
     statsWindowByPlotId.set(
       p.id,
-      fetchWindowByPlot.get(p.id) ?? resolveTimeWindow(p.xAxis, clock.nowFor(p.id)).window
+      recordEnd === undefined ? onAxis : unshifted(onAxis, Math.round(recordEnd - nowMs))
     );
   }
 
@@ -588,8 +733,9 @@ export function TraceApp() {
       return next;
     });
     // A follow-live stretch frame records the display window only; its one
-    // relative write happens on mouseup.
-    if (opts?.follow) return;
+    // relative write happens on mouseup. The axis of a recorded view follows
+    // nothing that would have to stop.
+    if (opts?.follow || recordedEndMs(recorded, plotId) !== undefined) return;
     // The first manual frame on a following plot freezes it where its axis
     // ends, so no tick or live batch slides the axis under the gesture.
     const plot = plots.find((p) => p.id === plotId);
@@ -661,6 +807,8 @@ export function TraceApp() {
   // following plot the newest live sample past it. The chart draws to this,
   // and stopping Autoscroll or a pan freezes the plot here, so both agree.
   const axisEndFor = (plotId: string): number => {
+    const recordEnd = recordedEndMs(recorded, plotId);
+    if (recordEnd !== undefined) return recordEnd;
     const plot = plots.find((p) => p.id === plotId);
     const anchorMs = clock.nowFor(plotId);
     if (!plot) return anchorMs;
@@ -669,7 +817,11 @@ export function TraceApp() {
   };
   const followingFor = (plotId: string): boolean => {
     const plot = plots.find((p) => p.id === plotId);
-    return plot !== undefined && isFollowing(plot, viewWindowByPlot);
+    return (
+      plot !== undefined &&
+      recordedEndMs(recorded, plotId) === undefined &&
+      isFollowing(plot, viewWindowByPlot)
+    );
   };
 
   // Each plot's display window, what its chart shows: the gesture-written
@@ -682,6 +834,19 @@ export function TraceApp() {
       viewWindowByPlot.get(p.id) ?? resolveTimeWindow(p.xAxis, axisEndFor(p.id)).window
     );
   }
+
+  // What each plot draws of the record, beside its live curves.
+  const overlayByPlotId = new Map<string, PlotOverlay>();
+  for (const p of recorded === undefined ? [] : plots) {
+    const live = liveResultsByPlot.get(p.id) ?? NO_LIVE_MAP;
+    const overlay = plotOverlay(recorded, p, {
+      endMs: axisEndFor(p.id),
+      presentMs: followingEndMs(clockPlot(p, recorded), clock.nowFor(p.id), live),
+      window: displayWindowByPlotId.get(p.id)!,
+    });
+    if (overlay !== undefined) overlayByPlotId.set(p.id, overlay);
+  }
+  const recordedColors = (plotId: string) => recordedColours(recorded, plotId);
 
   // When a following plot stops following, pin its anchor where its axis ends
   // right now so freezing doesn't pull the axis back: at its axis end (it may
@@ -769,12 +934,15 @@ export function TraceApp() {
       <RangeControls
         xAxis={plot.xAxis}
         viewWindowNs={displayWindowByPlotId.get(plot.id)}
-        results={{
-          archive: archiveResultsByPlot.get(plot.id),
-          live: liveResultsByPlot.get(plot.id),
-          formula: formulaResultsByPlot.get(plot.id),
-        }}
-        visibleTraceIds={plot.traces.filter((t) => t.visible).map((t) => t.id)}
+        {...loadedCurves(
+          {
+            plot,
+            archiveResults: archiveResultsByPlot.get(plot.id) ?? NO_ARCHIVE,
+            liveResults: liveResultsByPlot.get(plot.id) ?? NO_LIVE,
+            formulaResults: formulaResultsByPlot.get(plot.id) ?? NO_FORMULA,
+          },
+          overlayByPlotId.get(plot.id)
+        )}
         getLastRelativeSpan={() => lastRelativeSpanFor(plot.id)}
         onApplyXAxis={(x) => handleApplyXAxis(plot.id, x)}
       />
@@ -799,6 +967,92 @@ export function TraceApp() {
     },
     []
   );
+
+  // What the page says of the record it was opened from.
+  const mark =
+    recorded === undefined
+      ? null
+      : recordMark(
+          recorded.show,
+          [...overlayByPlotId.values()].flatMap((o) => o.curves)
+        );
+  const loss = report === null ? null : lossOf(report, recorded === undefined);
+
+  // What the charts were last drawn from. A plot sets its chart's option in an
+  // effect, and a child's effects run before its parent's, so a capture's part
+  // and picture are of one frame.
+  const shownRef = useRef<TraceShown | null>(null);
+  // `shown` with the statistics on screen for its recorded curves, worked out
+  // for a capture only.
+  const withNumbersRef = useRef<(shown: TraceShown) => TraceShown>((shown) => shown);
+  useEffect(() => {
+    const theme = drawingThemeFor(colorMode);
+    const axisEnds = new Map(plots.map((p) => [p.id, axisEndFor(p.id)]));
+    shownRef.current = {
+      mode:
+        recorded?.show === 'recorded'
+          ? 'recorded'
+          : plots.some((p) => followingFor(p.id))
+            ? 'live'
+            : 'paused',
+      settings: {
+        theme: colorMode,
+        plots,
+        activePlotId,
+        viewMode,
+        viewWindowByPlot,
+        annotationsHidden,
+        axisEndFor: (plotId) => axisEnds.get(plotId)!,
+      },
+      plots: plots.map((plot) => ({
+        chart: {
+          plot,
+          archiveResults: archiveResultsByPlot.get(plot.id) ?? NO_ARCHIVE,
+          liveResults: liveResultsByPlot.get(plot.id) ?? NO_LIVE,
+          formulaResults: formulaResultsByPlot.get(plot.id) ?? NO_FORMULA,
+          theme,
+          viewWindow: displayWindowByPlotId.get(plot.id)!,
+          endMs: axisEnds.get(plot.id),
+          focusedTraceId: focusedTraceByPlot.get(plot.id),
+          overlay: overlayByPlotId.get(plot.id),
+        },
+        shift: overlayByPlotId.get(plot.id)?.shift,
+        statsWindow: statsWindowByPlotId.get(plot.id)!,
+        following: followingFor(plot.id),
+        detached: detachedPlotIds.includes(plot.id),
+      })),
+      ...(recorded === undefined
+        ? {}
+        : {
+            recorded: shownRecorded(
+              recorded,
+              plots.map((p) => overlayByPlotId.get(p.id))
+            ),
+          }),
+    };
+  });
+  useEffect(() => {
+    withNumbersRef.current = (shown) => {
+      if (opened === undefined || shown.recorded === undefined) return shown;
+      const statistics = shown.plots.flatMap(({ chart: { plot, overlay, viewWindow } }) =>
+        recordedStatistics(plot, overlay?.curves ?? [], viewWindow, opened.stored)
+      );
+      return {
+        ...shown,
+        recorded: { ...shown.recorded, statistics: statistics.flatMap(({ cells }) => cells) },
+      };
+    };
+  });
+  const [recordTool] = useState<TraceTool>(() => ({
+    capture: async ({ maxBytes }) => {
+      if (shownRef.current === null) throw new Error(NOT_DRAWN);
+      const shown = withNumbersRef.current(shownRef.current);
+      const part = tracePart(shown, maxBytes);
+      const image = await tracePicture(shown, (id) => chartInstancesRef.current.get(id));
+      return { part, image };
+    },
+  }));
+  useEffect(() => onTool?.(recordTool), [onTool, recordTool]);
 
   // The Y range each plot's chart last drew, per axis (its `finished` event):
   // what Auto-scale off seeds Min and Max from, as main did. A ref, not state:
@@ -911,12 +1165,13 @@ export function TraceApp() {
     const source = plot?.traces.find((t) => t.id === sourceTraceId);
     if (!plot || !source) return;
     const id = makeId('formula');
+    const [color] = newCurveColours(plot.traces, 1, paletteOf(plot), recordedColors(plot.id));
     const base: PVTrace = {
       id,
       kind: 'formula',
       pvName: '',
       displayName: `f(${source.pvName || source.displayName || 'curve'})`,
-      color: colorForIndex(paletteOf(plot), plot.traces.length),
+      color,
       visible: true,
       axisId: source.axisId,
       useLive: false,
@@ -945,7 +1200,13 @@ export function TraceApp() {
   // the active plot.
   const addSearchedPvs = (plotId: string, pvNames: string[]) => {
     const ids = addPvCurves<TraceState>(
-      { getState: () => tool, update, lookups: unitLookups, lookupUnit: moleUnitLookup },
+      {
+        getState: () => tool,
+        update,
+        lookups: unitLookups,
+        lookupUnit: moleUnitLookup,
+        recordedColors,
+      },
       plotId,
       pvNames
     );
@@ -1250,12 +1511,15 @@ export function TraceApp() {
   const chartTheme = chartThemeFor(colorMode);
   const model: TraceModel = {
     palette: paletteOf(activePlot),
+    recordedColors,
     fragmentInput: (plot) => ({
       plot,
       archiveResults: archiveResultsByPlot.get(plot.id) ?? NO_ARCHIVE,
       liveResults: liveResultsByPlot.get(plot.id) ?? NO_LIVE,
       formulaResults: formulaResultsByPlot.get(plot.id) ?? NO_FORMULA,
       theme: chartTheme,
+      endMs: overlayByPlotId.get(plot.id)?.endMs,
+      overlay: overlayByPlotId.get(plot.id),
     }),
     inspect: (traceId) => openInsight(traceId),
     createFormula: (traceId) => createFormulaFromTrace(traceId),
@@ -1366,7 +1630,11 @@ export function TraceApp() {
         selection={selection}
         archiver={activePlot.archiver}
         toolId="trace"
-        hostState={traceHostState(plots)}
+        hostState={
+          recorded?.show === 'recorded' && allTraces.length === 0
+            ? 'recorded'
+            : traceHostState(plots)
+        }
         heading={traceHeading(activePlot, standardOptions.embedded)}
         wrapPane={wrapPane}
       >
@@ -1377,13 +1645,28 @@ export function TraceApp() {
             archiveResultsByPlot,
             liveResultsByPlot,
             formulaResultsByPlot,
-            cursorOf: (id) => cursorTimes.get(id),
+            // The menu reads the live curves at their own time.
+            cursorOf: (id) => {
+              const onAxis = cursorTimes.get(id);
+              const shiftMs = (overlayByPlotId.get(id)?.shift ?? 0) * 1000;
+              return onAxis === undefined ? undefined : onAxis - shiftMs;
+            },
             // Move to plot runs the same move as a drop on a tab or cell.
             moveToPlot: (id, plotId) => definition.binding.ops.drop?.(id, plotId),
           }}
         />
         <UndoKeyListener onUndo={() => undoAnnotations(poppedOutPlot ?? activePlotId)} />
         <div className="plot-and-insight">
+          {mark !== null && (
+            <RecordNote testId="trace-record-mark" role="note">
+              {mark}
+            </RecordNote>
+          )}
+          {loss !== null && (
+            <RecordNote testId="trace-reload-loss" role="status">
+              {loss}
+            </RecordNote>
+          )}
           <div className="plot-and-insight__plot">
             <TraceCursorContext.Provider value={recordCursor}>
               <ErrorBoundary resetKeys={[activePlotId, viewMode, workspaceGeneration]}>
@@ -1408,6 +1691,8 @@ export function TraceApp() {
                   displayWindowByPlotId={displayWindowByPlotId}
                   axisEndFor={axisEndFor}
                   followingFor={followingFor}
+                  overlayByPlotId={overlayByPlotId}
+                  storedStatistics={opened?.stored}
                   onUpdateAxis={updateAxisInPlot}
                   onApplyXAxis={handleApplyXAxis}
                   lastRelativeSpanFor={lastRelativeSpanFor}
@@ -1537,7 +1822,6 @@ export function TraceApp() {
                   <ErrorBoundary>
                     <PlotWithStatistics
                       plot={plot}
-                      plotIndex={plots.indexOf(plot)}
                       fullscreen
                       archiveResults={archiveResultsByPlot.get(plot.id) ?? new Map()}
                       liveResults={liveResultsByPlot.get(plot.id) ?? new Map()}
@@ -1548,6 +1832,8 @@ export function TraceApp() {
                       viewWindowNs={displayWindowByPlotId.get(plot.id)}
                       endMs={axisEndFor(plot.id)}
                       following={followingFor(plot.id)}
+                      overlay={overlayByPlotId.get(plot.id)}
+                      storedStatistics={opened?.stored}
                       statsWindowNs={statsWindowByPlotId.get(plot.id)}
                       onUpdateAxis={(id, u) => updateAxisInPlot(plot.id, id, u)}
                       // eslint-disable-next-line react-hooks/refs -- ref is written on the chart's finished event, not during render
@@ -1657,7 +1943,6 @@ export function TraceApp() {
                 <ErrorBoundary>
                   <PlotWithStatistics
                     plot={plot}
-                    plotIndex={plots.indexOf(plot)}
                     archiveResults={archiveResultsByPlot.get(plot.id) ?? new Map()}
                     liveResults={liveResultsByPlot.get(plot.id) ?? new Map()}
                     formulaResults={formulaResultsByPlot.get(plot.id) ?? new Map()}
@@ -1665,6 +1950,8 @@ export function TraceApp() {
                     viewWindowNs={displayWindowByPlotId.get(plot.id)}
                     endMs={axisEndFor(plot.id)}
                     following={followingFor(plot.id)}
+                    overlay={overlayByPlotId.get(plot.id)}
+                    storedStatistics={opened?.stored}
                     statsWindowNs={statsWindowByPlotId.get(plot.id)}
                     onUpdateAxis={(id, u) => updateAxisInPlot(plot.id, id, u)}
                     onAxisRangesChange={(r) => handleAxisRangesChange(plot.id, r)}

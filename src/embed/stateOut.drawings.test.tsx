@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
-// Drawings ride in the reported state of plot 0 only: a drawing on plot 0 is
-// posted with `plot=...drawings`; a drawing on plot 1 does not change the
-// state key, so nothing is posted.
+// Drawings ride in the reported state of every plot: a drawing on plot 0 is
+// posted with `plot=...drawings`, one on plot 1 in that plot's entry of `plots`.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { defaultAnnotationColor } from '../annotationTheme';
@@ -56,13 +55,20 @@ function advance(ms: number) {
 }
 
 describe('useTraceStateOut: drawings', () => {
-  it('a drawing on plot 1 does not change the state: nothing is posted', () => {
+  it('a drawing on plot 1 is posted once, carried in the entry of that plot', () => {
     const p0 = opened(`?pv=${A}&range=-1h`);
     const p1 = opened(`?pv=${B}&range=-1h`);
     const { rerender } = mount([p0, p1]);
     rerender({ p: [p0, { ...p1, annotations: [hline(p1.axes[0].id, 2)] }] });
     advance(STATE_OUT_DEBOUNCE_MS * 4);
-    expect(post).not.toHaveBeenCalled();
+    expect(post).toHaveBeenCalledTimes(1);
+    const { query } = post.mock.calls[0][0] as { query: string };
+    const parsed = parseTraceQuery(query);
+    expect(parsed.pvs).toEqual([A]);
+    expect(parsed.plot?.drawings).toBeUndefined();
+    expect(parsed.plots).toHaveLength(1);
+    expect(parsed.plots?.[0].pvs).toEqual([B]);
+    expect(parsed.plots?.[0].plot?.drawings).toEqual([[0, [2], 0, null, '', 'limit']]);
   });
 
   it('a drawing on plot 0 is posted once, carried in the plot config', () => {

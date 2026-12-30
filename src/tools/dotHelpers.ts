@@ -49,19 +49,19 @@ export function optionalPath<State, Model, Ui extends ToolUi = ToolUi>(spec: {
 /**
  * Pinned iff `get` (the field's value, its automatic reading included)
  * differs from `site()`; reset writes the site's value through `set`, which
- * stores it in the field's own form.
+ * stores it in the field's own form and may read the model.
  */
 export function siteValue<State, Model, Ui extends ToolUi = ToolUi, V = unknown>(spec: {
   get(ctx: ToolContext<State, Model, Ui>): V;
   site(): V;
-  set(state: State, target: Target, value: V): State;
+  set(state: State, target: Target, value: V, model: Model): State;
 }): Dot<State, Model, Ui> {
   return {
     modified: (ctx) => spec.get(ctx) !== spec.site(),
     reset: (ctx) => {
-      const target = ctx.target;
+      const { target, model } = ctx;
       const value = spec.site();
-      ctx.update((state) => spec.set(state, target, value));
+      ctx.update((state) => spec.set(state, target, value, model));
     },
   };
 }

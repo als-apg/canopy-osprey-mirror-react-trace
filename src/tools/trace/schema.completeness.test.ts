@@ -61,9 +61,13 @@ const SCOPES: PlotConfigScope[] = ['plot', 'axis', 'trace'];
 /** The settings that are session state and never serialized. */
 const SESSION_SETTINGS = ['autoscroll'];
 
-/** parseTraceQuery keys that carry no single field: `plot` carries the plot class, `from`/`to` the custom time range. */
+/**
+ * parseTraceQuery keys that carry no single field: `plot` carries the plot class, `plots` the
+ * plots after the first and every formula curve, `from`/`to` the custom time range.
+ */
 const CARRIER_QUERY_KEYS: Record<string, string> = {
   plot: 'every plot-class field',
+  plots: 'every field of the plots after the first, and the formula curves',
   from: 'time-range',
   to: 'time-range',
 };

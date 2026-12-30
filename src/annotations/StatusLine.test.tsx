@@ -19,7 +19,7 @@ import { StatusLine } from './StatusLine';
 import { CORRELATION_CATALOG, BUILTIN_CATALOG } from './catalog';
 import type { GridProjection } from './catalog/types';
 import { VALUE_X_AXIS, TIME_X_AXIS } from './catalog/xAxis';
-import { EMBEDDED_UNSAVED_HINT, embeddedHintFor, toolHintIn } from './statusHints';
+import { toolHintIn } from './statusHints';
 import { chartStub } from '../test/chartStub';
 
 const { rendered } = vi.hoisted(() => ({ rendered: [] as unknown[] }));
@@ -142,14 +142,14 @@ describe('StatusLine', () => {
         cursorStore={cursorStore}
         projectionStore={projectionStore}
         toolHint="Line: drag to draw"
-        embeddedHint="Drawings on this plot are not saved in the tile"
+        notice="2 drawings not saved in the link"
       />
     );
     expect(container.querySelector('[data-status-tool-hint]')?.textContent).toBe(
       'Line: drag to draw'
     );
-    expect(container.querySelector('[data-status-embedded-hint]')?.textContent).toBe(
-      'Drawings on this plot are not saved in the tile'
+    expect(container.querySelector('[data-status-notice]')?.textContent).toBe(
+      '2 drawings not saved in the link'
     );
   });
 });
@@ -211,59 +211,6 @@ describe('StatusLine hints', () => {
       />
     );
     expect(container.querySelector('[data-status-tool-hint]')?.textContent).toBe('custom');
-  });
-
-  it('embeddedHintFor: only embedded and only off plot 0', () => {
-    expect(embeddedHintFor(1, true)).toBe(EMBEDDED_UNSAVED_HINT);
-    expect(embeddedHintFor(3, true)).toBe(EMBEDDED_UNSAVED_HINT);
-    expect(embeddedHintFor(0, true)).toBeNull();
-    expect(embeddedHintFor(undefined, true)).toBeNull();
-    expect(embeddedHintFor(1, false)).toBeNull();
-    expect(EMBEDDED_UNSAVED_HINT).toBe('Drawings on this plot are not saved in the tile');
-  });
-
-  it('embedded: the notice renders on plot 1 but not on plot 0', () => {
-    window.history.replaceState(null, '', '/?embedded=true');
-    const { projectionStore, cursorStore } = stores();
-    const first = render(
-      <StatusLine
-        catalog={BUILTIN_CATALOG}
-        xAxis={TIME_X_AXIS}
-        cursorStore={cursorStore}
-        projectionStore={projectionStore}
-        plotIndex={0}
-        embedded
-      />
-    );
-    expect(first.container.querySelector('[data-status-embedded-hint]')).toBeNull();
-    const second = render(
-      <StatusLine
-        catalog={BUILTIN_CATALOG}
-        xAxis={TIME_X_AXIS}
-        cursorStore={cursorStore}
-        projectionStore={projectionStore}
-        plotIndex={1}
-        embedded
-      />
-    );
-    expect(second.container.querySelector('[data-status-embedded-hint]')?.textContent).toBe(
-      EMBEDDED_UNSAVED_HINT
-    );
-  });
-
-  it('not embedded: no notice on any plot', () => {
-    window.history.replaceState(null, '', '/');
-    const { projectionStore, cursorStore } = stores();
-    const { container } = render(
-      <StatusLine
-        catalog={BUILTIN_CATALOG}
-        xAxis={TIME_X_AXIS}
-        cursorStore={cursorStore}
-        projectionStore={projectionStore}
-        plotIndex={2}
-      />
-    );
-    expect(container.querySelector('[data-status-embedded-hint]')).toBeNull();
   });
 });
 

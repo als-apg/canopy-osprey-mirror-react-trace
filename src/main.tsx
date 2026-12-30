@@ -1,4 +1,6 @@
 import './bootstrap';
+// Before `startPage`: the host may send its record as soon as the page is ready.
+import './record/messages';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CanopyProvider } from '@slaclab/canopy-react';

@@ -75,7 +75,7 @@ import { TIME_X_AXIS } from '../../annotations/catalog/xAxis';
 import { hasValueAxisIn } from '../../annotations/model';
 import { DRAWING_STAYS_REASON } from '../shared/drawingOutline';
 import { makeId } from '../../id';
-import { colorForIndex, paletteOf, paletteSlot } from '../../palettes';
+import { newCurveColours, paletteOf, paletteSlot } from '../../palettes';
 import type { PvSearch } from '../../pvSearch';
 import { traceLabel } from '../../traceLabel';
 import type { Axis, Plot, PVTrace } from '../../types';
@@ -258,13 +258,15 @@ export function moveToPlotRefusal(state: TraceDotState, id: string, plotId: stri
  * curves: on the axis with the source axis's unit, else a new axis
  * `newAxisId` with that unit, else the first axis. Same id and settings; a
  * colour still on the source palette takes the target palette's slot for its
- * new position. Unchanged when `moveToPlotRefusal` refuses.
+ * new position, or beside its recorded curves, in the colours `recorded`, a
+ * free one (palettes.ts `curveColours`). Unchanged when `moveToPlotRefusal` refuses.
  */
 export function moveCurveToPlot<S extends TraceDotState>(
   state: S,
   id: string,
   plotId: string,
-  newAxisId: string
+  newAxisId: string,
+  recorded: readonly string[] = []
 ): S {
   if (moveToPlotRefusal(state, id, plotId) !== null) return state;
   const from = plotHoldingCurve(state, id)!;
@@ -273,7 +275,7 @@ export function moveCurveToPlot<S extends TraceDotState>(
   const firstAxisId = to.axes[0].id;
   const color =
     paletteSlot(curve.color, paletteOf(from)) >= 0
-      ? colorForIndex(paletteOf(to), to.traces.length)
+      ? newCurveColours(to.traces, 1, paletteOf(to), recorded)[0]
       : curve.color;
   const moved: PVTrace = { ...curve, axisId: firstAxisId, color };
   const next: S = {
@@ -476,13 +478,14 @@ export async function reassignUnitAxis<S extends TraceDotState>(
 /**
  * The Search PVs dialog's Add: one curve per PV (trimmed, blanks and repeats
  * dropped), from the shared new-curve defaults, on the first axis of the plot
- * `plotId`, coloured on from that plot's palette, all in one write. Each new
+ * `plotId`, in the automatic colours of that plot (palettes.ts
+ * `curveColours`), all in one write. Each new
  * curve then asks for its unit's axis on the plot's archiver, so PVs with the
  * same unit end up sharing one. Returns the new curves' ids in order; none
  * when there is no such plot, it has no axis, or no name is left.
  */
 export function addPvCurves<S extends TraceDotState>(
-  io: UnitAxisIo<S> & { getState(): S },
+  io: UnitAxisIo<S> & { getState(): S } & Pick<TraceCurveModel, 'recordedColors'>,
   plotId: string,
   pvNames: readonly string[]
 ): string[] {
@@ -490,11 +493,10 @@ export function addPvCurves<S extends TraceDotState>(
   const axisId = plot?.axes[0]?.id;
   const names = [...new Set(pvNames.map((name) => name.trim()).filter(Boolean))];
   if (!plot || !axisId || names.length === 0) return [];
-  const palette = paletteOf(plot);
+  const recorded = io.recordedColors?.(plotId) ?? [];
+  const colours = newCurveColours(plot.traces, names.length, paletteOf(plot), recorded);
   // displayName stays '': the row label follows the PV.
-  const curves = names.map((pv, i) =>
-    newSiteTrace(makeId('trace'), pv, axisId, colorForIndex(palette, plot.traces.length + i), [])
-  );
+  const curves = names.map((pv, i) => newSiteTrace(makeId('trace'), pv, axisId, colours[i], []));
   io.update((state) => appendCurves(state, plotId, curves));
   for (const curve of curves) {
     void reassignUnitAxis(io, curve.id, curve.pvName, axisId, plot.archiver);
@@ -528,6 +530,10 @@ export function traceBinding<S extends TraceDotState, M extends TraceCurveModel>
     ? { label: SEARCH_PVS_LABEL, icon: Search, onClick: () => searchPvs() }
     : undefined;
 
+  const recordedColors = (plotId: string) => getModel().recordedColors?.(plotId) ?? [];
+  const newCurveColor = (plot: Plot) =>
+    newCurveColours(plot.traces, 1, getModel().palette, recordedColors(plot.id))[0];
+
   async function add(sectionId: string, raw: string): Promise<AddRefusal | void> {
     const pv = raw.trim();
     if (pv === '') return;
@@ -536,13 +542,7 @@ export function traceBinding<S extends TraceDotState, M extends TraceCurveModel>
     if (!plot.axes.some((a) => a.id === sectionId)) return { message: NOT_ACTIVE_AXIS_REASON };
     const id = makeId('trace');
     // displayName stays '': the row label follows the PV.
-    const curve = newSiteTrace(
-      id,
-      pv,
-      sectionId,
-      colorForIndex(getModel().palette, plot.traces.length),
-      []
-    );
+    const curve = newSiteTrace(id, pv, sectionId, newCurveColor(plot), []);
     update((state) => appendCurve(state, curve));
     void reassignUnitAxis(
       { update, lookups: lookups(), lookupUnit },
@@ -572,11 +572,7 @@ export function traceBinding<S extends TraceDotState, M extends TraceCurveModel>
     const axis = plot && (selectedAxis(plot) ?? plot.axes[0]);
     if (!plot || !axis) return;
     const id = makeId('formula');
-    const formula = newSiteFormula(
-      id,
-      axis.id,
-      colorForIndex(getModel().palette, plot.traces.length)
-    );
+    const formula = newSiteFormula(id, axis.id, newCurveColor(plot));
     update((state) => appendCurve(state, formula));
     select?.({ level: 'item', kind: FORMULA_CURVE_ITEM_KIND, id });
   }
@@ -591,7 +587,7 @@ export function traceBinding<S extends TraceDotState, M extends TraceCurveModel>
     const label = traceLabel(curve, from.traces);
     lookups().abort(itemId);
     const newAxisId = makeId('axis');
-    update((s) => moveCurveToPlot(s, itemId, plotId, newAxisId));
+    update((s) => moveCurveToPlot(s, itemId, plotId, newAxisId, recordedColors(plotId)));
     input.onMovedToPlot?.(label, target);
   }
 

@@ -15,6 +15,9 @@
 // sample-and-hold (`resampleVar: 't'`), before it is used; `n` the samples
 // in the window. Units: the curve's
 // axis unit text (`y`), that per second (`y/s`), or none.
+//
+// The curves from a record are no layers: they have rows of their own, each
+// number with its `basis` (`recordedStatistics`).
 
 import { nsToMs, type TimeWindowNs } from '../../api/time';
 import { heldFrom, traceLineData } from '../../components/traceGaps';
@@ -22,8 +25,13 @@ import { axisUnitText } from '../../embed/plotConfig';
 import type { ArchiveSeriesResult } from '../../hooks/useArchiveSeries';
 import type { FormulaSeriesResult } from '../../hooks/useFormulaSeries';
 import type { LiveSeriesResult } from '../../hooks/useLiveSeries';
-import type { StatFrame, StatRow } from '../../statistics/evaluate';
+import type { TraceLook } from '../../components/record/build';
+import type { RecordedCurve } from '../../record/recordedCurves';
+import type { ToolRecordCurve, ToolRecordStatistic } from '../../record/types';
+import { cellText, evaluateMetrics, type StatFrame, type StatRow } from '../../statistics/evaluate';
+import { rowReference } from '../../statistics/expr';
 import {
+  compileMetric,
   defaultMetrics,
   metricsAreDefault,
   normalizeMetrics,
@@ -164,13 +172,121 @@ export function traceStatFrame(
   return rows.some((r) => r.columns.y.length > 0) ? { rows } : null;
 }
 
-/** The unit text of a metric's kind for a curve: its axis's unit text, that per second, or none. */
-export function traceUnitOf(plot: Plot, rowId: string, unit: string): string {
-  if (unit === '') return '';
-  const trace = plot.traces.find((t) => t.id === rowId);
-  const axis = trace === undefined ? undefined : plot.axes.find((a) => a.id === trace.axisId);
-  const text = axis === undefined ? '' : (axisUnitText(axis) ?? '');
+function unitTextOf(unit: string, text: string): string {
   if (unit === 'y') return text;
   if (unit === 'y/s') return text === '' ? '1/s' : `${text}/s`;
   return '';
+}
+
+/** The unit text of a metric's kind for a curve: its axis's unit text, that per second, or none. */
+export function traceUnitOf(plot: Plot, rowId: string, unit: string): string {
+  const trace = plot.traces.find((t) => t.id === rowId);
+  const axis = trace === undefined ? undefined : plot.axes.find((a) => a.id === trace.axisId);
+  return unitTextOf(unit, axis === undefined ? '' : (axisUnitText(axis) ?? ''));
+}
+
+/** The statistics a record holds, and the metrics that were on for each of its curves. */
+export interface StoredStatistics {
+  /** Only those of all the data their curve has in the record. */
+  statistics: readonly ToolRecordStatistic[];
+  /** By curve id: the metrics of its plot. */
+  metrics: ReadonlyMap<string, readonly Metric[]>;
+}
+
+/** A recorded curve's statistics: one per metric that is on, in their order. */
+export interface RecordedStatistics {
+  curve: string;
+  /** With the time of its data. */
+  label: string;
+  color: string;
+  cells: ToolRecordStatistic[];
+}
+
+/** The variables of a metric; none for one that does not compile. */
+function variablesOf(metric: Metric): readonly string[] {
+  const result = compileMetric(TRACE_METRICS, metric.expr);
+  return result.ok ? result.compiled.vars : [];
+}
+
+const NO_NUMBERS: ReadonlyMap<string, ToolRecordStatistic> = new Map();
+
+/** The stored number of each metric of `curve`, by what the metric computes. */
+function storedOf(curve: string, { statistics, metrics }: StoredStatistics) {
+  const left = statistics.filter((s) => s.curve === curve);
+  const out = new Map<string, ToolRecordStatistic>();
+  for (const { label, expr, unit, on } of metrics.get(curve) ?? []) {
+    const at = on ? left.findIndex((s) => s.metric === label) : -1;
+    if (at >= 0) out.set(JSON.stringify([expr, unit]), left.splice(at, 1)[0]);
+  }
+  return out;
+}
+
+/** `window` in epoch ms, at the own time of a curve that is drawn with `shift` (seconds). */
+const ownWindow = ({ fromNs, toNs }: TimeWindowNs, shift: number) => ({
+  fromMs: fromNs / 1e6 - shift * 1000,
+  toMs: toNs / 1e6 - shift * 1000,
+});
+
+/** Whether `window` shows all the data of the curve, drawn with its `shift`. */
+export function showsAll(
+  { time, look, shift }: Pick<ToolRecordCurve, 'time' | 'look' | 'shift'>,
+  window: TimeWindowNs
+): boolean {
+  if (time === null) return false;
+  const { fromMs, toMs } = ownWindow(window, shift);
+  const { held } = look as unknown as TraceLook;
+  const [from, to] = 'at' in time ? [held ?? time.at, held ?? time.at] : [time.from, time.to];
+  // The times in a record are whole milliseconds, the window's need not be.
+  return Date.parse(from) >= fromMs - 1 && Date.parse(to) <= toMs + 1;
+}
+
+/**
+ * The statistics of a plot's recorded `curves`, drawn with their `shift` in
+ * `window`. A number the record holds is shown as it was, with its `basis`,
+ * for a metric that computes the same, while the window shows all the data of
+ * the curve. Any other is computed from the kept points inside the window. A
+ * metric over other curves (`y<k>`) is then "–": the kept points of two curves
+ * are at different times.
+ */
+export function recordedStatistics(
+  plot: Pick<Plot, 'metrics' | 'showStats'>,
+  curves: readonly RecordedCurve[],
+  window: TimeWindowNs,
+  stored: StoredStatistics
+): RecordedStatistics[] {
+  if (plot.showStats !== true) return [];
+  const metrics = plotMetrics(plot).filter((m) => m.on);
+  return curves.flatMap((curve): RecordedStatistics[] => {
+    const { id, label, columns, look, shift, units } = curve;
+    if (columns === null) return [];
+    const { fromMs, toMs } = ownWindow(window, shift);
+    const known = showsAll(curve, window) ? storedOf(id, stored) : NO_NUMBERS;
+    const { color, held } = look as unknown as TraceLook;
+
+    const y: number[] = [];
+    const t: number[] = [];
+    Array.from(columns.y).forEach((value, k) => {
+      const ms = Number(columns.t?.[k] ?? NaN);
+      // A held value was sampled before the window: it is no sample in it.
+      if (value === null || !(ms >= fromMs && ms <= toMs) || (k === 0 && held !== undefined))
+        return;
+      y.push(value);
+      t.push((ms - toMs) / 1000);
+    });
+    const [kept] = evaluateMetrics(
+      TRACE_METRICS,
+      { rows: [{ id, label, columns: { y, t } }] },
+      metrics
+    ).rows;
+    const cells = metrics.map((metric): ToolRecordStatistic => {
+      const before = known.get(JSON.stringify([metric.expr, metric.unit]));
+      if (before !== undefined) return { ...before, metric: metric.label };
+      const across = variablesOf(metric).some((name) => rowReference(name) !== null);
+      const computed = across ? null : kept.cells[metric.id].value;
+      const value = computed !== null && Number.isFinite(computed) ? computed : null;
+      const text = cellText(metric, value, unitTextOf(metric.unit, units ?? ''));
+      return { curve: id, metric: metric.label, text, value, basis: 'kept' };
+    });
+    return [{ curve: id, label, color, cells }];
+  });
 }

@@ -792,6 +792,35 @@ describe('archiveStore: value at the start of a binned window', () => {
     const heldFrom = T0_MS - 12 * 86_400_000;
     expect(entry.mean).toEqual([{ time: fromMs, value: 5, severity: 'MINOR', heldFrom }]);
     expect(entry.band).toEqual([{ time: fromMs, min: 5, max: 5, severity: 'MINOR', heldFrom }]);
+    // One archived sample stands behind it.
+    expect(entry.counts).toEqual([1]);
+  });
+
+  it('keeps how many archived samples each bin stands for, beside a held value', async () => {
+    const bin = (tsNs: number, count: number) => ({
+      ...{ tsNs, binNs: 1e9, mean: 1, stdDev: 0, min: 0, max: 2, count },
+      severity: 'NO_ALARM' as const,
+    });
+    const held = moleFetch([[T0_NS - 2 * HOUR_S * 1e9, 5]]);
+    const h = setup(async (pv, params, signal) => {
+      const dto = await held(pv, params, signal);
+      const points = [bin(T0_NS - 60e9, 12), bin(T0_NS - 30e9, 7)];
+      return dto.mode === 'binned' ? { ...dto, points } : dto;
+    });
+    ask(h, windowAt(T0_MS, HOUR_S));
+    await flush();
+    const entry = entryOf(h);
+    expect(entry.mean).toHaveLength(3);
+    expect(entry.counts).toEqual([1, 12, 7]);
+    // While other bins are on their way the buffer and its counts stay together.
+    h.store.request('t1', {
+      pv: PV,
+      archiver: undefined,
+      bins: 100,
+      window: windowAt(T0_MS, HOUR_S),
+    });
+    expect(entryOf(h).status).toBe('loading');
+    expect(entryOf(h).counts).toEqual([1, 12, 7]);
   });
 
   it('marks no sample that sits exactly at the window start as held', async () => {
