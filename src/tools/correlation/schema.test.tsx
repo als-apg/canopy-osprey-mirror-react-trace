@@ -17,7 +17,13 @@ import { toolCodeFragment, type CorrelationFragmentInput } from './codeFragments
 import { yFullMessage } from './edit';
 import { CORRELATION_METRICS } from './metrics';
 import { defaultMetrics, metricsAreDefault } from '../../statistics/model';
-import { defaultCorrelationState, normalizeCorrelationState, type CorrelationState } from './query';
+import {
+  defaultCorrelationState,
+  normalizeCorrelationState,
+  recordedSet,
+  type CorrelationState,
+} from './query';
+import type { RecordedCurve } from '../../record/recordedCurves';
 import { PanelHarness } from '../../workbench/__fixtures__/PanelHarness';
 import { SelectionProvider, createSelectionStore } from '../../workbench/selection';
 import { CORRELATION_TESTIDS } from './testids';
@@ -126,13 +132,13 @@ function createStore(initial: State) {
 
 type Store = ReturnType<typeof createStore>;
 
-function Harness({ store, ui }: { store: Store; ui: CorrelationUi }) {
+function Harness({ store, ui, model }: { store: Store; ui: CorrelationUi; model: Model }) {
   const state = useSyncExternalStore(store.subscribe, store.getState);
   return (
     <PanelHarness
       definition={definition}
       state={state}
-      model={MODEL}
+      model={model}
       ui={ui}
       update={store.update}
       capabilities={{ elog: true }}
@@ -141,11 +147,16 @@ function Harness({ store, ui }: { store: Store; ui: CorrelationUi }) {
   );
 }
 
-function mount(state: State, selection: Selection = null, ui: CorrelationUi = {}): Store {
+function mount(
+  state: State,
+  selection: Selection = null,
+  ui: CorrelationUi = {},
+  model = MODEL
+): Store {
   const store = createStore(state);
   render(
     <SelectionProvider store={createSelectionStore({ initial: selection })}>
-      <Harness store={store} ui={ui} />
+      <Harness store={store} ui={ui} model={model} />
     </SelectionProvider>
   );
   return store;
@@ -313,6 +324,25 @@ describe('Correlation schema — plot sections', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reset Density Y' }));
     expect(store.getState().dy).toBe('');
     expect(dot('Density Y')).toBeNull();
+  });
+
+  it('offers the recorded sets as Density Y, also without a live Y', () => {
+    const recorded = ['Y:A', 'Y:C'].map(
+      (id) => ({ id, label: `${id}, yesterday`, look: {} }) as RecordedCurve
+    );
+    const store = mount(makeState({ view: 'density', ys: [] }), null, {}, { ...MODEL, recorded });
+    const select = byId('density-y') as HTMLSelectElement;
+    expect(select.disabled).toBe(false);
+    expect(select.value).toBe(recordedSet('Y:A'));
+    fireEvent.change(select, { target: { value: recordedSet('Y:C') } });
+    expect(store.getState().dy).toBe(recordedSet('Y:C'));
+    act(() => store.update((s) => ({ ...s, ys: ['Y:B'] })));
+    expect([...select.options].map((o) => o.text)).toEqual([
+      'Y:B',
+      'Y:A, yesterday',
+      'Y:C, yesterday',
+    ]);
+    expect(select.value).toBe(recordedSet('Y:C'));
   });
 
   it('toggles the Fit line off without a dot', () => {

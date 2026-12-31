@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { yColorMap } from './colors';
 import { defaultCorrelationState, normalizeCorrelationState, type CorrelationState } from './query';
 import { autoYColor, Y_COLORS } from '../shared/colors';
+import type { RecordedCurve } from '../../record/recordedCurves';
 
 const [A, B, C, D] = ['S:A', 'S:B', 'S:C', 'S:D'];
 
@@ -55,5 +56,31 @@ describe('yColorMap', () => {
   it('ignores inherited keys on the colours record', () => {
     const map = yColorMap({ ys: ['constructor'], colors: {} });
     expect(map.get('constructor')).toBe(Y_COLORS[0]);
+  });
+
+  describe('beside recorded sets', () => {
+    const recordedOf = (channel: string, color: string, hidden?: boolean) =>
+      ({ channel, look: { color, hidden } }) as unknown as RecordedCurve;
+    const colors = (over: Partial<CorrelationState>, ...recorded: RecordedCurve[]) => [
+      ...yColorMap(state(over), recorded).values(),
+    ];
+
+    it('gives an automatic Y no colour of a recorded set of another channel', () => {
+      const [a, b] = [recordedOf(A, Y_COLORS[0]), recordedOf(B, Y_COLORS[1].toUpperCase())];
+      expect(colors({ ys: [B] }, a)).toEqual([Y_COLORS[1]]);
+      expect(colors({ ys: [C, D] }, a, b)).toEqual([Y_COLORS[2], Y_COLORS[3]]);
+      // Its own channel's colour is free to it.
+      expect(colors({ ys: [A, B] }, a, b)).toEqual([Y_COLORS[0], Y_COLORS[1]]);
+    });
+
+    it('keeps a pinned colour, and a place in the palette when all are taken', () => {
+      const all = Y_COLORS.map((color, k) => recordedOf(`S:R${k}`, color));
+      expect(colors({ ys: [B], colors: { [B]: Y_COLORS[0] } }, all[0])).toEqual([Y_COLORS[0]]);
+      expect(colors({ ys: [B] }, ...all)).toEqual([Y_COLORS[0]]);
+    });
+
+    it('leaves out a set that is not drawn', () => {
+      expect(colors({ ys: [B] }, recordedOf(A, Y_COLORS[0], true))).toEqual([Y_COLORS[0]]);
+    });
   });
 });

@@ -155,6 +155,11 @@ function cellOpacity(count: number, max: number): number {
   return max <= 0 ? 0 : 0.15 + 0.85 * (count / max);
 }
 
+/** What a density of a recorded set says when its record holds `kept` of the `drawn` points; else ''. */
+export function keptPointsNote(kept: number, drawn: number): string {
+  return kept < drawn ? `, density from kept points (${kept} of ${drawn})` : '';
+}
+
 /** The ECharts custom series drawing `bins` on the plot's shared axes. */
 export function densitySeries(bins: HexBins, name: string, color: string): CustomSeriesOption {
   return {

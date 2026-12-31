@@ -17,6 +17,7 @@ interface Supported {
 export const SUPPORTED_RECORDS: Readonly<Partial<Record<ToolId, Supported>>> = {
   waveform: { settingsVersions: [1] },
   trace: { settingsVersions: [1] },
+  correlation: { settingsVersions: [1] },
 };
 
 /** The table's file in the build output, beside the pages. */

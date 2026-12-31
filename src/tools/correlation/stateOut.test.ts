@@ -3,8 +3,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { createShedStore, NO_SHED } from '../../annotations/host/shedStore';
 import type { Annotation } from '../../annotations/model';
-import { MAX_QUERY_BYTES, parseCorrelationQuery, type CorrelationState } from './query';
-import { useCorrelationStateOut } from './stateOut';
+import {
+  MAX_QUERY_BYTES,
+  parseCorrelationQuery,
+  parseCorrelationRecordQuery,
+  recordedSet,
+  type CorrelationRecord,
+  type CorrelationState,
+} from './query';
+import {
+  correlationRecordReport,
+  useCorrelationStateOut,
+  type CorrelationRecordPage,
+} from './stateOut';
 import { STATE_OUT_DEBOUNCE_MS } from '../shared/publishQuery';
 
 const X = 'SIM:DIAG:BPM:01:POSITION:X';
@@ -199,5 +210,71 @@ describe('useCorrelationStateOut: drawings', () => {
     const back = parseCorrelationQuery(window.location.search);
     expect(back.drawings).toHaveLength(many.length - shed.get().dropped);
     expect(back.drawings.length).toBeGreaterThan(0);
+  });
+});
+
+describe('useCorrelationStateOut on a page opened from a record', () => {
+  const SEARCH = '?embedded=true&fromrecord=1&theme=dark';
+  const state: CorrelationState = {
+    ...parseCorrelationQuery(OPENING),
+    ys: [],
+    view: 'density',
+    dy: recordedSet(Y1),
+  };
+  const record: CorrelationRecord = { state, drawingsHidden: false, sets: [Y1] };
+  const page: CorrelationRecordPage = { record, drawingsHidden: false, unstated: false };
+
+  function open(s: CorrelationState, opened: CorrelationRecordPage) {
+    window.history.replaceState(null, '', `/x/y/trace/correlation.html${SEARCH}`);
+    return renderHook((props) => useCorrelationStateOut(props.s, { opened: props.o }), {
+      initialProps: { s, o: opened },
+    });
+  }
+
+  it('reports the complete query on opening, and the page reloads from it', () => {
+    const { result } = open(state, page);
+    advance(STATE_OUT_DEBOUNCE_MS);
+    expect(posted()).toEqual([result.current?.query]);
+    expect(post.mock.calls[0][0]).toMatchObject({ live: false });
+    expect(result.current).toMatchObject({ live: false, linkable: false, lost: [] });
+    expect(window.location.search).toContain('&fit=1&');
+    const back = parseCorrelationRecordQuery(window.location.search, record);
+    expect(back).toEqual({ state, drawingsHidden: false });
+  });
+
+  it('gives the opening reply the query the page then reports', () => {
+    window.history.replaceState(null, '', `/x/y/trace/correlation.html${SEARCH}`);
+    const reply = correlationRecordReport(state, page);
+    const { result } = open(state, page);
+    expect(result.current).toEqual(reply);
+    advance(STATE_OUT_DEBOUNCE_MS);
+    expect(posted()).toEqual([reply.query]);
+  });
+
+  it('is live while a Y collects, and linkable only with nothing recorded', () => {
+    const plain = parseCorrelationQuery(OPENING);
+    const { rerender, result } = open(plain, page);
+    expect(result.current).toMatchObject({ live: true, linkable: true });
+    rerender({ s: plain, o: { ...page, unstated: true } });
+    expect(result.current).toMatchObject({ live: true, linkable: false });
+    rerender({ s: { ...plain, x: '' }, o: page });
+    expect(result.current).toMatchObject({ live: false });
+    rerender({ s: { ...plain, ys: [] }, o: page });
+    expect(result.current).toMatchObject({ live: false });
+  });
+
+  it('reports hidden drawings, once', () => {
+    const { rerender } = open(state, page);
+    advance(STATE_OUT_DEBOUNCE_MS);
+    rerender({ s: state, o: { ...page, drawingsHidden: true } });
+    advance(5000);
+    expect(posted()).toHaveLength(2);
+    expect(posted()[1]).toContain('&dhide=0');
+  });
+
+  it('returns no report on any other page', () => {
+    window.history.replaceState(null, '', `/x/y/trace/correlation.html?embedded=true&${OPENING}`);
+    const { result } = renderHook(() => useCorrelationStateOut(state));
+    expect(result.current).toBeNull();
   });
 });

@@ -159,6 +159,11 @@ export function pairStats(xCells: (number | null)[], yCells: (number | null)[]):
   return out;
 }
 
+/** The cells in an axis's scale: log10 on a log axis, null where it cannot draw. */
+export function inScale(cells: ArrayLike<number | null>, log: boolean): (number | null)[] {
+  return Array.from(cells, (v) => (!log ? v : v !== null && v > 0 ? Math.log10(v) : null));
+}
+
 /** Rows per second over the trailing 10 s of the data clock; null until filled. */
 export function rowsPerSecond(tsNs: number[]): number | null {
   if (tsNs.length === 0) return null;

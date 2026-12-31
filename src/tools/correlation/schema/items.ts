@@ -148,7 +148,7 @@ export function yItem<M extends CorrelationSchemaModel, U extends CorrelationUi>
       get: (ctx) => {
         const pv = pvOf(ctx.target);
         if (pv === undefined) return autoYColor(0);
-        return yColorMap(ctx.state).get(pv) ?? positionalColor(ctx.state, pv);
+        return yColorMap(ctx.state, ctx.model.recorded).get(pv) ?? positionalColor(ctx.state, pv);
       },
       set: (ctx, colour) => {
         const pv = pvOf(ctx.target);

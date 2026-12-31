@@ -77,3 +77,63 @@ Correlation draws lines, boxes, notes and measurements like Trace; see
 the number of points of its Y series inside the box, their mean (ȳ) and σ.
 It shows no Δ%. Right-click a drawing, or its card under **Drawings**, to
 edit, lock or delete it.
+
+## A view from the logbook { #recorded-views }
+
+When a host such as the CANOPY workspace logs a Correlation view, the entry gets a
+record of it: the settings and drawings, and the points with their fit and
+statistics. You can open that record in two ways.
+
+- **Show recorded** draws the recorded points and collects nothing. It needs no
+  machine: Correlation connects to no channel until you add a PV under
+  **Signals**. That PV is collected against the recorded X and drawn beside the
+  recorded points, also when it is one of the recorded channels.
+- **Reopen live** runs the same PVs with the recorded settings, over a lookback
+  that ends now. Points that were already recorded when the view was logged come
+  back from the record.
+
+A line above the canvas gives the time of the recorded data. Recorded points are
+hollow marks and their fit line is dashed; the legend gives the time of each set.
+
+A record has a size limit, so a long table is in it with fewer rows. A row is kept
+or dropped whole, with its X and every Y. The first and last row, the rows with
+the smallest and largest X and Y, and those farthest from each fit line always
+stay. The rest are spread evenly over time, so dense parts of a recorded plot
+look thinner than they were.
+
+The fit and the statistics say where they are from:
+
+- **from the capture**: computed from all rows when the view was logged;
+- **from kept points**: computed now, from the rows in the record. This is so for
+  a metric or a fit line that was not shown in the logged view. A metric that
+  reads a Y by its position (`y1` … `y8`) is then "–".
+
+A drawing belongs to a Y PV. In a recorded view it is drawn on the recorded set of
+that PV; a new drawing needs a live Y. A measurement counts the recorded rows in its
+box too, and marks those numbers **from kept points**. The distribution, the strip
+charts and Export CSV cover live points only.
+
+Log the view again and each recorded set keeps its time, the entry it came from
+and what its numbers were computed from. After a new _Clear_, a reload brings the
+cleared points back; the page says so.
+
+### On a page opened from a record { #record-query }
+
+On a page the host opens with a record (`fromrecord=1`, see
+[Embedding in a host](workbench.md#embedding)) the query is the complete state.
+Correlation reports the settings also at their defaults, and a key that is missing
+has its default, never the record's value. The recorded points have no key: they
+always come from the record. To change such a page, take the query it reported,
+change it and send all of it. `y` names live PVs only, so adding `y=<pv>` adds a
+live Y to a recorded view.
+
+These keys and values exist only there; any other page ignores them:
+
+| Key                | Meaning                                                                                                                                                                                                                             |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dy=recorded:<id>` | The density view shows the recorded set with this curve id. `dy=<id>` means the same while no Y has that name.                                                                                                                      |
+| `dhide=0`          | The drawings are hidden. The value lists plots, counted from 0, and Correlation has one; empty means shown.                                                                                                                         |
+| `keep=<key>,...`   | These keys have the record's value, because it does not fit the 4 KB or cannot be written: any of `ann`, `m`, `xl`, `hide`, `l1`…`l8`, `c1`…`c8`, `m1`…`m8`, `y`, `x` and `trig`. A key that is also written has the written value. |
+
+A lone `m=` is no metric. `keep` is written only while the page still shows what
+the record holds.
